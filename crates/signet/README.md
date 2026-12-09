@@ -76,6 +76,15 @@ provenance only and authenticates nothing.
 `round_trip=ok`. On failure it writes nothing. Neither `export` nor `reseal`
 overwrites an existing output file.
 
+`--field` (default `bn254`) names the scalar field the circuit was compiled for:
+`bn254`, or `bls12-381` for a circuit compiled with `circom --prime bls12381`.
+The header records it, every constant must be below that field's modulus, and
+the round trip loads through `curvy_witness::bls12_381::WitnessGraph`. `reseal`,
+`transcode`, `validate` and `inspect` take the field from the artifact, and
+`validate` and `transcode --reference` require a reference witness over it. The
+pinned `curvy-signet-ir-builder` compiles for bn128 only and does not produce
+BLS12-381 graphs.
+
 `--ops` (default `patched`) must match the operation schema of the builder that
 wrote the postcard graph; the builder writes `patched`. A wrong value is not
 detected by `export`, only by `validate`.

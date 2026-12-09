@@ -28,6 +28,7 @@
 //! | [`encoding`] | hex / little-endian / big-endian byte helpers | - |
 //! | [`poseidon`](mod@poseidon) | Poseidon hash over `Fr` | `poseidon-lite` |
 //! | [`babyjubjub`] | BabyJubjub curve (point add + scalar mul) | `@zk-kit/baby-jubjub` |
+//! | `jubjub` (feature `jubjub`) | Jubjub curve over the BLS12-381 scalar field: checked points and scalars, ZIP 216 encoding | - |
 //! | [`blake512`] | original BLAKE-512 (not BLAKE2) | `@zk-kit/eddsa-poseidon` |
 //! | [`eddsa`] | EdDSA-Poseidon signing + key derivation | `@zk-kit/eddsa-poseidon` |
 //! | [`cipher`] | note-data AES-256-CTR additive field-OTP | `balanceCipher.ts` |
@@ -120,6 +121,10 @@ pub mod leakage;
 
 pub mod note;
 pub mod poseidon;
+
+// ── Jubjub (twisted Edwards over BLS12-381 Fr), feature `jubjub` ────────────────
+#[cfg(feature = "jubjub")]
+pub mod jubjub;
 
 // ── Trees & witness builders (consumed by the v2 zk-circuits) ───────────────────
 pub mod imt;

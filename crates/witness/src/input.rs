@@ -1,23 +1,22 @@
 //! Streaming circuit-input decoding: no JSON DOM, duplicate keys, or value echo.
-use crate::{InputMapping, Limits, WitnessError, fnv1a, reserved_vec};
-use ark_bn254::Fr;
+use crate::{GraphField, InputMapping, Limits, WitnessError, fnv1a, reserved_vec};
 use serde::de::{self, DeserializeSeed, MapAccess, SeqAccess, Visitor};
 use std::fmt;
 
-pub(super) fn build_input_buffer(
+pub(super) fn build_input_buffer<F: GraphField>(
     mappings: &[InputMapping],
     length: usize,
     json: &str,
     limits: &Limits,
-) -> Result<Vec<Fr>, WitnessError> {
+) -> Result<Vec<F>, WitnessError> {
     if json.len() > limits.input_json_bytes {
         return Err(WitnessError::InputTooLarge {
             maximum: limits.input_json_bytes,
         });
     }
     let mut values = zeroize::Zeroizing::new(reserved_vec("input values", length)?);
-    values.resize(length, Fr::from(0u64));
-    values[0] = Fr::from(1u64);
+    values.resize(length, F::zero());
+    values[0] = F::one();
     let mut matched = vec![false; mappings.len()];
     let mut decoder = serde_json::Deserializer::from_str(json);
     let mut failure = None;
@@ -36,19 +35,19 @@ pub(super) fn build_input_buffer(
     Ok(std::mem::take(&mut *values))
 }
 
-struct InputObject<'a> {
+struct InputObject<'a, F> {
     mappings: &'a [InputMapping],
-    values: &'a mut [Fr],
+    values: &'a mut [F],
     matched: &'a mut [bool],
     failure: &'a mut Option<WitnessError>,
 }
-impl<'de> DeserializeSeed<'de> for InputObject<'_> {
+impl<'de, F: GraphField> DeserializeSeed<'de> for InputObject<'_, F> {
     type Value = ();
     fn deserialize<D: de::Deserializer<'de>>(self, decoder: D) -> Result<(), D::Error> {
         decoder.deserialize_any(self)
     }
 }
-impl<'de> Visitor<'de> for InputObject<'_> {
+impl<'de, F: GraphField> Visitor<'de> for InputObject<'_, F> {
     type Value = ();
     fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
         f.write_str("a circuit input object")
@@ -114,12 +113,12 @@ fn bounded_name(name: String) -> String {
 }
 const MAX_ECHOED_NAME_BYTES: usize = 128;
 
-struct Fields<'a> {
-    output: &'a mut [Fr],
+struct Fields<'a, F> {
+    output: &'a mut [F],
     count: &'a mut usize,
 }
-impl Fields<'_> {
-    fn push<E: de::Error>(self, value: Fr) -> Result<(), E> {
+impl<F: GraphField> Fields<'_, F> {
+    fn push<E: de::Error>(self, value: F) -> Result<(), E> {
         let slot = self
             .output
             .get_mut(*self.count)
@@ -129,13 +128,13 @@ impl Fields<'_> {
         Ok(())
     }
 }
-impl<'de> DeserializeSeed<'de> for Fields<'_> {
+impl<'de, F: GraphField> DeserializeSeed<'de> for Fields<'_, F> {
     type Value = ();
     fn deserialize<D: de::Deserializer<'de>>(self, decoder: D) -> Result<(), D::Error> {
         decoder.deserialize_any(self)
     }
 }
-impl<'de> Visitor<'de> for Fields<'_> {
+impl<'de, F: GraphField> Visitor<'de> for Fields<'_, F> {
     type Value = ();
     fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
         f.write_str("decimal integers or arrays")
@@ -144,10 +143,10 @@ impl<'de> Visitor<'de> for Fields<'_> {
         self.push(parse_field(value).ok_or_else(|| E::custom("invalid decimal field value"))?)
     }
     fn visit_u64<E: de::Error>(self, value: u64) -> Result<(), E> {
-        self.push(Fr::from(value))
+        self.push(F::from(value))
     }
     fn visit_i64<E: de::Error>(self, value: i64) -> Result<(), E> {
-        let field = Fr::from(value.unsigned_abs());
+        let field = F::from(value.unsigned_abs());
         self.push(if value < 0 { -field } else { field })
     }
     fn visit_f64<E: de::Error>(self, value: f64) -> Result<(), E> {
@@ -155,7 +154,7 @@ impl<'de> Visitor<'de> for Fields<'_> {
         // here as -0.0. Zero is exact in any representation; every other float
         // is a fraction, an exponent, or an integer that lost precision.
         if value == 0.0 {
-            return self.push(Fr::from(0u64));
+            return self.push(F::zero());
         }
         Err(E::custom(
             "JSON numbers must be integers in the 64-bit range without a fraction \
@@ -179,29 +178,30 @@ impl<'de> Visitor<'de> for Fields<'_> {
         Ok(())
     }
 }
-fn parse_field(value: &str) -> Option<Fr> {
+fn parse_field<F: GraphField>(value: &str) -> Option<F> {
     let (negative, digits) = value
         .strip_prefix('-')
         .map_or((false, value), |d| (true, d));
     if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
-    let radix = Fr::from(10_000_000_000_000_000_000u64);
-    let mut field = Fr::from(0u64);
+    let radix = F::from(10_000_000_000_000_000_000u64);
+    let mut field = F::zero();
     for chunk in digits.as_bytes().chunks(19) {
         let word = chunk.iter().fold(0u64, |n, b| n * 10 + u64::from(b - b'0'));
         let scale = if chunk.len() == 19 {
             radix
         } else {
-            Fr::from(10u64.pow(chunk.len() as u32))
+            F::from(10u64.pow(chunk.len() as u32))
         };
-        field = field * scale + Fr::from(word);
+        field = field * scale + F::from(word);
     }
     Some(if negative { -field } else { field })
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ark_bn254::Fr;
     use ark_ff::PrimeField;
     use num_bigint::BigUint;
     #[test]
@@ -220,11 +220,11 @@ mod tests {
             r#"{"a":1e21}"#,
             r#""PRIVATE_SENTINEL!""#,
         ] {
-            let error = build_input_buffer(&mapping, 2, json, &limits).unwrap_err();
+            let error = build_input_buffer::<Fr>(&mapping, 2, json, &limits).unwrap_err();
             assert!(!error.to_string().contains("PRIVATE_SENTINEL"));
         }
         assert_eq!(
-            build_input_buffer(&mapping, 2, r#"{"a":[[-3]]}"#, &limits).unwrap(),
+            build_input_buffer::<Fr>(&mapping, 2, r#"{"a":[[-3]]}"#, &limits).unwrap(),
             vec![Fr::from(1u64), -Fr::from(3u64)]
         );
     }
@@ -237,7 +237,8 @@ mod tests {
             signal_size: 1,
         }];
         let limits = Limits::client();
-        let decode = |json: &str| build_input_buffer(&mapping, 2, json, &limits).map(|v| v[1]);
+        let decode =
+            |json: &str| build_input_buffer::<Fr>(&mapping, 2, json, &limits).map(|v| v[1]);
         for zero in [r#"{"a":-0}"#, r#"{"a":[-0]}"#, r#"{"a":0}"#] {
             assert_eq!(decode(zero).unwrap(), Fr::from(0u64), "{zero}");
         }
@@ -271,7 +272,7 @@ mod tests {
             signal_size: 2,
         }];
         let json = format!(r#"{{"{long}":1}}"#);
-        let error = build_input_buffer(&mapping, 3, &json, &Limits::client()).unwrap_err();
+        let error = build_input_buffer::<Fr>(&mapping, 3, &json, &Limits::client()).unwrap_err();
         assert!(
             matches!(&error, WitnessError::InputLength { name, expected: 2, actual: 1 }
                 if name == "<oversized signal name>"),
@@ -283,7 +284,7 @@ mod tests {
             ..mapping[0]
         }];
         assert!(matches!(
-            build_input_buffer(&short, 3, r#"{"a":1}"#, &Limits::client()),
+            build_input_buffer::<Fr>(&short, 3, r#"{"a":1}"#, &Limits::client()),
             Err(WitnessError::InputLength { name, .. }) if name == "a"
         ));
     }
@@ -296,11 +297,11 @@ mod tests {
                 .collect();
             let n = BigUint::parse_bytes(text.as_bytes(), 10).unwrap();
             let expected = Fr::from_le_bytes_mod_order(&n.to_bytes_le());
-            assert_eq!(parse_field(&text), Some(expected));
-            assert_eq!(parse_field(&format!("-{text}")), Some(-expected));
+            assert_eq!(parse_field::<Fr>(&text), Some(expected));
+            assert_eq!(parse_field::<Fr>(&format!("-{text}")), Some(-expected));
         }
         for value in ["", "-", "1e21", "secret123!", "1_000"] {
-            assert_eq!(parse_field(value), None);
+            assert_eq!(parse_field::<Fr>(value), None);
         }
     }
 }

@@ -4,6 +4,8 @@
 use ark_ff::PrimeField;
 use ark_groth16::r1cs_to_qap::{LibsnarkReduction, R1CSToQAP};
 use ark_poly::EvaluationDomain;
+#[cfg(feature = "bls12-381")]
+use ark_poly::Radix2EvaluationDomain;
 use ark_relations::{
     gr1cs::{ConstraintSystemRef, SynthesisError},
     utils::matrix::Matrix,
@@ -119,6 +121,109 @@ impl<F: PrimeField> CompactMatrix<F> {
                     .collect()
             })
             .collect()
+    }
+}
+
+/// A radix-2 domain on the roots of unity snarkjs uses.
+///
+/// snarkjs (through ffjavascript) takes its `2^s`-th root of unity as
+/// `nqr^t`, where `nqr` is the smallest quadratic non-residue from 2 upward
+/// and `r - 1 = 2^s * t`; each smaller domain's generator is a square of it.
+/// arkworks uses the field's multiplicative generator instead. The two agree
+/// for BN254 (both 5) but not for BLS12-381 (5 against 7). The QAP of a
+/// snarkjs zkey places constraint `i` at the `i`-th power of snarkjs's
+/// generator, so a BLS12-381 witness map over arkworks' domain yields an H
+/// that does not match the zkey's H query, and proofs that do not verify.
+#[cfg(feature = "bls12-381")]
+#[derive(
+    Copy,
+    Clone,
+    Debug,
+    Hash,
+    PartialEq,
+    Eq,
+    ark_serialize::CanonicalSerialize,
+    ark_serialize::CanonicalDeserialize,
+)]
+pub struct SnarkjsDomain<F: PrimeField>(Radix2EvaluationDomain<F>);
+
+#[cfg(feature = "bls12-381")]
+impl<F: PrimeField> SnarkjsDomain<F> {
+    /// The `2^TWO_ADICITY`-th root of unity snarkjs uses for `F`.
+    pub fn two_adic_root_of_unity() -> F {
+        let mut nqr = F::from(2_u64);
+        while nqr.legendre() != ark_ff::LegendreSymbol::QuadraticNonResidue {
+            nqr += F::one();
+        }
+        nqr.pow(F::TRACE)
+    }
+}
+
+#[cfg(feature = "bls12-381")]
+impl<F: PrimeField> EvaluationDomain<F> for SnarkjsDomain<F> {
+    type Elements = <Radix2EvaluationDomain<F> as EvaluationDomain<F>>::Elements;
+
+    fn new(num_coeffs: usize) -> Option<Self> {
+        let mut domain = Radix2EvaluationDomain::<F>::new(num_coeffs)?;
+        let mut generator = Self::two_adic_root_of_unity();
+        for _ in domain.log_size_of_group..F::TWO_ADICITY {
+            generator.square_in_place();
+        }
+        domain.group_gen = generator;
+        domain.group_gen_inv = generator.inverse()?;
+        Some(Self(domain))
+    }
+
+    fn get_coset(&self, offset: F) -> Option<Self> {
+        self.0.get_coset(offset).map(Self)
+    }
+
+    fn compute_size_of_domain(num_coeffs: usize) -> Option<usize> {
+        Radix2EvaluationDomain::<F>::compute_size_of_domain(num_coeffs)
+    }
+
+    fn size(&self) -> usize {
+        self.0.size()
+    }
+
+    fn log_size_of_group(&self) -> u64 {
+        self.0.log_size_of_group()
+    }
+
+    fn size_inv(&self) -> F {
+        self.0.size_inv()
+    }
+
+    fn group_gen(&self) -> F {
+        self.0.group_gen()
+    }
+
+    fn group_gen_inv(&self) -> F {
+        self.0.group_gen_inv()
+    }
+
+    fn coset_offset(&self) -> F {
+        self.0.coset_offset()
+    }
+
+    fn coset_offset_inv(&self) -> F {
+        self.0.coset_offset_inv()
+    }
+
+    fn coset_offset_pow_size(&self) -> F {
+        self.0.coset_offset_pow_size()
+    }
+
+    fn fft_in_place<T: ark_poly::domain::DomainCoeff<F>>(&self, coeffs: &mut Vec<T>) {
+        self.0.fft_in_place(coeffs);
+    }
+
+    fn ifft_in_place<T: ark_poly::domain::DomainCoeff<F>>(&self, evals: &mut Vec<T>) {
+        self.0.ifft_in_place(evals);
+    }
+
+    fn elements(&self) -> Self::Elements {
+        self.0.elements()
     }
 }
 
@@ -416,6 +521,58 @@ pub(crate) fn witness_map_with_workspace(
         num_constraints,
         assignment,
     )
+}
+
+#[cfg(all(test, feature = "bls12-381"))]
+mod snarkjs_domain_tests {
+    use ark_ff::{BigInteger, FftField, Field, PrimeField};
+    use ark_poly::{EvaluationDomain, GeneralEvaluationDomain};
+
+    use super::SnarkjsDomain;
+
+    /// BN254's snarkjs root is arkworks' own, so the BN254 prover keeps
+    /// arkworks' domain. BLS12-381's is `5^t`, computed independently.
+    #[test]
+    fn snarkjs_roots_of_unity() {
+        use ark_bn254::Fr as Bn254Fr;
+        assert_eq!(
+            SnarkjsDomain::<Bn254Fr>::two_adic_root_of_unity(),
+            Bn254Fr::TWO_ADIC_ROOT_OF_UNITY
+        );
+
+        use ark_bls12_381::Fr;
+        let root = SnarkjsDomain::<Fr>::two_adic_root_of_unity();
+        assert_eq!(
+            root.into_bigint().to_bytes_be(),
+            [
+                0x02, 0x12, 0xd7, 0x9e, 0x5b, 0x41, 0x6b, 0x6f, 0x0f, 0xd5, 0x6d, 0xc8, 0xd1, 0x68,
+                0xd6, 0xc0, 0xc4, 0x02, 0x4f, 0xf2, 0x70, 0xb3, 0xe0, 0x94, 0x1b, 0x78, 0x8f, 0x50,
+                0x0b, 0x91, 0x2f, 0x1f,
+            ]
+        );
+        assert_ne!(root, Fr::TWO_ADIC_ROOT_OF_UNITY);
+        assert_eq!(root.pow([1_u64 << 31]), -Fr::ONE);
+
+        for size in [1, 2, 8, 1 << 10] {
+            let domain = SnarkjsDomain::<Fr>::new(size).unwrap();
+            let arkworks = GeneralEvaluationDomain::<Fr>::new(size).unwrap();
+            assert_eq!(domain.size(), arkworks.size());
+            let generator = domain.group_gen();
+            assert_eq!(generator.pow([domain.size() as u64]), Fr::ONE);
+            if size > 1 {
+                assert_eq!(generator.pow([domain.size() as u64 / 2]), -Fr::ONE);
+            }
+            assert_eq!(generator * domain.group_gen_inv(), Fr::ONE);
+            let double = SnarkjsDomain::<Fr>::new(2 * domain.size()).unwrap();
+            assert_eq!(double.group_gen().square(), generator);
+
+            let values = (0..domain.size() as u64).map(Fr::from).collect::<Vec<_>>();
+            let mut transformed = values.clone();
+            domain.ifft_in_place(&mut transformed);
+            domain.fft_in_place(&mut transformed);
+            assert_eq!(transformed, values);
+        }
+    }
 }
 
 #[cfg(test)]

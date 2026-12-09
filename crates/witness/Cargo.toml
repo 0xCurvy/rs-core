@@ -31,9 +31,13 @@ signet = ["signet-v2"]
 # element per *live* node instead of one per node. Off by default - the API is
 # unstable and only the default evaluator is covered by the production parity gates.
 sage = []
+# BLS12-381 witness graphs (`curvy_witness::bls12_381`): graphs whose header names
+# the BLS12-381 scalar field.
+bls12-381 = ["dep:ark-bls12-381"]
 
 [dependencies]
 ark-bn254 = { workspace = true, default-features = false, features = ["curve"] }
+ark-bls12-381 = { workspace = true, optional = true, default-features = false, features = ["scalar_field"] }
 ark-ff = { workspace = true, default-features = false }
 num-bigint.workspace = true
 ruzstd.workspace = true

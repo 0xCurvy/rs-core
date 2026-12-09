@@ -15,6 +15,8 @@
 #   --bench          development-only arithmetic kernels (implies --sparrow)
 #   --compact-matrix the compact constraint representation
 #   --compact-zkey   accept compact zkeys (`.czkey`) next to raw ones
+#   --bls12-381      the BLS12-381 prover classes (`WasmBls12381Prover`,
+#                    `WasmBls12381ResidentProver`, `WasmBls12381WitnessGraph`)
 #   --simd-msm       SIMD batch-affine MSM (curvy-prover `wasm-simd-msm`)
 #   --simd-fft       SIMD witness-map FFT (curvy-prover `wasm-simd-fft`)
 #   --simd           both of the above
@@ -83,6 +85,7 @@ sparrow_mode=""
 bench_mode=""
 compact_matrix_mode=""
 compact_zkey_mode=""
+bls12_381_mode=""
 simd_msm_mode=""
 simd_fft_mode=""
 simd_selftest_mode=""
@@ -129,6 +132,13 @@ for mode in "$@"; do
         exit 1
       fi
       compact_zkey_mode="--compact-zkey"
+      ;;
+    --bls12-381)
+      if [ -n "$bls12_381_mode" ]; then
+        echo "--bls12-381 may be supplied only once" >&2
+        exit 1
+      fi
+      bls12_381_mode="--bls12-381"
       ;;
     --simd-msm)
       # Opt-in SIMD batch-affine MSM (curvy-prover `wasm-simd-msm`).
@@ -178,6 +188,9 @@ elif [ "$signet_v2_mode" = "--signet-v2" ]; then
 fi
 if [ "$compact_matrix_mode" = "--compact-matrix" ]; then
   optional_features+=",curvy-prover/compact-matrix"
+fi
+if [ "$bls12_381_mode" = "--bls12-381" ]; then
+  optional_features+=",curvy-prover/bls12-381"
 fi
 if [ "$compact_zkey_mode" = "--compact-zkey" ]; then
   optional_features+=",curvy-prover/compact-zkey"
@@ -307,9 +320,10 @@ sage_status="$sparrow_status"
 signet_v2_status="$(feature_status has_signet_v2)"
 compact_matrix_status="$(feature_status has_feature curvy-prover/compact-matrix)"
 compact_zkey_status="$(feature_status has_feature curvy-prover/compact-zkey)"
+bls12_381_status="$(feature_status has_feature curvy-prover/bls12-381)"
 threads_status="$(feature_status has_feature curvy-wasm/wasm-threads)"
 simd_msm_status="$(feature_status has_feature curvy-prover/wasm-simd-msm)"
 simd_fft_status="$(feature_status has_feature curvy-prover/wasm-simd-fft)"
 simd_selftest_status="$(feature_status has_feature curvy-prover/wasm-simd-selftest)"
-echo "built $core_output and $prover_output (LTO=$wasm_release_lto, codegen-units=$wasm_release_codegen_units, simd128, threads=$threads_status, SIGNET-v2=$signet_v2_status, SPARROW=$sparrow_status, SAGE=$sage_status, bench=$bench_status, compact-matrix=$compact_matrix_status, compact-zkey=$compact_zkey_status, simd-msm=$simd_msm_status, simd-fft=$simd_fft_status, simd-selftest=$simd_selftest_status)"
+echo "built $core_output and $prover_output (LTO=$wasm_release_lto, codegen-units=$wasm_release_codegen_units, simd128, threads=$threads_status, SIGNET-v2=$signet_v2_status, SPARROW=$sparrow_status, SAGE=$sage_status, bench=$bench_status, compact-matrix=$compact_matrix_status, compact-zkey=$compact_zkey_status, bls12-381=$bls12_381_status, simd-msm=$simd_msm_status, simd-fft=$simd_fft_status, simd-selftest=$simd_selftest_status)"
 echo "cargo features: $prover_features"

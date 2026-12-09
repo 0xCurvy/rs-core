@@ -15,7 +15,7 @@ import xml.etree.ElementTree as ET
 ROOT = Path(__file__).resolve().parents[2]
 CASES = ['control', 'base_mul', 'reduce_wide', 'nonce_candidate', 'response',
          'sign_seed', 'sign_scalar', 'blake512', 'poseidon_secret', 'decimal',
-         'owner_hash_decimal', 'poseidon_vartime']
+         'owner_hash_decimal', 'poseidon_vartime', 'jubjub_mul_secret']
 
 
 def main():
@@ -23,7 +23,8 @@ def main():
     parser.add_argument('mode', choices=['dudect', 'timecop', 'phases'])
     parser.add_argument('--out', required=True, type=Path)
     parser.add_argument('--samples', type=int, default=200000)
-    parser.add_argument('--cases', nargs='+', choices=CASES, default=CASES[:-1])
+    parser.add_argument('--cases', nargs='+', choices=CASES,
+                        default=[case for case in CASES if case != 'poseidon_vartime'])
     parser.add_argument('--family', choices=['fixed-random', 'sparse-dense', 'both'], default='both')
     parser.add_argument('--allow-variable-time', nargs='*', choices=['poseidon_vartime', 'sign_scalar'], default=[])
     args = parser.parse_args()
@@ -39,7 +40,7 @@ def main():
         parser.error('output already contains a validation report; use a fresh directory')
     env = dict(os.environ, CARGO_PROFILE_RELEASE_DEBUG='1')
     target = Path(env.get('CARGO_TARGET_DIR', ROOT / 'target')).resolve()
-    build = ['cargo', 'build', '--locked', '--release', '-p', 'curvy-leakage']
+    build = ['cargo', 'build', '--locked', '--release', '-p', 'curvy-leakage', '--features', 'curvy-core/jubjub']
     binary = out / args.mode
     link = [*shlex.split(env.get('CC', 'cc')), '-O3', '-g', str(ROOT / f'tools/leakage/{args.mode}.c'),
             str(target / 'release/libcurvy_leakage.a'), '-lpthread', '-ldl', '-lm', '-o', str(binary)]

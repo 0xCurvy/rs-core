@@ -2,15 +2,16 @@
 
 use std::io::Read;
 
-use ark_bn254::Fr;
+use ark_bn254::{Bn254, Fr};
 #[cfg(feature = "parallel")]
 use rayon::prelude::*;
 use sha2::{Digest, Sha256};
 
 use super::{
-    ProofBundle, SECTION_HEADER_BYTES, StreamingConfig, StreamingError, StreamingProofBuilder,
-    ZKEY_SECTIONS, hex_digest, invalid, le_u64,
+    ProofBundle, SECTION_HEADER_BYTES, StreamingConfig, StreamingError,
+    StreamingGroth16ProofBuilder, ZKEY_SECTIONS, hex_digest, invalid, le_u64,
 };
+use crate::CircomCurve;
 
 // Preserve the original type path for existing streaming callers. Manifest
 // construction errors now belong to the shared artifact layer.
@@ -19,9 +20,13 @@ const HASH_BYTES: usize = 32;
 #[cfg(feature = "parallel")]
 const NATIVE_AUTH_BATCH_BYTES: usize = 8 * 1024 * 1024;
 
-/// A raw zkey stream that authenticates each complete manifest chunk before
-/// forwarding it into the parser/prover. This removes the whole-file first pass.
-pub struct ManifestProofStream {
+/// A raw zkey stream over the pairing `E` that authenticates each complete
+/// manifest chunk before forwarding it into the parser/prover. This removes the
+/// whole-file first pass.
+///
+/// [`ManifestProofStream`] is the BN254 stream; with `bls12-381`,
+/// [`crate::bls12_381::ManifestProofStream`] is the BLS12-381 one.
+pub struct ManifestGroth16ProofStream<E: CircomCurve> {
     manifest: ZkeyChunkManifest,
     next_chunk: usize,
     received: u64,
@@ -31,12 +36,15 @@ pub struct ManifestProofStream {
     /// next chunk.
     #[cfg(feature = "parallel")]
     authenticated: Option<Vec<u8>>,
-    framer: ZkeyFramer,
+    framer: ZkeyFramer<E>,
 }
 
-impl ManifestProofStream {
+/// The BN254 manifest stream.
+pub type ManifestProofStream = ManifestGroth16ProofStream<Bn254>;
+
+impl<E: CircomCurve> ManifestGroth16ProofStream<E> {
     pub fn new(
-        assignment: Vec<Fr>,
+        assignment: Vec<E::ScalarField>,
         manifest: ZkeyChunkManifest,
         config: StreamingConfig,
     ) -> Result<Self, StreamingError> {
@@ -44,7 +52,7 @@ impl ManifestProofStream {
         pending
             .try_reserve_exact(manifest.chunk_bytes)
             .map_err(|_| StreamingError::InvalidZkey("cannot allocate manifest chunk".into()))?;
-        let builder = StreamingProofBuilder::new_manifest_authenticated(
+        let builder = StreamingGroth16ProofBuilder::<E>::new_manifest_authenticated(
             assignment,
             manifest.zkey_sha256(),
             config,
@@ -270,8 +278,8 @@ impl ManifestProofStream {
     }
 }
 
-struct ZkeyFramer {
-    builder: Option<StreamingProofBuilder>,
+struct ZkeyFramer<E: CircomCurve> {
+    builder: Option<StreamingGroth16ProofBuilder<E>>,
     state: FrameState,
     header: Vec<u8>,
     sections: u32,
@@ -284,8 +292,8 @@ enum FrameState {
     Done,
 }
 
-impl ZkeyFramer {
-    fn new(builder: StreamingProofBuilder) -> Self {
+impl<E: CircomCurve> ZkeyFramer<E> {
+    fn new(builder: StreamingGroth16ProofBuilder<E>) -> Self {
         Self {
             builder: Some(builder),
             state: FrameState::FileHeader,
@@ -344,7 +352,7 @@ impl ZkeyFramer {
         Ok(())
     }
 
-    fn finish(mut self) -> Result<StreamingProofBuilder, StreamingError> {
+    fn finish(mut self) -> Result<StreamingGroth16ProofBuilder<E>, StreamingError> {
         if !matches!(self.state, FrameState::Done) || !self.header.is_empty() {
             return invalid("incomplete framed zkey stream");
         }
@@ -364,22 +372,33 @@ impl ZkeyFramer {
         Ok(())
     }
 
-    fn builder_mut(&mut self) -> Result<&mut StreamingProofBuilder, StreamingError> {
+    fn builder_mut(&mut self) -> Result<&mut StreamingGroth16ProofBuilder<E>, StreamingError> {
         self.builder
             .as_mut()
             .ok_or_else(|| StreamingError::InvalidZkey("missing proof builder".into()))
     }
 }
 
+/// Prove a BN254 zkey read once through a pinned manifest.
 pub fn prove_reader_with_manifest_owned<R: Read>(
     reader: &mut R,
     assignment: Vec<Fr>,
     manifest: ZkeyChunkManifest,
     config: StreamingConfig,
 ) -> Result<ProofBundle, StreamingError> {
+    prove_reader_with_manifest_owned_for::<Bn254, R>(reader, assignment, manifest, config)
+}
+
+/// [`prove_reader_with_manifest_owned`] for any [`CircomCurve`].
+pub(crate) fn prove_reader_with_manifest_owned_for<E: CircomCurve, R: Read>(
+    reader: &mut R,
+    assignment: Vec<E::ScalarField>,
+    manifest: ZkeyChunkManifest,
+    config: StreamingConfig,
+) -> Result<ProofBundle, StreamingError> {
     let chunk_bytes = manifest.chunk_bytes();
     let zkey_bytes = manifest.zkey_bytes();
-    let mut stream = ManifestProofStream::new(assignment, manifest, config)?;
+    let mut stream = ManifestGroth16ProofStream::<E>::new(assignment, manifest, config)?;
     #[cfg(feature = "parallel")]
     let batch_chunks = (NATIVE_AUTH_BATCH_BYTES / chunk_bytes).max(1);
     #[cfg(not(feature = "parallel"))]

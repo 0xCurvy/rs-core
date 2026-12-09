@@ -8,9 +8,11 @@ publish = false
 rust-version.workspace = true
 
 [dependencies]
+ark-bls12-381 = { workspace = true, optional = true }
 ark-bn254.workspace = true
 ark-ec.workspace = true
 ark-ff.workspace = true
+ark-groth16 = { workspace = true, optional = true }
 # Keep the direct Poseidon schedule as this package's baseline. The
 # `poseidon-optimized` benchmark feature turns the production default back on.
 curvy-core = { path = "../../crates/core", default-features = false }
@@ -28,6 +30,16 @@ scratch = ["curvy-prover/scratch"]
 compact-matrix = ["curvy-prover/compact-matrix"]
 zkey-single-pass = ["curvy-prover/zkey-single-pass"]
 poseidon-optimized = ["curvy-core/poseidon-optimized"]
+# BLS12-381 against arkworks. arkworks' MSM and prover run on Rayon too, so
+# both sides use the same pool.
+bls12-381 = [
+  "parallel",
+  "curvy-prover/bls12-381",
+  "dep:ark-bls12-381",
+  "dep:ark-groth16",
+  "ark-ec/parallel",
+  "ark-groth16/parallel",
+]
 
 # `curvy_prover::proof_bench` exists only with the prover's `parallel` feature.
 [[bin]]
@@ -41,3 +53,7 @@ required-features = ["parallel"]
 [[bin]]
 name = "msm_accumulation"
 required-features = ["parallel"]
+
+[[bin]]
+name = "bls12_381_vs_arkworks"
+required-features = ["bls12-381"]

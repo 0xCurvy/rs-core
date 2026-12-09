@@ -52,6 +52,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "ark-bls12-381"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "be2ede2c0c96fa37d5d3484e8a59fec566c4a52b8c84bf993eaa6c67d7225a4c"
+dependencies = [
+ "ark-ec",
+ "ark-ff 0.6.0",
+ "ark-serialize 0.6.0",
+ "ark-std 0.6.0",
+]
+
+[[package]]
 name = "ark-bn254"
 version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -85,6 +97,7 @@ dependencies = [
  "fnv",
  "merlin",
  "num-bigint 0.4.8",
+ "rayon",
  "sha2 0.10.9",
 ]
 
@@ -117,7 +130,20 @@ dependencies = [
  "num-bigint 0.4.8",
  "num-integer",
  "num-traits",
+ "rayon",
  "zeroize",
+]
+
+[[package]]
+name = "ark-ed-on-bls12-381"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "224468fbacac532a5498a9f30a80d42e499514cf5e17296342380e6a45296029"
+dependencies = [
+ "ark-bls12-381",
+ "ark-ec",
+ "ark-ff 0.6.0",
+ "ark-std 0.6.0",
 ]
 
 [[package]]
@@ -301,6 +327,7 @@ dependencies = [
  "ark-serialize 0.6.0",
  "ark-snark",
  "ark-std 0.6.0",
+ "rayon",
 ]
 
 [[package]]
@@ -349,6 +376,7 @@ dependencies = [
  "ark-std 0.6.0",
  "foldhash",
  "indexmap 2.14.0",
+ "rayon",
  "tracing",
  "tracing-subscriber",
 ]
@@ -829,9 +857,11 @@ dependencies = [
 name = "curvy-benchmarks"
 version = "0.1.5"
 dependencies = [
+ "ark-bls12-381",
  "ark-bn254",
  "ark-ec",
  "ark-ff 0.6.0",
+ "ark-groth16",
  "curvy-core",
  "curvy-prover",
  "curvy-witness",
@@ -848,6 +878,7 @@ dependencies = [
  "aes",
  "ark-bn254",
  "ark-ec",
+ "ark-ed-on-bls12-381",
  "ark-ff 0.6.0",
  "ark-secp256k1",
  "crypto-bigint",
@@ -916,6 +947,7 @@ dependencies = [
 name = "curvy-prover"
 version = "0.1.5"
 dependencies = [
+ "ark-bls12-381",
  "ark-bn254",
  "ark-ec",
  "ark-ff 0.6.0",
@@ -942,9 +974,9 @@ dependencies = [
 name = "curvy-signet"
 version = "0.1.5"
 dependencies = [
+ "ark-bls12-381",
  "ark-bn254",
  "ark-ff 0.6.0",
- "ark-serialize 0.6.0",
  "curvy-witness",
  "num-bigint 0.5.1",
  "postcard",
@@ -972,6 +1004,7 @@ dependencies = [
 name = "curvy-witness"
 version = "0.1.5"
 dependencies = [
+ "ark-bls12-381",
  "ark-bn254",
  "ark-ff 0.6.0",
  "num-bigint 0.5.1",

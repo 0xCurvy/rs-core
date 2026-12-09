@@ -27,16 +27,14 @@
 
 use std::sync::Arc;
 
-use ark_bn254::{Fr, g1, g2};
+use ark_bn254::{Bn254, Fr, g1, g2};
 use ark_ec::short_weierstrass::{Affine, Projective, SWCurveConfig};
 use ark_ec::{CurveGroup, PrimeGroup, VariableBaseMSM};
 use ark_ff::{BigInt, PrimeField, UniformRand};
 use ark_std::rand::{Rng, SeedableRng, rngs::StdRng};
 
-use super::{
-    G1_BYTES, G1Windows, G2_BYTES, G2Windows, QueryAccumulator, StreamingConfig, StreamingError,
-    decode_g1, decode_g2, valid_g1, valid_g2,
-};
+use super::{QueryAccumulator, StreamingConfig, StreamingError, decode_g1, decode_g2, valid_point};
+use crate::CircomCurve;
 use crate::msm::WindowBuckets;
 
 /// Leading assignment entries the query skips, as for the L query.
@@ -55,15 +53,15 @@ trait Query: SWCurveConfig<ScalarField = Fr> {
 }
 
 impl Query for g1::Config {
-    type Windows = G1Windows;
+    type Windows = <Bn254 as CircomCurve>::SparrowG1;
     const NAME: &'static str = "G1";
-    const RECORD_BYTES: usize = G1_BYTES;
+    const RECORD_BYTES: usize = Bn254::G1_BYTES;
     const PUSH_BYTES: usize = 97;
     fn decode(bytes: &[u8]) -> Result<Affine<Self>, StreamingError> {
-        decode_g1(bytes)
+        decode_g1::<Bn254>(bytes)
     }
     fn validate(point: &Affine<Self>) -> bool {
-        valid_g1(point)
+        valid_point(point)
     }
     fn encode(point: &Affine<Self>, out: &mut Vec<u8>) {
         for limb in point.x.0.0.into_iter().chain(point.y.0.0) {
@@ -73,15 +71,15 @@ impl Query for g1::Config {
 }
 
 impl Query for g2::Config {
-    type Windows = G2Windows;
+    type Windows = <Bn254 as CircomCurve>::SparrowG2;
     const NAME: &'static str = "G2";
-    const RECORD_BYTES: usize = G2_BYTES;
+    const RECORD_BYTES: usize = Bn254::G2_BYTES;
     const PUSH_BYTES: usize = 201;
     fn decode(bytes: &[u8]) -> Result<Affine<Self>, StreamingError> {
-        decode_g2(bytes)
+        decode_g2::<Bn254>(bytes)
     }
     fn validate(point: &Affine<Self>) -> bool {
-        valid_g2(point)
+        valid_point(point)
     }
     fn encode(point: &Affine<Self>, out: &mut Vec<u8>) {
         for coordinate in [point.x.c0, point.x.c1, point.y.c0, point.y.c1] {

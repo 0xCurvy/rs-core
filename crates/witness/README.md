@@ -3,8 +3,8 @@
 Authenticated parser and evaluator for Curvy's offline-compiled
 `curvy-graph-v1` Circom witness artifacts.
 
-Use this crate when an integration needs the full BN254 witness assignment but
-will perform proving elsewhere. Use `curvy-prover` when witness evaluation and
+Use this crate when an integration needs the full BN254 or BLS12-381 witness
+assignment but will perform proving elsewhere. Use `curvy-prover` when witness evaluation and
 local Groth16 proving should be one operation.
 
 ## Install
@@ -44,12 +44,28 @@ raw or zstd-compressed.
 |---|---|
 | `signet-v2` | version-2 body encoding with varint distances and ZigZag output deltas |
 | `sage` | `sage::SageGraph`, a second evaluator over the same artifacts (experimental) |
+| `bls12-381` | `bls12_381::WitnessGraph`, `bls12_381::WitnessWorkspace` and, with `sage`, `bls12_381::SageGraph`, for graphs over BLS12-381's scalar field |
 
 A default build refuses a version-2 artifact with
 `WitnessError::UnsupportedVersion(2)` ("unsupported witness graph format version
 2"); enabling `signet-v2` changes nothing for version 1. Ship the consumer
 feature before the version-2 artifacts. A deployment that enables `signet-v2`
 should run the SIGNET v1/v2 parity matrix over every graph it accepts.
+
+## Fields
+
+The graph header names the scalar field: identifier 1 (`wire::FIELD_BN254_FR`)
+for BN254, 2 (`wire::FIELD_BLS12_381_FR`) for BLS12-381. `WitnessGraph` and
+`sage::SageGraph` load only BN254 graphs and the `bls12_381` types only
+BLS12-381 graphs; any other identifier is `WitnessError::UnsupportedField`.
+Constants must be canonical in the graph's field. Comparisons, shifts and integer
+division follow circom's semantics for that field's modulus: a left shift is
+masked to 254 bits over BN254 and 255 over BLS12-381.
+
+These are `FieldGraph<F>`, `sage::FieldSageGraph<F>` and `FieldWorkspace<F>` for
+the sealed `GraphField` trait. A compiled SAGE program names its field in its
+magic, `SAGEPC01` for BN254 and `SAGEPB01` for BLS12-381, and loads only as that
+field.
 
 ## Limits
 

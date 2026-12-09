@@ -308,6 +308,19 @@ jobs:
               # `parallel`; run both arms.
               cargo test -p curvy-prover --features compact-zkey --all-targets --locked
               cargo test -p curvy-prover --features compact-zkey,parallel --all-targets --locked
+          - name: bls12-381 and jubjub
+            id: bls12-381
+            components: ""
+            run: |
+              # BLS12-381 proofs against the snarkjs fixture, on the serial and parallel
+              # assemblies, both zkey matrix parsers, witness graphs, SAGE, SPARROW and
+              # compact zkeys.
+              cargo test -p curvy-prover --features bls12-381 --all-targets --locked
+              cargo test -p curvy-prover --features bls12-381,parallel,compact-matrix,zkey-single-pass --all-targets --locked
+              cargo test -p curvy-prover --features bls12-381,parallel,sparrow,compact-zkey --all-targets --locked
+              cargo test -p curvy-witness --features bls12-381,sage,signet-v2 --locked
+              cargo test -p curvy-core --features jubjub --locked
+              cargo test -p curvy-core --no-default-features --features jubjub --locked
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1
@@ -624,13 +637,16 @@ jobs:
       - run: git diff --exit-code -- fuzz/Cargo.lock
       - name: Exercise parsers after digest authentication
         run: |
-          for target in graph sage prover_formats input_json compact_zkey signet_parity signet_transcode; do
+          for target in graph sage prover_formats bls12_381_formats input_json compact_zkey signet_parity signet_transcode; do
             CARGO_NET_OFFLINE=true cargo +nightly-2026-08-15 fuzz run "$target" -- -max_total_time=45 -timeout=10 -rss_limit_mb=1024 -max_len=65536
           done
-      # prover_formats is the only target that uses curvy-prover. It starts from
-      # the corpus the compact run above just grew.
+      # prover_formats and bls12_381_formats reach the zkey matrix parsers. Each
+      # starts from the corpus the compact run above just grew.
       - name: Exercise the nested zkey matrix parser
-        run: CARGO_NET_OFFLINE=true cargo +nightly-2026-08-15 fuzz run --no-default-features prover_formats -- -max_total_time=45 -timeout=10 -rss_limit_mb=1024 -max_len=65536
+        run: |
+          for target in prover_formats bls12_381_formats; do
+            CARGO_NET_OFFLINE=true cargo +nightly-2026-08-15 fuzz run --no-default-features "$target" -- -max_total_time=45 -timeout=10 -rss_limit_mb=1024 -max_len=65536
+          done
 
   # Drives the graph pipeline (build-graph.sh with circom's R1CS as the proving
   # key's -> curvy-signet-ir-builder -> graph.bin -> signet export -> evaluator

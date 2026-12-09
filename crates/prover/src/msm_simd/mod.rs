@@ -22,7 +22,7 @@
 
 use std::any::{Any, TypeId};
 
-use ark_bn254::{Fr, G1Affine, G1Projective, G2Affine, G2Projective, g1, g2};
+use ark_bn254::{G1Affine, G1Projective, G2Affine, G2Projective, g1, g2};
 use ark_ec::VariableBaseMSM;
 use ark_ff::BigInt;
 
@@ -58,7 +58,7 @@ pub(crate) fn try_msm<V>(
     batch: usize,
 ) -> Option<V>
 where
-    V: VariableBaseMSM<ScalarField = Fr>,
+    V: VariableBaseMSM,
 {
     let size = bases.len().min(scalars.len());
     let (bases, scalars) = (&bases[..size], &scalars[..size]);
@@ -108,7 +108,7 @@ const SUM_TASK_POINTS: usize = 16_384;
 /// one hot bucket), and the buckets are then added up.
 pub(crate) fn try_sum<V>(bases: &[V::MulBase], scalars: &[BigInt<4>]) -> Option<V>
 where
-    V: VariableBaseMSM<ScalarField = Fr>,
+    V: VariableBaseMSM,
 {
     if TypeId::of::<V>() == TypeId::of::<G1Projective>() {
         let sum = sum_ones::<g1::Config, U29x9, _>(bases, scalars, |b| downcast::<_, G1Affine>(b));

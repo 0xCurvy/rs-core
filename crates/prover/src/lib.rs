@@ -65,8 +65,12 @@
 //! matrix type.
 
 pub mod artifacts;
+#[cfg(feature = "bls12-381")]
+pub mod bls12_381;
 #[cfg(feature = "compact-zkey")]
 pub mod compact_zkey;
+mod curve;
+pub use curve::CircomCurve;
 #[doc(hidden)]
 pub mod phase_timing;
 #[cfg(all(feature = "bench", feature = "parallel"))]
@@ -105,15 +109,18 @@ use std::io::{Cursor, Read, Seek};
 
 use phase_timing::phase;
 
-use ark_bn254::{Bn254, Fq, Fq2, Fr, G1Affine, G2Affine};
+use ark_bn254::Bn254;
+#[cfg(feature = "scratch")]
+use ark_bn254::Fr;
 use ark_ec::AffineRepr;
-use ark_ff::{BigInteger, PrimeField, UniformRand};
+use ark_ec::short_weierstrass::Affine;
+use ark_ff::{BigInteger, One, PrimeField, UniformRand};
 use ark_groth16::{
     Groth16, PreparedVerifyingKey, Proof, ProvingKey, VerifyingKey, prepare_verifying_key,
 };
 use ark_relations::gr1cs::SynthesisError;
 use ark_serialize::SerializationError;
-use curvy_witness::{WitnessError, WitnessGraph};
+use curvy_witness::WitnessError;
 use num_bigint::BigUint;
 use sha2::{Digest, Sha256};
 use thiserror::Error;
@@ -184,15 +191,23 @@ pub enum ProverError {
     SelfVerificationFailed,
 }
 
-/// Parsed, reusable proving key and constraint matrices for one circuit.
-pub struct Prover {
-    pk: ProvingKey<Bn254>,
-    matrices: ZkeyMatrices<Fr>,
-    pvk: PreparedVerifyingKey<Bn254>,
+/// Parsed, reusable proving key and constraint matrices for one circuit over
+/// the pairing `E`.
+///
+/// [`Prover`] is the BN254 prover. With the `bls12-381` feature,
+/// [`bls12_381::Prover`] is the BLS12-381 one. Both prove with the same
+/// batch-affine MSM and Circom QAP reduction.
+pub struct Groth16Prover<E: CircomCurve> {
+    pk: ProvingKey<E>,
+    matrices: ZkeyMatrices<E::ScalarField>,
+    pvk: PreparedVerifyingKey<E>,
     assignment_size: usize,
 }
 
-impl Prover {
+/// The BN254 prover for one circuit.
+pub type Prover = Groth16Prover<Bn254>;
+
+impl<E: CircomCurve> Groth16Prover<E> {
     /// Authenticate and parse one zkey. Hash verification happens before the
     /// unchecked point parser sees any artifact-controlled curve coordinates.
     pub fn from_zkey_bytes(bytes: &[u8], expected_sha256: &str) -> Result<Self, ProverError> {
@@ -223,8 +238,8 @@ impl Prover {
         {
             let mut authenticated =
                 authenticated_reader::AuthenticatedReader::new(reader, expected_sha256)?;
-            let (pk, matrices, digest) =
-                zkey::read_zkey_sequential(&mut authenticated).map_err(ProverError::InvalidZkey)?;
+            let (pk, matrices, digest) = zkey::read_zkey_sequential_for::<E, _>(&mut authenticated)
+                .map_err(ProverError::InvalidZkey)?;
             // Nothing parsed above has been handed to a caller yet, so a
             // mismatch here drops the key material entirely.
             verify_digest(digest, expected_sha256)?;
@@ -284,11 +299,6 @@ impl Prover {
         Self::from_authenticated_zkey_reader(&mut Cursor::new(zkey.as_slice()))
     }
 
-    fn from_authenticated_zkey_reader<R: Read + Seek>(reader: &mut R) -> Result<Self, ProverError> {
-        let (pk, matrices) = zkey::read_zkey(reader).map_err(ProverError::InvalidZkey)?;
-        Ok(Self::from_parsed(pk, matrices))
-    }
-
     /// Load a resident key in one forward pass using an independently pinned
     /// manifest. Each chunk authenticates against the manifest before point
     /// decoding. The manifest pin is the trust root here: the zkey pin given to
@@ -322,7 +332,13 @@ impl Prover {
         Ok(Self::from_parsed(pk, matrices))
     }
 
-    fn from_parsed(pk: ProvingKey<Bn254>, matrices: ZkeyMatrices<Fr>) -> Self {
+    fn from_authenticated_zkey_reader<R: Read + Seek>(reader: &mut R) -> Result<Self, ProverError> {
+        let (pk, matrices) =
+            zkey::read_zkey_for::<E, _>(reader).map_err(ProverError::InvalidZkey)?;
+        Ok(Self::from_parsed(pk, matrices))
+    }
+
+    fn from_parsed(pk: ProvingKey<E>, matrices: ZkeyMatrices<E::ScalarField>) -> Self {
         let pvk = phase!("load.prepare_vk", prepare_verifying_key(&pk.vk));
         let assignment_size = pk.a_query.len();
         Self {
@@ -363,7 +379,7 @@ impl Prover {
     /// `verifying_key_digest` helper in this module, and are stable by design:
     /// the encoding is defined here rather than delegated to a dependency.
     pub fn verifying_key_digest(&self) -> String {
-        hex(&verifying_key_digest(&self.pk.vk))
+        hex(&verifying_key_digest::<E>(&self.pk.vk))
     }
 
     /// Exact retained constraint-array payload for benchmark instrumentation.
@@ -375,11 +391,11 @@ impl Prover {
 
     /// Generate a proof without verifying it. Use [`Self::prove_assignment`] to
     /// reject unsatisfied witnesses before returning a proof bundle.
-    pub fn prove(&self, full_assignment: &[Fr]) -> Result<Proof<Bn254>, ProverError> {
+    pub fn prove(&self, full_assignment: &[E::ScalarField]) -> Result<Proof<E>, ProverError> {
         self.validate_assignment(full_assignment)?;
         let mut rng = ark_std::rand::rngs::OsRng;
-        let r = Fr::rand(&mut rng);
-        let s = Fr::rand(&mut rng);
+        let r = E::ScalarField::rand(&mut rng);
+        let s = E::ScalarField::rand(&mut rng);
         #[cfg(feature = "compact-matrix")]
         let proof = groth16_prover::create_proof_with_compact_matrices(
             &self.pk,
@@ -405,6 +421,70 @@ impl Prover {
         proof.map_err(ProverError::ProofGeneration)
     }
 
+    pub fn public_inputs<'a>(
+        &self,
+        full_assignment: &'a [E::ScalarField],
+    ) -> Result<&'a [E::ScalarField], ProverError> {
+        self.validate_assignment(full_assignment)?;
+        Ok(&full_assignment[1..self.matrices.num_instance_variables])
+    }
+
+    pub fn verify(
+        &self,
+        proof: &Proof<E>,
+        public_inputs: &[E::ScalarField],
+    ) -> Result<bool, ProverError> {
+        Groth16::<E>::verify_proof(&self.pvk, proof, public_inputs)
+            .map_err(ProverError::Verification)
+    }
+
+    /// Decode, prove, and self-verify one snarkjs witness before returning it.
+    /// The witness must be over this curve's scalar field.
+    pub fn prove_wtns(&self, bytes: &[u8]) -> Result<ProofBundle, ProverError> {
+        let assignment = zeroize::Zeroizing::new(wtns::read_wtns_for::<E::ScalarField>(bytes)?);
+        self.prove_assignment(&assignment)
+    }
+
+    /// Prove and self-verify one direct arkworks witness assignment.
+    pub fn prove_assignment(
+        &self,
+        assignment: &[E::ScalarField],
+    ) -> Result<ProofBundle, ProverError> {
+        let proof = phase!("proof.prove", self.prove(assignment))?;
+        let public_inputs = self.public_inputs(assignment)?;
+        if !phase!("proof.verify", self.verify(&proof, public_inputs))? {
+            return Err(ProverError::SelfVerificationFailed);
+        }
+        Ok(phase!(
+            "proof.json",
+            ProofBundle {
+                proof_json: proof_to_snarkjs_json(&proof),
+                public_signals_json: publics_to_json(public_inputs),
+            }
+        ))
+    }
+
+    fn validate_assignment(&self, full_assignment: &[E::ScalarField]) -> Result<(), ProverError> {
+        self.validate_assignment_size(full_assignment.len())?;
+        if full_assignment.first() != Some(&E::ScalarField::one()) {
+            return Err(ProverError::AssignmentConstant);
+        }
+        Ok(())
+    }
+
+    fn validate_assignment_size(&self, actual: usize) -> Result<(), ProverError> {
+        if actual != self.assignment_size {
+            return Err(ProverError::AssignmentLength {
+                expected: self.assignment_size,
+                actual,
+            });
+        }
+        Ok(())
+    }
+}
+
+/// Buffers only the BN254 prover has.
+impl Prover {
     /// Experimental buffer reuse. A mutable workspace cannot serve concurrent proofs.
     #[cfg(feature = "scratch")]
     pub fn prove_with_workspace(
@@ -424,77 +504,38 @@ impl Prover {
         )
         .map_err(ProverError::ProofGeneration)
     }
-
-    pub fn public_inputs<'a>(&self, full_assignment: &'a [Fr]) -> Result<&'a [Fr], ProverError> {
-        self.validate_assignment(full_assignment)?;
-        Ok(&full_assignment[1..self.matrices.num_instance_variables])
-    }
-
-    pub fn verify(&self, proof: &Proof<Bn254>, public_inputs: &[Fr]) -> Result<bool, ProverError> {
-        Groth16::<Bn254>::verify_proof(&self.pvk, proof, public_inputs)
-            .map_err(ProverError::Verification)
-    }
-
-    /// Decode, prove, and self-verify one snarkjs witness before returning it.
-    pub fn prove_wtns(&self, bytes: &[u8]) -> Result<ProofBundle, ProverError> {
-        let assignment = zeroize::Zeroizing::new(wtns::read_wtns(bytes)?);
-        self.prove_assignment(&assignment)
-    }
-
-    /// Prove and self-verify one direct arkworks witness assignment.
-    pub fn prove_assignment(&self, assignment: &[Fr]) -> Result<ProofBundle, ProverError> {
-        let proof = phase!("proof.prove", self.prove(assignment))?;
-        let public_inputs = self.public_inputs(assignment)?;
-        if !phase!("proof.verify", self.verify(&proof, public_inputs))? {
-            return Err(ProverError::SelfVerificationFailed);
-        }
-        Ok(phase!(
-            "proof.json",
-            ProofBundle {
-                proof_json: proof_to_snarkjs_json(&proof),
-                public_signals_json: publics_to_json(public_inputs),
-            }
-        ))
-    }
-
-    fn validate_assignment(&self, full_assignment: &[Fr]) -> Result<(), ProverError> {
-        self.validate_assignment_size(full_assignment.len())?;
-        if full_assignment.first() != Some(&Fr::from(1)) {
-            return Err(ProverError::AssignmentConstant);
-        }
-        Ok(())
-    }
-
-    fn validate_assignment_size(&self, actual: usize) -> Result<(), ProverError> {
-        if actual != self.assignment_size {
-            return Err(ProverError::AssignmentLength {
-                expected: self.assignment_size,
-                actual,
-            });
-        }
-        Ok(())
-    }
 }
 
-/// HAWK resident prover: an authenticated graph and fully loaded proving key.
-pub struct ResidentProver {
-    prover: Prover,
-    witness_graph: ResidentWitness,
+/// HAWK resident prover over the pairing `E`: an authenticated graph and fully
+/// loaded proving key.
+///
+/// [`ResidentProver`] is the BN254 prover; with `bls12-381`,
+/// [`bls12_381::ResidentProver`] is the BLS12-381 one. The graph must be over
+/// `E`'s scalar field.
+pub struct ResidentGroth16Prover<E: CircomCurve> {
+    prover: Groth16Prover<E>,
+    witness_graph: ResidentWitness<E::ScalarField>,
 }
 
-enum ResidentWitness {
-    Graph(WitnessGraph),
+/// HAWK resident BN254 prover.
+pub type ResidentProver = ResidentGroth16Prover<Bn254>;
+
+enum ResidentWitness<F: curvy_witness::GraphField> {
+    Graph(curvy_witness::FieldGraph<F>),
     #[cfg(feature = "sage")]
-    Sage(curvy_witness::sage::SageGraph),
+    Sage(curvy_witness::sage::FieldSageGraph<F>),
 }
 
-impl ResidentProver {
+impl<E: CircomCurve> ResidentGroth16Prover<E> {
     pub const MODE: ProverMode = ProverMode::Resident;
     pub const PROFILE: &'static str = HAWK_PROFILE;
 
     /// Combine independently authenticated key and graph artifacts. Dimensions
     /// are checked before this reusable prover is returned.
-    pub fn with_graph(prover: Prover, graph: WitnessGraph) -> Result<Self, ProverError> {
+    pub fn with_graph(
+        prover: Groth16Prover<E>,
+        graph: curvy_witness::FieldGraph<E::ScalarField>,
+    ) -> Result<Self, ProverError> {
         prover.validate_assignment_size(graph.assignment_size())?;
         Ok(Self {
             prover,
@@ -505,8 +546,8 @@ impl ResidentProver {
     /// Use SAGE's live-value slots with a resident proving key.
     #[cfg(feature = "sage")]
     pub fn with_sage(
-        prover: Prover,
-        graph: curvy_witness::sage::SageGraph,
+        prover: Groth16Prover<E>,
+        graph: curvy_witness::sage::FieldSageGraph<E::ScalarField>,
     ) -> Result<Self, ProverError> {
         prover.validate_assignment_size(graph.assignment_size())?;
         Ok(Self {
@@ -519,13 +560,13 @@ impl ResidentProver {
     /// source graph. This avoids compiling the graph at every process start.
     #[cfg(feature = "sage")]
     pub fn from_compiled_sage(
-        prover: Prover,
+        prover: Groth16Prover<E>,
         program: &[u8],
         expected_program_sha256: &str,
         expected_graph_sha256: &str,
         limits: curvy_witness::Limits,
     ) -> Result<Self, ProverError> {
-        let graph = curvy_witness::sage::SageGraph::from_compiled_bytes_with_limits(
+        let graph = curvy_witness::sage::FieldSageGraph::from_compiled_bytes_with_limits(
             program,
             expected_program_sha256,
             expected_graph_sha256,
@@ -585,11 +626,15 @@ impl ResidentProver {
     ) -> Result<Self, ProverError> {
         let prover = phase!(
             "load.zkey",
-            Prover::from_zkey_bytes(zkey, expected_zkey_sha256)
+            Groth16Prover::from_zkey_bytes(zkey, expected_zkey_sha256)
         )?;
         let witness_graph = phase!(
             "load.graph",
-            WitnessGraph::from_bytes_with_limits(witness_graph, expected_graph_sha256, limits)
+            curvy_witness::FieldGraph::from_bytes_with_limits(
+                witness_graph,
+                expected_graph_sha256,
+                limits
+            )
         )?;
         Self::with_graph(prover, witness_graph)
     }
@@ -624,11 +669,15 @@ impl ResidentProver {
     ) -> Result<Self, ProverError> {
         let prover = phase!(
             "load.zkey",
-            Prover::from_compact_zkey_bytes(compact_zkey, expected_compact_zkey_sha256)
+            Groth16Prover::from_compact_zkey_bytes(compact_zkey, expected_compact_zkey_sha256)
         )?;
         let witness_graph = phase!(
             "load.graph",
-            WitnessGraph::from_bytes_with_limits(witness_graph, expected_graph_sha256, limits)
+            curvy_witness::FieldGraph::from_bytes_with_limits(
+                witness_graph,
+                expected_graph_sha256,
+                limits
+            )
         )?;
         Self::with_graph(prover, witness_graph)
     }
@@ -658,9 +707,12 @@ impl ResidentProver {
         expected_graph_sha256: &str,
         limits: curvy_witness::Limits,
     ) -> Result<Self, ProverError> {
-        let prover = Prover::from_zkey_reader(zkey, expected_zkey_sha256)?;
-        let witness_graph =
-            WitnessGraph::from_bytes_with_limits(witness_graph, expected_graph_sha256, limits)?;
+        let prover = Groth16Prover::from_zkey_reader(zkey, expected_zkey_sha256)?;
+        let witness_graph = curvy_witness::FieldGraph::from_bytes_with_limits(
+            witness_graph,
+            expected_graph_sha256,
+            limits,
+        )?;
         Self::with_graph(prover, witness_graph)
     }
 
@@ -691,7 +743,10 @@ impl ResidentProver {
     ///
     /// This split is useful to native operators that report witness and proof
     /// timings separately. Most callers should use [`Self::prove_json`].
-    pub fn calculate_witness_json(&self, input_json: &str) -> Result<Vec<Fr>, ProverError> {
+    pub fn calculate_witness_json(
+        &self,
+        input_json: &str,
+    ) -> Result<Vec<E::ScalarField>, ProverError> {
         Ok(match &self.witness_graph {
             ResidentWitness::Graph(graph) => graph.calculate_json(input_json)?,
             #[cfg(feature = "sage")]
@@ -700,10 +755,24 @@ impl ResidentProver {
     }
 
     /// Prove and self-verify an assignment produced by this circuit's graph.
-    pub fn prove_assignment(&self, assignment: &[Fr]) -> Result<ProofBundle, ProverError> {
+    pub fn prove_assignment(
+        &self,
+        assignment: &[E::ScalarField],
+    ) -> Result<ProofBundle, ProverError> {
         self.prover.prove_assignment(assignment)
     }
 
+    pub fn prove_json(&self, input_json: &str) -> Result<ProofBundle, ProverError> {
+        let assignment = zeroize::Zeroizing::new(phase!(
+            "proof.witness",
+            self.calculate_witness_json(input_json)
+        )?);
+        self.prove_assignment(&assignment)
+    }
+}
+
+/// Buffers only the BN254 resident prover has.
+impl ResidentProver {
     /// Optional bounded witness, FFT, and MSM-scalar reuse, with self-verification.
     #[cfg(feature = "scratch")]
     pub fn prove_json_with_workspace(
@@ -732,14 +801,6 @@ impl ResidentProver {
                 graph.with_witness_json(input_json, witness, consume)?
             }
         }
-    }
-
-    pub fn prove_json(&self, input_json: &str) -> Result<ProofBundle, ProverError> {
-        let assignment = zeroize::Zeroizing::new(phase!(
-            "proof.witness",
-            self.calculate_witness_json(input_json)
-        )?);
-        self.prove_assignment(&assignment)
     }
 }
 
@@ -776,51 +837,51 @@ fn verify_sha256(bytes: &[u8], expected_sha256: &str) -> Result<(), ProverError>
 /// Deliberately not `CanonicalSerialize`: a pinned digest must not move when a
 /// dependency changes its wire format. The bytes hashed are, in order:
 ///
-/// - the 8-byte domain tag `CVYVK\0\0\0` (tag plus format version);
+/// - the 8-byte domain tag and format version: `CVYVK\0\0\0` for BN254,
+///   `CVYVK381` for BLS12-381;
 /// - `alpha_g1`, then `beta_g2`, `gamma_g2`, `delta_g2`;
 /// - the `gamma_abc_g1` length as a little-endian `u32`, then its points.
 ///
 /// A G1 point is `x` then `y`; a G2 point is `x.c0, x.c1, y.c0, y.c1`. Every
-/// coordinate is the canonical integer in 32 big-endian bytes - the same value
-/// snarkjs prints in decimal - and the point at infinity is all zeroes.
-fn verifying_key_digest(vk: &VerifyingKey<Bn254>) -> [u8; 32] {
+/// coordinate is the canonical integer in big-endian bytes, 32 for BN254 and
+/// 48 for BLS12-381 - the same value snarkjs prints in decimal - and the
+/// point at infinity is all zeroes.
+fn verifying_key_digest<E: CircomCurve>(vk: &VerifyingKey<E>) -> [u8; 32] {
     let mut digest = Sha256::new();
-    digest.update(b"CVYVK\0\0\0");
-    digest.update(encode_g1(&vk.alpha_g1));
-    digest.update(encode_g2(&vk.beta_g2));
-    digest.update(encode_g2(&vk.gamma_g2));
-    digest.update(encode_g2(&vk.delta_g2));
+    digest.update(E::VK_DIGEST_TAG);
+    digest.update(encode_g1::<E>(&vk.alpha_g1));
+    digest.update(encode_g2::<E>(&vk.beta_g2));
+    digest.update(encode_g2::<E>(&vk.gamma_g2));
+    digest.update(encode_g2::<E>(&vk.delta_g2));
     digest.update(
         u32::try_from(vk.gamma_abc_g1.len())
             .unwrap_or(u32::MAX)
             .to_le_bytes(),
     );
     for point in &vk.gamma_abc_g1 {
-        digest.update(encode_g1(point));
+        digest.update(encode_g1::<E>(point));
     }
     digest.finalize().into()
 }
 
-fn encode_fq(value: &Fq, out: &mut [u8]) {
-    out.copy_from_slice(&value.into_bigint().to_bytes_be());
-}
-
-fn encode_g1(point: &G1Affine) -> [u8; 64] {
-    let mut encoded = [0_u8; 64];
+fn encode_g1<E: CircomCurve>(point: &Affine<E::G1Config>) -> Vec<u8> {
+    let mut encoded = vec![0_u8; E::G1_BYTES];
     if let Some((x, y)) = point.xy() {
-        encode_fq(&x, &mut encoded[..32]);
-        encode_fq(&y, &mut encoded[32..]);
+        for (out, coordinate) in encoded.chunks_exact_mut(E::FQ_BYTES).zip([x, y]) {
+            out.copy_from_slice(&coordinate.into_bigint().to_bytes_be());
+        }
     }
     encoded
 }
 
-fn encode_g2(point: &G2Affine) -> [u8; 128] {
-    let mut encoded = [0_u8; 128];
+fn encode_g2<E: CircomCurve>(point: &Affine<E::G2Config>) -> Vec<u8> {
+    let mut encoded = vec![0_u8; E::G2_BYTES];
     if let Some((x, y)) = point.xy() {
-        encode_fq(&x.c0, &mut encoded[..32]);
-        encode_fq(&x.c1, &mut encoded[32..64]);
-        encode_fq(&y.c0, &mut encoded[64..96]);
-        encode_fq(&y.c1, &mut encoded[96..]);
+        let [x0, x1] = E::g2_components(&x);
+        let [y0, y1] = E::g2_components(&y);
+        for (out, coordinate) in encoded.chunks_exact_mut(E::FQ_BYTES).zip([x0, x1, y0, y1]) {
+            out.copy_from_slice(&coordinate.into_bigint().to_bytes_be());
+        }
     }
     encoded
 }
@@ -858,55 +919,48 @@ fn hex(bytes: &[u8]) -> String {
     encoded
 }
 
-fn fq_dec(value: &Fq) -> String {
-    BigUint::from_bytes_be(&value.into_bigint().to_bytes_be()).to_str_radix(10)
+fn field_dec<F: PrimeField>(value: &F) -> String {
+    BigUint::from_bytes_le(&value.into_bigint().to_bytes_le()).to_str_radix(10)
 }
 
-fn fr_dec(value: &Fr) -> String {
-    BigUint::from_bytes_be(&value.into_bigint().to_bytes_be()).to_str_radix(10)
-}
-
-fn fq2_json(value: &Fq2) -> String {
-    format!("[\"{}\",\"{}\"]", fq_dec(&value.c0), fq_dec(&value.c1))
-}
-
-/// Serialize a proof with the same coordinate order and shape as snarkjs.
-pub fn proof_to_snarkjs_json(proof: &Proof<Bn254>) -> String {
-    let g1 = |point: &G1Affine| {
-        if point.is_zero() {
-            "[\"0\",\"1\",\"0\"]".to_string()
-        } else {
-            format!("[\"{}\",\"{}\",\"1\"]", fq_dec(&point.x), fq_dec(&point.y))
-        }
+/// Serialize a proof with the same coordinate order and shape as snarkjs,
+/// including its `curve` name (`bn128` or `bls12381`).
+pub fn proof_to_snarkjs_json<E: CircomCurve>(proof: &Proof<E>) -> String {
+    let g1 = |point: &Affine<E::G1Config>| match point.xy() {
+        None => "[\"0\",\"1\",\"0\"]".to_string(),
+        Some((x, y)) => format!("[\"{}\",\"{}\",\"1\"]", field_dec(&x), field_dec(&y)),
     };
-    let b = if proof.b.is_zero() {
-        "[[\"0\",\"0\"],[\"1\",\"0\"],[\"0\",\"0\"]]".to_string()
-    } else {
-        format!(
-            "[{}, {},[\"1\",\"0\"]]",
-            fq2_json(&proof.b.x),
-            fq2_json(&proof.b.y)
-        )
+    let fq2 = |value| {
+        let [c0, c1] = E::g2_components(value);
+        format!("[\"{}\",\"{}\"]", field_dec(&c0), field_dec(&c1))
+    };
+    let b = match proof.b.xy() {
+        None => "[[\"0\",\"0\"],[\"1\",\"0\"],[\"0\",\"0\"]]".to_string(),
+        Some((x, y)) => format!("[{}, {},[\"1\",\"0\"]]", fq2(&x), fq2(&y)),
     };
     format!(
-        "{{\"pi_a\":{},\"pi_b\":{},\"pi_c\":{},\"protocol\":\"groth16\",\"curve\":\"bn128\"}}",
+        "{{\"pi_a\":{},\"pi_b\":{},\"pi_c\":{},\"protocol\":\"groth16\",\"curve\":\"{}\"}}",
         g1(&proof.a),
         b,
         g1(&proof.c),
+        E::SNARKJS_NAME,
     )
 }
 
-pub fn publics_to_json(publics: &[Fr]) -> String {
+/// Public signals as snarkjs writes them: a JSON array of decimal strings.
+pub fn publics_to_json<F: PrimeField>(publics: &[F]) -> String {
     let items = publics
         .iter()
-        .map(|public| format!("\"{}\"", fr_dec(public)))
+        .map(|public| format!("\"{}\"", field_dec(public)))
         .collect::<Vec<_>>();
     format!("[{}]", items.join(","))
 }
 
 /// Pack a witness assignment as concatenated canonical 32-byte big-endian
-/// BN254 scalar-field elements.
-pub fn assignment_to_packed_be(assignment: &[Fr]) -> Vec<u8> {
+/// scalar-field elements.
+pub fn assignment_to_packed_be<F: PrimeField<BigInt = ark_ff::BigInt<4>>>(
+    assignment: &[F],
+) -> Vec<u8> {
     let mut packed = Vec::with_capacity(assignment.len().saturating_mul(32));
     for scalar in assignment {
         let bigint = scalar.into_bigint();
@@ -984,7 +1038,7 @@ mod tests {
             .collect::<String>();
         let prover = Prover::from_zkey_bytes(ZKEY, &expected).expect("fixture zkey");
         let vk = &prover.pk.vk;
-        let base = super::verifying_key_digest(vk);
+        let base = super::verifying_key_digest::<ark_bn254::Bn254>(vk);
 
         let mut alpha = vk.clone();
         alpha.alpha_g1 = -alpha.alpha_g1;

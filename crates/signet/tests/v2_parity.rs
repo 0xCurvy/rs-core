@@ -10,9 +10,9 @@
 use ark_bn254::Fr;
 use ark_ff::{BigInteger, PrimeField};
 use curvy_signet::postcard::{ALL_OPERATIONS, Graph, InputMapping, Node, Operation};
-use curvy_signet::{Envelope, FormatVersion, encode, hex};
-use curvy_witness::sage::SageGraph;
-use curvy_witness::{Limits, WitnessGraph, WitnessWorkspace};
+use curvy_signet::{Envelope, Field, FormatVersion, encode, encode_for, hex};
+use curvy_witness::sage::{FieldSageGraph, SageGraph};
+use curvy_witness::{FieldGraph, FieldWorkspace, GraphField, Limits, WitnessGraph};
 use num_bigint::{BigInt, BigUint};
 use ruint::aliases::U256;
 use sha2::{Digest, Sha256};
@@ -366,8 +366,19 @@ fn references_and_output_deltas_at_every_varint_boundary() {
 // with the same error at the same node.
 // ---------------------------------------------------------------------------
 
-fn modulus() -> BigUint {
-    BigUint::from_bytes_le(&Fr::MODULUS.to_bytes_le())
+/// The field an oracle case is over: its modulus and bit length.
+struct OracleField {
+    field: Field,
+    p: BigUint,
+    bits: u32,
+}
+
+fn oracle_field<F: PrimeField>(field: Field) -> OracleField {
+    OracleField {
+        field,
+        p: BigUint::from_bytes_le(&F::MODULUS.to_bytes_le()),
+        bits: F::MODULUS_BIT_SIZE,
+    }
 }
 
 fn to_u256(value: &BigUint) -> U256 {
@@ -377,24 +388,26 @@ fn to_u256(value: &BigUint) -> U256 {
 }
 
 /// A scalar from the values the operations treat specially, or a random one.
-fn edge_value(rng: &mut Rng) -> BigUint {
-    let p = modulus();
-    let half = (&p - 1_u32) / 2_u32;
+fn edge_value(rng: &mut Rng, f: &OracleField) -> BigUint {
+    let p = &f.p;
+    let half = (p - 1_u32) / 2_u32;
     let two = BigUint::from(2_u32);
     if rng.below(3) == 0 {
         let bytes = (0..32).map(|_| rng.next() as u8).collect::<Vec<_>>();
-        return BigUint::from_bytes_le(&bytes) % &p;
+        return BigUint::from_bytes_le(&bytes) % p;
     }
     let edges = [
         BigUint::from(0_u32),
         BigUint::from(1_u32),
         BigUint::from(2_u32),
         BigUint::from(3_u32),
-        &p - 1_u32,
-        &p - 2_u32,
+        p - 1_u32,
+        p - 2_u32,
         half.clone(),
         &half + 1_u32,
         &half - 1_u32,
+        two.pow(f.bits - 1),
+        two.pow(f.bits - 1) - 1_u32,
         two.pow(253),
         two.pow(253) - 1_u32,
         two.pow(128),
@@ -404,25 +417,23 @@ fn edge_value(rng: &mut Rng) -> BigUint {
         BigUint::from(254_u32),
         BigUint::from(255_u32),
         BigUint::from(256_u32),
-        &p - 255_u32,
-        &p - 256_u32,
+        p - 255_u32,
+        p - 256_u32,
     ];
-    edges[rng.below(edges.len())].clone() % &p
+    edges[rng.below(edges.len())].clone() % p
 }
 
 /// The value as a signed integer in `(-p/2, p/2]`, as comparisons read it.
-fn balanced(value: &BigUint) -> BigInt {
-    let p = modulus();
-    if *value > (&p >> 1_u32) {
-        BigInt::from(value.clone()) - BigInt::from(p)
+fn balanced(value: &BigUint, f: &OracleField) -> BigInt {
+    if *value > (&f.p >> 1_u32) {
+        BigInt::from(value.clone()) - BigInt::from(f.p.clone())
     } else {
         BigInt::from(value.clone())
     }
 }
 
-fn inverse(value: &BigUint) -> BigUint {
-    let p = modulus();
-    value.modpow(&(&p - 2_u32), &p)
+fn inverse(value: &BigUint, f: &OracleField) -> BigUint {
+    value.modpow(&(&f.p - 2_u32), &f.p)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -431,21 +442,26 @@ enum Failure {
     InvalidShift,
 }
 
-fn oracle(operation: Operation, a: &BigUint, b: &BigUint) -> Result<BigUint, Failure> {
+fn oracle(
+    operation: Operation,
+    a: &BigUint,
+    b: &BigUint,
+    f: &OracleField,
+) -> Result<BigUint, Failure> {
     use Operation::*;
-    let p = modulus();
+    let p = &f.p;
     let zero = BigUint::from(0_u32);
     let flag = |condition: bool| BigUint::from(u32::from(condition));
     Ok(match operation {
-        Mul | MMul => a * b % &p,
-        Add => (a + b) % &p,
-        Sub => (a + &p - b) % &p,
+        Mul | MMul => a * b % p,
+        Add => (a + b) % p,
+        Sub => (a + p - b) % p,
         Eq => flag(a == b),
         Neq => flag(a != b),
-        Lt => flag(balanced(a) < balanced(b)),
-        Gt => flag(balanced(a) > balanced(b)),
-        Leq => flag(balanced(a) <= balanced(b)),
-        Geq => flag(balanced(a) >= balanced(b)),
+        Lt => flag(balanced(a, f) < balanced(b, f)),
+        Gt => flag(balanced(a, f) > balanced(b, f)),
+        Leq => flag(balanced(a, f) <= balanced(b, f)),
+        Geq => flag(balanced(a, f) >= balanced(b, f)),
         Lor => flag(*a != zero || *b != zero),
         Land => flag(*a != zero && *b != zero),
         Shl | Shr => {
@@ -454,22 +470,23 @@ fn oracle(operation: Operation, a: &BigUint, b: &BigUint) -> Result<BigUint, Fai
             }
             let shift = b.to_u32_digits().first().copied().unwrap_or(0);
             if operation == Shl {
-                ((a << shift) % BigUint::from(2_u32).pow(254)) % &p
+                // Circom masks a left shift to the modulus's bit length.
+                ((a << shift) % BigUint::from(2_u32).pow(f.bits)) % p
             } else {
-                (a >> shift) % &p
+                (a >> shift) % p
             }
         }
-        Band => (a & b) % &p,
-        Bor => (a | b) % &p,
-        Bxor => (a ^ b) % &p,
-        Neg => (&p - a) % &p,
+        Band => (a & b) % p,
+        Bor => (a | b) % p,
+        Bxor => (a ^ b) % p,
+        Neg => (p - a) % p,
         Inv if *a == zero => return Err(Failure::DivisionByZero),
-        Inv => inverse(a),
+        Inv => inverse(a, f),
         Div | Mod | IDiv if *b == zero => return Err(Failure::DivisionByZero),
-        Div => a * inverse(b) % &p,
+        Div => a * inverse(b, f) % p,
         Mod => a % b,
         IDiv => a / b,
-        Pow => a.modpow(b, &p),
+        Pow => a.modpow(b, p),
     })
 }
 
@@ -481,9 +498,9 @@ struct OracleCase {
 }
 
 /// A graph over one input array `x`, with the value of every node alongside.
-fn oracle_case(rng: &mut Rng, max_nodes: usize) -> OracleCase {
+fn oracle_case(rng: &mut Rng, max_nodes: usize, f: &OracleField) -> OracleCase {
     let width = 1 + rng.below(6);
-    let inputs = (0..width).map(|_| edge_value(rng)).collect::<Vec<_>>();
+    let inputs = (0..width).map(|_| edge_value(rng, f)).collect::<Vec<_>>();
     let mut buffer = vec![BigUint::from(1_u32)];
     buffer.extend(inputs.iter().cloned());
 
@@ -501,15 +518,13 @@ fn oracle_case(rng: &mut Rng, max_nodes: usize) -> OracleCase {
                 values.push(buffer[input].clone());
             }
             2 => {
-                let value = edge_value(rng);
+                let value = edge_value(rng, f);
                 nodes.push(Node::Constant(to_u256(&value)));
                 values.push(value);
             }
             3 => {
-                let value = edge_value(rng);
-                nodes.push(Node::MontConstant(Fr::from_le_bytes_mod_order(
-                    &value.to_bytes_le(),
-                )));
+                let value = edge_value(rng, f);
+                nodes.push(Node::MontConstant(to_u256(&value)));
                 values.push(value);
             }
             4 => {
@@ -522,7 +537,7 @@ fn oracle_case(rng: &mut Rng, max_nodes: usize) -> OracleCase {
                 values.push(if values[source] == BigUint::from(0_u32) {
                     BigUint::from(0_u32)
                 } else {
-                    inverse(&values[source])
+                    inverse(&values[source], f)
                 });
             }
             _ => {
@@ -534,14 +549,14 @@ fn oracle_case(rng: &mut Rng, max_nodes: usize) -> OracleCase {
                     _ => prior(rng),
                 };
                 // Retry operands a few times so most graphs evaluate to the end.
-                let mut value = oracle(operation, &values[left], &values[right]);
+                let mut value = oracle(operation, &values[left], &values[right], f);
                 for _ in 0..8 {
                     if value.is_ok() || rng.below(25) == 0 {
                         break;
                     }
                     left = prior(rng);
                     right = prior(rng);
-                    value = oracle(operation, &values[left], &values[right]);
+                    value = oracle(operation, &values[left], &values[right], f);
                 }
                 let value = value.unwrap_or_else(|reason| {
                     failure.get_or_insert((reason, index));
@@ -589,7 +604,12 @@ fn oracle_case(rng: &mut Rng, max_nodes: usize) -> OracleCase {
 
 /// Every encoding through every evaluator path, against the oracle. Returns
 /// whether the case evaluated to the end.
-fn check_oracle(case: &OracleCase, workspace: &mut WitnessWorkspace, label: &str) -> bool {
+fn check_oracle<F: GraphField>(
+    case: &OracleCase,
+    workspace: &mut FieldWorkspace<F>,
+    f: &OracleField,
+    label: &str,
+) -> bool {
     let limits = Limits::batch_prover();
     let values = case
         .inputs
@@ -603,14 +623,15 @@ fn check_oracle(case: &OracleCase, workspace: &mut WitnessWorkspace, label: &str
     let mut programs = Vec::new();
     for version in [FormatVersion::V1, FormatVersion::V2] {
         for envelope in [Envelope::Cvywit, Envelope::Signet] {
-            let bytes = encode(&case.graph, [9; 32], envelope, version).expect("encode");
+            let bytes =
+                encode_for(&case.graph, [9; 32], envelope, version, f.field).expect("encode");
             let digest = pin(&bytes);
             let graph =
-                WitnessGraph::from_bytes_with_limits(&bytes, &digest, limits).expect("load");
-            let sage =
-                SageGraph::from_bytes_with_limits(&bytes, &digest, limits).expect("load SAGE");
+                FieldGraph::<F>::from_bytes_with_limits(&bytes, &digest, limits).expect("load");
+            let sage = FieldSageGraph::<F>::from_bytes_with_limits(&bytes, &digest, limits)
+                .expect("load SAGE");
             let program = sage.to_compiled_bytes().expect("compile SAGE");
-            let compiled = SageGraph::from_compiled_bytes_with_limits(
+            let compiled = FieldSageGraph::<F>::from_compiled_bytes_with_limits(
                 &program,
                 &pin(&program),
                 &digest,
@@ -683,19 +704,37 @@ fn check_oracle(case: &OracleCase, workspace: &mut WitnessWorkspace, label: &str
     }
 }
 
-#[test]
-fn every_encoding_and_evaluator_matches_an_independent_oracle() {
+fn run_oracle<F: GraphField>(field: Field, salt: u64) {
+    let f = oracle_field::<F>(field);
     // One workspace for every case, so values left over from a larger graph or a
     // failed evaluation would surface as a mismatch.
-    let mut workspace = WitnessWorkspace::new(1 << 20);
+    let mut workspace = FieldWorkspace::<F>::new(1 << 20);
     let mut completed = 0;
     for seed in 0..1_500_u64 {
-        let mut rng = Rng(seed ^ 0x5EED_0000);
-        let case = oracle_case(&mut rng, 60);
-        completed += usize::from(check_oracle(&case, &mut workspace, &format!("seed {seed}")));
+        let mut rng = Rng(seed ^ salt);
+        let case = oracle_case(&mut rng, 60, &f);
+        completed += usize::from(check_oracle(
+            &case,
+            &mut workspace,
+            &f,
+            &format!("{} seed {seed}", field.name()),
+        ));
     }
     assert!(
         completed > 1_200,
-        "only {completed} of 1,500 cases evaluated to the end"
+        "only {completed} of 1,500 {} cases evaluated to the end",
+        field.name()
     );
+}
+
+#[test]
+fn every_encoding_and_evaluator_matches_an_independent_oracle() {
+    run_oracle::<Fr>(Field::Bn254, 0x5EED_0000);
+}
+
+/// The same over BLS12-381's scalar field: its modulus, its balanced
+/// comparisons and its 255-bit left-shift mask.
+#[test]
+fn bls12_381_graphs_match_the_independent_oracle() {
+    run_oracle::<ark_bls12_381::Fr>(Field::Bls12_381, 0xB15_0000);
 }

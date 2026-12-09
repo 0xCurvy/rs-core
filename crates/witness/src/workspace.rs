@@ -2,15 +2,22 @@
 use ark_bn254::Fr;
 use zeroize::Zeroize;
 
-/// Optional retained witness buffers. The limit bounds idle capacity, not peak
-/// calculation memory. Retained storage is zeroized even if evaluation or the
-/// consumer fails or panics. Caller-owned inputs and copies are not cleared.
-pub struct WitnessWorkspace {
-    pub(crate) values: Vec<Fr>,
-    pub(crate) assignment: Vec<Fr>,
+use crate::GraphField;
+
+/// Optional retained witness buffers over the field `F`. The limit bounds idle
+/// capacity, not peak calculation memory. Retained storage is zeroized even if
+/// evaluation or the consumer fails or panics. Caller-owned inputs and copies
+/// are not cleared.
+pub struct FieldWorkspace<F: GraphField> {
+    pub(crate) values: Vec<F>,
+    pub(crate) assignment: Vec<F>,
     limit: usize,
 }
-impl WitnessWorkspace {
+
+/// Retained buffers for BN254 witness graphs.
+pub type WitnessWorkspace = FieldWorkspace<Fr>;
+
+impl<F: GraphField> FieldWorkspace<F> {
     pub fn new(max_retained_bytes: usize) -> Self {
         Self {
             values: Vec::new(),
@@ -19,7 +26,7 @@ impl WitnessWorkspace {
         }
     }
     pub fn retained_bytes(&self) -> usize {
-        (self.values.capacity() + self.assignment.capacity()) * size_of::<Fr>()
+        (self.values.capacity() + self.assignment.capacity()) * size_of::<F>()
     }
     pub fn clear(&mut self) {
         self.values.zeroize();
@@ -30,13 +37,13 @@ impl WitnessWorkspace {
         }
     }
 }
-impl Drop for WitnessWorkspace {
+impl<F: GraphField> Drop for FieldWorkspace<F> {
     fn drop(&mut self) {
         self.clear();
     }
 }
-pub(crate) struct Lease<'a>(pub(crate) &'a mut WitnessWorkspace);
-impl Drop for Lease<'_> {
+pub(crate) struct Lease<'a, F: GraphField>(pub(crate) &'a mut FieldWorkspace<F>);
+impl<F: GraphField> Drop for Lease<'_, F> {
     fn drop(&mut self) {
         self.0.clear();
     }

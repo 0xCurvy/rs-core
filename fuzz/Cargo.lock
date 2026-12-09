@@ -46,6 +46,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c3d036a3c4ab069c7b410a2ce876bd74808d2d0888a82667669f8e783a898bf1"
 
 [[package]]
+name = "ark-bls12-381"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "be2ede2c0c96fa37d5d3484e8a59fec566c4a52b8c84bf993eaa6c67d7225a4c"
+dependencies = [
+ "ark-ec",
+ "ark-ff 0.6.0",
+ "ark-serialize 0.6.0",
+ "ark-std 0.6.0",
+]
+
+[[package]]
 name = "ark-bn254"
 version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -739,6 +751,7 @@ dependencies = [
 name = "curvy-prover"
 version = "0.1.5"
 dependencies = [
+ "ark-bls12-381",
  "ark-bn254",
  "ark-ec",
  "ark-ff 0.6.0",
@@ -761,9 +774,9 @@ dependencies = [
 name = "curvy-signet"
 version = "0.1.5"
 dependencies = [
+ "ark-bls12-381",
  "ark-bn254",
  "ark-ff 0.6.0",
- "ark-serialize 0.6.0",
  "curvy-witness",
  "num-bigint 0.5.1",
  "postcard",
@@ -778,6 +791,7 @@ dependencies = [
 name = "curvy-witness"
 version = "0.1.5"
 dependencies = [
+ "ark-bls12-381",
  "ark-bn254",
  "ark-ff 0.6.0",
  "num-bigint 0.5.1",

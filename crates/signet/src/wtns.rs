@@ -7,11 +7,33 @@
 
 use ark_bn254::Fr;
 use ark_ff::{BigInteger, PrimeField};
+use num_bigint::BigUint;
 
-use crate::SignetError;
+use crate::{Field, SignetError};
 
-/// Read the full assignment out of a snarkjs witness file.
+/// Read the full BN254 assignment out of a snarkjs witness file.
 pub fn read(bytes: &[u8]) -> Result<Vec<Fr>, SignetError> {
+    let reference = read_reference(bytes)?;
+    if reference.field != Field::Bn254 {
+        return Err(SignetError::InvalidWtns("not a BN254 witness"));
+    }
+    Ok(reference
+        .assignment
+        .iter()
+        .map(|value| Fr::from_le_bytes_mod_order(&value.to_bytes_le()))
+        .collect())
+}
+
+/// A reference witness: the field its header names and its assignment as
+/// canonical integers.
+pub struct ReferenceWitness {
+    pub field: Field,
+    pub assignment: Vec<BigUint>,
+}
+
+/// Read a snarkjs witness over either supported field. Every value must be
+/// below the field's modulus.
+pub fn read_reference(bytes: &[u8]) -> Result<ReferenceWitness, SignetError> {
     let mut reader = Reader::new(bytes);
     if reader.array::<4>()? != *b"wtns" {
         return Err(SignetError::InvalidWtns("not a wtns file"));
@@ -21,6 +43,7 @@ pub fn read(bytes: &[u8]) -> Result<Vec<Fr>, SignetError> {
     }
 
     let sections = reader.u32()?;
+    let mut field = None;
     let mut declared = None;
     let mut data = None;
     for _ in 0..sections {
@@ -33,7 +56,13 @@ pub fn read(bytes: &[u8]) -> Result<Vec<Fr>, SignetError> {
                 if reader.u32()? != 32 {
                     return Err(SignetError::InvalidWtns("unexpected field width"));
                 }
-                reader.array::<32>()?;
+                let prime = reader.array::<32>()?;
+                field = Some(
+                    [Field::Bn254, Field::Bls12_381]
+                        .into_iter()
+                        .find(|field| field.modulus_le() == prime)
+                        .ok_or(SignetError::InvalidWtns("unsupported witness field"))?,
+                );
                 declared = Some(reader.u32()? as usize);
             }
             2 => data = Some((start, size)),
@@ -44,6 +73,7 @@ pub fn read(bytes: &[u8]) -> Result<Vec<Fr>, SignetError> {
             .ok_or(SignetError::InvalidWtns("section overruns the file"))?;
     }
 
+    let field = field.ok_or(SignetError::InvalidWtns("missing header section"))?;
     let declared = declared.ok_or(SignetError::InvalidWtns("missing header section"))?;
     let (start, size) = data.ok_or(SignetError::InvalidWtns("missing data section"))?;
     if size != declared * 32 {
@@ -52,6 +82,7 @@ pub fn read(bytes: &[u8]) -> Result<Vec<Fr>, SignetError> {
         ));
     }
 
+    let modulus = BigUint::from_bytes_le(&field.modulus_le());
     let mut assignment = Vec::with_capacity(declared);
     for index in 0..declared {
         let offset = start + index * 32;
@@ -60,13 +91,17 @@ pub fn read(bytes: &[u8]) -> Result<Vec<Fr>, SignetError> {
             .ok_or(SignetError::InvalidWtns("truncated witness data"))?
             .try_into()
             .map_err(|_| SignetError::InvalidWtns("truncated witness data"))?;
-        assignment.push(Fr::from_le_bytes_mod_order(&encoded));
+        let value = BigUint::from_bytes_le(&encoded);
+        if value >= modulus {
+            return Err(SignetError::InvalidWtns("a witness value is not canonical"));
+        }
+        assignment.push(value);
     }
-    Ok(assignment)
+    Ok(ReferenceWitness { field, assignment })
 }
 
 /// Where two assignments first disagree, if they do.
-pub fn first_difference(left: &[Fr], right: &[Fr]) -> Option<usize> {
+pub fn first_difference<T: PartialEq>(left: &[T], right: &[T]) -> Option<usize> {
     if left.len() != right.len() {
         return Some(left.len().min(right.len()));
     }
@@ -75,7 +110,7 @@ pub fn first_difference(left: &[Fr], right: &[Fr]) -> Option<usize> {
 
 /// Render one field element the way snarkjs prints it, for a mismatch report.
 pub fn decimal(value: Fr) -> String {
-    num_bigint::BigUint::from_bytes_le(&value.into_bigint().to_bytes_le()).to_str_radix(10)
+    BigUint::from_bytes_le(&value.into_bigint().to_bytes_le()).to_str_radix(10)
 }
 
 struct Reader<'a> {

@@ -23,10 +23,13 @@
 //! `bench` times loads of both files, alternating, and with a witness graph and
 //! input also times proofs from each loaded key. `--only` loads one kind, for a
 //! per-process peak RSS from `/usr/bin/time`.
+//!
+//! `encode`, `decode`, `inspect` and `verify` take BN254 and, built with
+//! `bls12-381`, BLS12-381 zkeys; `bench` takes BN254 keys.
 
 use std::{env, fs, process::ExitCode, time::Instant};
 
-use curvy_prover::{Prover, compact_zkey};
+use curvy_prover::{CircomCurve, Groth16Prover, Prover, compact_zkey};
 use sha2::{Digest, Sha256};
 
 const DEFAULT_LEVEL: i32 = 9;
@@ -91,19 +94,17 @@ fn encode(arguments: &[String]) -> Result<(), String> {
     let encode_ms = started.elapsed().as_secs_f64() * 1e3;
     let compact_sha = hex(&Sha256::digest(&file));
 
-    let started = Instant::now();
-    let compact_prover = Prover::from_compact_zkey_bytes(&file, &compact_sha)
-        .map_err(|e| format!("the prover rejects the compact zkey: {e}"))?;
-    let compact_load_ms = started.elapsed().as_secs_f64() * 1e3;
-    let started = Instant::now();
-    let zkey_prover = Prover::from_zkey_bytes(&zkey, zkey_sha)
-        .map_err(|e| format!("the prover rejects the zkey: {e}"))?;
-    let zkey_load_ms = started.elapsed().as_secs_f64() * 1e3;
-    if compact_prover.verifying_key_digest() != zkey_prover.verifying_key_digest()
-        || compact_prover.num_constraints() != zkey_prover.num_constraints()
-    {
-        return Err("the compact zkey loads as a different key".to_owned());
-    }
+    let curve = compact_zkey::describe(file.as_slice())
+        .map_err(|e| e.to_string())?
+        .curve;
+    let (vk_sha256, compact_load_ms, zkey_load_ms) = match curve {
+        "bn254" => same_key::<ark_bn254::Bn254>(&file, &compact_sha, &zkey, zkey_sha)?,
+        #[cfg(feature = "bls12-381")]
+        "bls12-381" => {
+            same_key::<curvy_prover::bls12_381::Bls12_381>(&file, &compact_sha, &zkey, zkey_sha)?
+        }
+        other => return Err(format!("this build does not load {other} keys")),
+    };
 
     write_new(output, &file)?;
     println!("zkey_bytes={}", zkey.len());
@@ -113,11 +114,40 @@ fn encode(arguments: &[String]) -> Result<(), String> {
     println!("pin=compact_sha256");
     println!("compressor={compressor}");
     println!("round_trip=ok");
-    println!("vk_sha256={}", compact_prover.verifying_key_digest());
+    println!("curve={curve}");
+    println!("vk_sha256={vk_sha256}");
     println!("encode_ms={encode_ms:.0}");
     println!("zkey_load_ms={zkey_load_ms:.0}");
     println!("compact_load_ms={compact_load_ms:.0}");
     Ok(())
+}
+
+/// Load both files as provers over `E` and require the same key: the
+/// verifying-key digest and the load times.
+fn same_key<E: CircomCurve>(
+    compact: &[u8],
+    compact_sha: &str,
+    zkey: &[u8],
+    zkey_sha: &str,
+) -> Result<(String, f64, f64), String> {
+    let started = Instant::now();
+    let compact_prover = Groth16Prover::<E>::from_compact_zkey_bytes(compact, compact_sha)
+        .map_err(|e| format!("the prover rejects the compact zkey: {e}"))?;
+    let compact_load_ms = started.elapsed().as_secs_f64() * 1e3;
+    let started = Instant::now();
+    let zkey_prover = Groth16Prover::<E>::from_zkey_bytes(zkey, zkey_sha)
+        .map_err(|e| format!("the prover rejects the zkey: {e}"))?;
+    let zkey_load_ms = started.elapsed().as_secs_f64() * 1e3;
+    if compact_prover.verifying_key_digest() != zkey_prover.verifying_key_digest()
+        || compact_prover.num_constraints() != zkey_prover.num_constraints()
+    {
+        return Err("the compact zkey loads as a different key".to_owned());
+    }
+    Ok((
+        compact_prover.verifying_key_digest(),
+        compact_load_ms,
+        zkey_load_ms,
+    ))
 }
 
 fn decode(arguments: &[String]) -> Result<(), String> {
@@ -139,6 +169,7 @@ fn inspect(arguments: &[String]) -> Result<(), String> {
     };
     let compact = fs::read(compact_path).map_err(|e| format!("{compact_path}: {e}"))?;
     let header = compact_zkey::describe(compact.as_slice()).map_err(|e| e.to_string())?;
+    println!("curve={}", header.curve);
     println!("compact_bytes={}", compact.len());
     println!("compact_sha256={}", hex(&Sha256::digest(&compact)));
     println!("zkey_bytes={}", header.zkey_bytes);

@@ -20,9 +20,9 @@ use super::u29x9::U29x9;
 use crate::msm::WindowBuckets;
 
 /// A G1 query window: `U29x9` coordinates.
-pub(crate) type SparrowG1 = kernel::AffineBuckets<g1::Config, U29x9, SimdApply<U29x9>>;
+pub type SparrowG1 = kernel::AffineBuckets<g1::Config, U29x9, SimdApply<U29x9>>;
 /// A G2 query window: `Fq2Simd` coordinates (pairs of `U29x9`).
-pub(crate) type SparrowG2 = kernel::AffineBuckets<g2::Config, Fq2Simd, SimdApply<Fq2Simd>>;
+pub type SparrowG2 = kernel::AffineBuckets<g2::Config, Fq2Simd, SimdApply<Fq2Simd>>;
 
 impl<C, F> WindowBuckets for kernel::AffineBuckets<C, F, SimdApply<F>>
 where

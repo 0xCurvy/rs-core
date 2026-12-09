@@ -41,6 +41,8 @@ rust-version = "1.97"
 # Node-binding build.
 [workspace.dependencies]
 ark-bn254 = { version = "0.6.0", default-features = false, features = ["std"] }
+ark-bls12-381 = { version = "0.6.0", default-features = false, features = ["std"] }
+ark-ed-on-bls12-381 = { version = "0.6.0", default-features = false, features = ["std"] }
 ark-ff = { version = "0.6.0", default-features = false, features = ["std"] }
 # Domain A (stealth core): BN254 pairing + secp256k1, via arkworks.
 ark-ec = { version = "0.6.0", default-features = false, features = ["std"] }

@@ -18,8 +18,6 @@
 //! and `Bor`/`Bxor` sit between `Band` and `Neg` because that is where the patch
 //! inserts them.
 
-use ark_bn254::Fr;
-use ark_serialize::{CanonicalDeserialize, Compress, Validate};
 use ruint::aliases::U256;
 use serde::Deserialize;
 
@@ -225,21 +223,26 @@ impl From<PatchedOperation> for Operation {
     }
 }
 
-fn ark_de<'de, D, A: CanonicalDeserialize>(data: D) -> Result<A, D::Error>
+/// A field element as arkworks serializes it: the canonical integer in 32
+/// little-endian bytes. Whether it is below the modulus depends on the graph's
+/// field, which `encode_for` checks.
+fn field_bytes_de<'de, D>(data: D) -> Result<U256, D::Error>
 where
     D: serde::de::Deserializer<'de>,
 {
     let bytes: Vec<u8> = serde::de::Deserialize::deserialize(data)?;
-    A::deserialize_with_mode(bytes.as_slice(), Compress::Yes, Validate::Yes)
-        .map_err(serde::de::Error::custom)
+    let bytes: [u8; 32] = bytes
+        .try_into()
+        .map_err(|_| serde::de::Error::custom("a field element is 32 bytes"))?;
+    Ok(U256::from_le_bytes(bytes))
 }
 
 #[derive(Debug, Clone, Deserialize)]
 pub enum WireNode<Op> {
     Input(usize),
     Constant(U256),
-    #[serde(deserialize_with = "ark_de")]
-    MontConstant(Fr),
+    #[serde(deserialize_with = "field_bytes_de")]
+    MontConstant(U256),
     Op(Op, usize, usize),
     /// Black-box function: a name and its argument node indices. The only one the
     /// exporter accepts is `bbf_inv`, the inverse-or-zero that graphs built from an
@@ -252,7 +255,8 @@ pub enum WireNode<Op> {
 pub enum Node {
     Input(usize),
     Constant(U256),
-    MontConstant(Fr),
+    /// A Montgomery-form constant, already decoded to its canonical integer.
+    MontConstant(U256),
     Op(Operation, usize, usize),
     Bbf(String, Vec<usize>),
 }

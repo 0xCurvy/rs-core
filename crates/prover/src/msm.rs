@@ -1,7 +1,9 @@
-//! BN254 multi-scalar multiplication scheduled on the caller's Rayon pool.
+//! Multi-scalar multiplication scheduled on the caller's Rayon pool, for the
+//! groups of every [`crate::CircomCurve`] (BN254 and, with `bls12-381`,
+//! BLS12-381).
 //!
-//! This uses the public `VariableBaseMSM`/bucket types and BN254 group
-//! arithmetic from `ark-ec` 0.6. Arkworks 0.6's signed MSM creates a private
+//! This uses the public `VariableBaseMSM`/bucket types and group arithmetic
+//! from `ark-ec` 0.6. Arkworks 0.6's signed MSM creates a private
 //! thread pool for each large
 //! chunk. Native callers pay for those transient pools, and `wasm-bindgen-rayon`
 //! cannot create them because browser workers must come from the pool that the
@@ -25,7 +27,6 @@
 use std::any::{Any, TypeId};
 use std::cmp::Ordering;
 
-use ark_bn254::Fr;
 use ark_ec::VariableBaseMSM;
 use ark_ec::{
     AffineRepr,
@@ -37,6 +38,15 @@ use ark_ff::{AdditiveGroup, BigInt, Field, Zero};
 #[cfg(feature = "parallel")]
 use rayon::prelude::*;
 
+/// A group whose scalars are canonical four-limb integers, as BN254's and
+/// BLS12-381's are.
+pub(crate) trait ScalarMsm:
+    VariableBaseMSM<ScalarField: PrimeField<BigInt = BigInt<4>>>
+{
+}
+
+impl<V: VariableBaseMSM<ScalarField: PrimeField<BigInt = BigInt<4>>>> ScalarMsm for V {}
+
 /// How one window folds its points into buckets. Either choice produces the
 /// same group element; only the cost differs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,7 +54,8 @@ pub(crate) enum Accumulation {
     /// Arkworks' XYZZ buckets: one mixed addition per point.
     Xyzz,
     /// Affine buckets whose independent additions share one inversion.
-    /// Falls back to [`Self::Xyzz`] for curves other than BN254 G1/G2.
+    /// Falls back to [`Self::Xyzz`] for groups other than the G1/G2 groups of
+    /// a [`crate::CircomCurve`].
     BatchAffine,
 }
 
@@ -58,13 +69,11 @@ const BATCH_AFFINE_MIN_POINTS: usize = 1 << 12;
 /// installed) pool. Without it, the exact same recoding executes serially.
 /// As with arkworks' `msm_bigint`, mismatched inputs are truncated to the
 /// shorter slice.
-/// Scalars must be canonical BN254 Fr integers (`Fr::into_bigint()`); the
-/// 254-bit window count is not an API for arbitrary 256-bit integers. Bucket
-/// indices depend on the witness: this routine is variable-time.
-pub(crate) fn msm_bigint<V>(bases: &[V::MulBase], scalars: &[BigInt<4>]) -> V
-where
-    V: VariableBaseMSM<ScalarField = Fr>,
-{
+/// Scalars must be canonical integers of `V`'s scalar field
+/// (`into_bigint()`); the window count covers that field's modulus, not
+/// arbitrary 256-bit integers. Bucket indices depend on the witness: this
+/// routine is variable-time.
+pub(crate) fn msm_bigint<V: ScalarMsm>(bases: &[V::MulBase], scalars: &[BigInt<4>]) -> V {
     let size = bases.len().min(scalars.len());
     if size == 0 {
         return V::zero();
@@ -81,7 +90,11 @@ where
         return sum;
     }
 
-    msm_bigint_with_window::<V>(bases, scalars, resident_window_bits(size))
+    msm_bigint_with_window::<V>(
+        bases,
+        scalars,
+        resident_window_bits::<V::ScalarField>(scalars),
+    )
 }
 
 /// Witness queries are dominated by trivial scalars: production witnesses
@@ -103,10 +116,7 @@ where
         target_feature = "simd128"
     )
 ))]
-fn split_trivial_scalars<V>(bases: &[V::MulBase], scalars: &[BigInt<4>]) -> Option<V>
-where
-    V: VariableBaseMSM<ScalarField = Fr>,
-{
+fn split_trivial_scalars<V: ScalarMsm>(bases: &[V::MulBase], scalars: &[BigInt<4>]) -> Option<V> {
     const ZERO: BigInt<4> = BigInt([0; 4]);
     const ONE: BigInt<4> = BigInt([1, 0, 0, 0]);
     let trivial = |s: &BigInt<4>| *s == ZERO || *s == ONE;
@@ -127,7 +137,11 @@ where
     }
     let rest = || match rest_scalars.len() {
         0 => V::zero(),
-        size => msm_bigint_with_window::<V>(&rest_bases, &rest_scalars, resident_window_bits(size)),
+        _ => msm_bigint_with_window::<V>(
+            &rest_bases,
+            &rest_scalars,
+            resident_window_bits::<V::ScalarField>(&rest_scalars),
+        ),
     };
     let ones = || -> V {
         #[cfg(all(
@@ -167,15 +181,57 @@ where
     Some(rest + ones)
 }
 
-fn resident_window_bits(points: usize) -> usize {
+/// Window width for an MSM over `F`; `F` selects the BLS12-381 policy under
+/// `parallel` and `bls12-381`.
+#[cfg_attr(
+    not(all(feature = "parallel", feature = "bls12-381")),
+    allow(clippy::extra_unused_type_parameters)
+)]
+fn resident_window_bits<F: PrimeField>(scalars: &[BigInt<4>]) -> usize {
+    let points = scalars.len();
     #[cfg(feature = "parallel")]
     {
+        #[cfg(feature = "bls12-381")]
+        if points >= SCHEDULED_WINDOW_MIN_POINTS
+            && TypeId::of::<F>() == TypeId::of::<ark_bls12_381::Fr>()
+            && mostly_full_width(scalars)
+        {
+            return scheduled_window_bits::<F>(points, rayon::current_num_threads());
+        }
         adaptive_window_bits(points)
     }
     #[cfg(not(feature = "parallel"))]
     {
         serial_window_bits(points)
     }
+}
+
+/// Smallest BLS12-381 MSM whose window width follows the worker count.
+#[cfg(all(feature = "parallel", feature = "bls12-381"))]
+const SCHEDULED_WINDOW_MIN_POINTS: usize = 1 << 14;
+
+/// At least half the scalars have a non-zero top limb, as the H query's do.
+/// Witness queries, mostly zeros, ones and small values, are not.
+#[cfg(all(feature = "parallel", feature = "bls12-381"))]
+fn mostly_full_width(scalars: &[BigInt<4>]) -> bool {
+    let full = scalars.par_iter().filter(|scalar| scalar.0[3] != 0).count();
+    full * 2 >= scalars.len()
+}
+
+/// Window width for a parallel MSM of `points` over `F` on `threads`
+/// workers: the width from 12 to 15 that minimizes `ceil(windows / threads) *
+/// (points + 2^width)`, the window rounds each worker runs times one window's
+/// accumulation and running sum. Ties take the narrower width.
+///
+/// Used for BLS12-381 from 2^14 points when at least half the scalars are
+/// full width. On 10 workers it selects 13 bits (20 windows, two per
+/// worker); on 8 or 14 workers, 12.
+#[cfg(all(feature = "parallel", feature = "bls12-381"))]
+pub(crate) fn scheduled_window_bits<F: PrimeField>(points: usize, threads: usize) -> usize {
+    let threads = threads.max(1);
+    (12..=15)
+        .min_by_key(|&width| signed_windows::<F>(width).div_ceil(threads) * (points + (1 << width)))
+        .expect("the width range is not empty")
 }
 
 /// Window policy for builds without `parallel`.
@@ -190,14 +246,11 @@ pub(crate) fn serial_window_bits(points: usize) -> usize {
     }
 }
 
-pub(crate) fn msm_bigint_with_window<V>(
+pub(crate) fn msm_bigint_with_window<V: ScalarMsm>(
     bases: &[V::MulBase],
     scalars: &[BigInt<4>],
     width: usize,
-) -> V
-where
-    V: VariableBaseMSM<ScalarField = Fr>,
-{
+) -> V {
     let size = bases.len().min(scalars.len());
     let accumulation = if size >= BATCH_AFFINE_MIN_POINTS {
         Accumulation::BatchAffine
@@ -209,16 +262,13 @@ where
 
 /// [`msm_bigint_with_window`] with an explicit accumulator. `batch` overrides
 /// the batch-affine batch size (benchmarks only; `None` is the production size).
-pub(crate) fn msm_bigint_with_accumulation<V>(
+pub(crate) fn msm_bigint_with_accumulation<V: ScalarMsm>(
     bases: &[V::MulBase],
     scalars: &[BigInt<4>],
     width: usize,
     accumulation: Accumulation,
     batch: Option<usize>,
-) -> V
-where
-    V: VariableBaseMSM<ScalarField = Fr>,
-{
+) -> V {
     debug_assert!((3..=16).contains(&width));
     let size = bases.len().min(scalars.len());
     if size == 0 {
@@ -247,8 +297,20 @@ where
         {
             return sum;
         }
+        #[cfg(feature = "bls12-381")]
+        if let Some(sum) =
+            batch_affine_msm::<V, ark_bls12_381::g1::Config>(bases, scalars, width, batch)
+        {
+            return sum;
+        }
+        #[cfg(feature = "bls12-381")]
+        if let Some(sum) =
+            batch_affine_msm::<V, ark_bls12_381::g2::Config>(bases, scalars, width, batch)
+        {
+            return sum;
+        }
     }
-    let windows = (Fr::MODULUS_BIT_SIZE as usize).div_ceil(width);
+    let windows = signed_windows::<V::ScalarField>(width);
 
     #[cfg(feature = "parallel")]
     let window_sums = (0..windows)
@@ -277,13 +339,13 @@ fn batch_affine_msm<V, P>(
     batch: usize,
 ) -> Option<V>
 where
-    V: VariableBaseMSM<ScalarField = Fr>,
-    P: SWCurveConfig<ScalarField = Fr>,
+    V: ScalarMsm,
+    P: SWCurveConfig<ScalarField: PrimeField<BigInt = BigInt<4>>>,
 {
     if TypeId::of::<V>() != TypeId::of::<Projective<P>>() {
         return None;
     }
-    let windows = (Fr::MODULUS_BIT_SIZE as usize).div_ceil(width);
+    let windows = signed_windows::<P::ScalarField>(width);
     let window_sum = |window: usize| {
         let mut buckets = AffineBuckets::<P>::with_batch_size(width, batch);
         for (base, scalar) in bases.iter().zip(scalars) {
@@ -315,6 +377,31 @@ fn same_type<T: 'static, U: 'static>(value: &T) -> &U {
     (value as &dyn Any)
         .downcast_ref::<U>()
         .expect("MSM dispatch matched the concrete curve type")
+}
+
+/// Balanced signed windows of `width` bits needed for every canonical scalar
+/// of `F`.
+///
+/// `k` digits in `[-2^(w-1), 2^(w-1))` represent exactly the integers from
+/// `-2^(w-1) * (2^(kw) - 1) / (2^w - 1)` to `(2^(w-1) - 1) * (2^(kw) - 1) /
+/// (2^w - 1)`, so this is the least `k` whose upper bound reaches `r - 1`.
+/// With it the carry out of the top window is always zero. For BN254 it
+/// equals `ceil(254 / w)` at every width from 3 to 16. For BLS12-381 it is
+/// `ceil(255 / w)` plus one when `w` divides 255 (3, 5 and 15).
+pub(crate) fn signed_windows<F: PrimeField>(width: usize) -> usize {
+    use ark_ff::BigInteger;
+    use num_bigint::BigUint;
+    debug_assert!((2..=16).contains(&width));
+    let largest = BigUint::from_bytes_le(&F::MODULUS.to_bytes_le()) - 1_u8;
+    let radix_minus_one = BigUint::from((1_u32 << width) - 1);
+    let half_minus_one = BigUint::from((1_u32 << (width - 1)) - 1);
+    let mut windows = (F::MODULUS_BIT_SIZE as usize).div_ceil(width);
+    while &largest * &radix_minus_one
+        > &half_minus_one * ((BigUint::from(1_u8) << (windows * width)) - 1_u8)
+    {
+        windows += 1;
+    }
+    windows
 }
 
 /// Batch size for `2^(width - 1)` buckets. A batch of `b` additions collides
@@ -351,15 +438,12 @@ pub(crate) fn adaptive_window_bits(points: usize) -> usize {
     }
 }
 
-fn signed_window_sum<V>(
+fn signed_window_sum<V: ScalarMsm>(
     bases: &[V::MulBase],
     scalars: &[BigInt<4>],
     width: usize,
     window: usize,
-) -> V
-where
-    V: VariableBaseMSM<ScalarField = Fr>,
-{
+) -> V {
     let buckets = xyzz_buckets::<V>(
         bases,
         scalars
@@ -370,15 +454,12 @@ where
     xyzz_window_sum::<V>(&buckets)
 }
 
-fn xyzz_buckets<V>(
+fn xyzz_buckets<V: ScalarMsm>(
     bases: &[V::MulBase],
     digits: impl Iterator<Item = i16>,
     width: usize,
-) -> Vec<V::Bucket>
-where
-    V: VariableBaseMSM<ScalarField = Fr>,
-{
-    // Keep arkworks' curve-specific bucket representation (XYZZ for BN254)
+) -> Vec<V::Bucket> {
+    // Keep arkworks' curve-specific bucket representation (XYZZ for both curves)
     // while retaining control of scheduling. It is faster than accumulating
     // projective points and does not create a thread pool.
     let mut buckets = vec![V::ZERO_BUCKET; 1_usize << (width - 1)];
@@ -392,10 +473,7 @@ where
     buckets
 }
 
-fn xyzz_window_sum<V>(buckets: &[V::Bucket]) -> V
-where
-    V: VariableBaseMSM<ScalarField = Fr>,
-{
+fn xyzz_window_sum<V: ScalarMsm>(buckets: &[V::Bucket]) -> V {
     let mut sum = V::ZERO_BUCKET;
     let mut running = V::ZERO_BUCKET;
     for bucket in buckets.iter().rev() {
@@ -434,7 +512,7 @@ struct PendingAdd<P: SWCurveConfig> {
 /// their buckets become "hot": later points for a hot bucket go straight to
 /// its XYZZ overflow. Adversarial digit patterns therefore cost about the
 /// same as the plain XYZZ accumulator instead of one inversion per point.
-pub(crate) struct AffineBuckets<P: SWCurveConfig> {
+pub struct AffineBuckets<P: SWCurveConfig> {
     buckets: Vec<Affine<P>>,
     overflow: Vec<Bucket<P>>,
     batch: Vec<PendingAdd<P>>,
@@ -684,8 +762,9 @@ impl<P: SWCurveConfig> AffineBuckets<P> {
 /// simd128) SPARROW uses the SIMD kernel's buckets instead
 /// (`msm_simd::sparrow`): the same schedule with 29-bit limbs.
 #[cfg(feature = "sparrow")]
-pub(crate) trait WindowBuckets: Sized + Send + Sync {
-    type Curve: SWCurveConfig<ScalarField = Fr>;
+#[doc(hidden)]
+pub trait WindowBuckets: Sized + Send + Sync {
+    type Curve: SWCurveConfig<ScalarField: PrimeField<BigInt = BigInt<4>>>;
     /// A query base in this accumulator's representation.
     type Base: Copy + Send + Sync;
 
@@ -707,7 +786,9 @@ pub(crate) trait WindowBuckets: Sized + Send + Sync {
 }
 
 #[cfg(feature = "sparrow")]
-impl<P: SWCurveConfig<ScalarField = Fr>> WindowBuckets for AffineBuckets<P> {
+impl<P: SWCurveConfig<ScalarField: PrimeField<BigInt = BigInt<4>>>> WindowBuckets
+    for AffineBuckets<P>
+{
     type Curve = P;
     type Base = Affine<P>;
 
@@ -765,12 +846,12 @@ pub(crate) fn profile_msm_phases<P>(
     accumulation: Accumulation,
 ) -> (Projective<P>, [std::time::Duration; 4])
 where
-    P: SWCurveConfig<ScalarField = Fr>,
+    P: SWCurveConfig<ScalarField: PrimeField<BigInt = BigInt<4>>>,
 {
     use std::time::{Duration, Instant};
     let size = bases.len().min(scalars.len());
     let (bases, scalars) = (&bases[..size], &scalars[..size]);
-    let windows = (Fr::MODULUS_BIT_SIZE as usize).div_ceil(width);
+    let windows = signed_windows::<P::ScalarField>(width);
     let mut phases = [Duration::ZERO; 4];
     let mut window_sums = Vec::with_capacity(windows);
     let mut digits = Vec::with_capacity(size);
@@ -864,8 +945,7 @@ pub(crate) fn for_each_signed_window(
         };
         emit(window, digit as i16);
     }
-    // This is BN254-specific: its Fr modulus and Curvy's allowed 3..=16 widths
-    // make the padded top window consume the final carry.
+    // `windows` from `signed_windows` always absorbs the final carry.
     debug_assert_eq!(carry, 0, "scalar does not fit the signed window count");
 }
 
@@ -885,10 +965,7 @@ pub(crate) fn reduce_affine_windows<W: WindowBuckets>(
     reduce_msm_window_sums::<Projective<W::Curve>>(&window_sums, width)
 }
 
-fn reduce_msm_window_sums<V>(window_sums: &[V], width: usize) -> V
-where
-    V: VariableBaseMSM<ScalarField = Fr>,
-{
+fn reduce_msm_window_sums<V: ScalarMsm>(window_sums: &[V], width: usize) -> V {
     let mut total = V::zero();
     for sum in window_sums.iter().rev() {
         for _ in 0..width {
@@ -1179,6 +1256,19 @@ mod tests {
         }
     }
 
+    /// The exact window count is the plain ceiling for BN254, so BN254 MSMs
+    /// run the same windows they did before it existed.
+    #[test]
+    fn signed_windows_keep_the_bn254_ceiling_at_every_width() {
+        for width in 3..=16 {
+            assert_eq!(
+                super::signed_windows::<Fr>(width),
+                (Fr::MODULUS_BIT_SIZE as usize).div_ceil(width),
+                "width={width}"
+            );
+        }
+    }
+
     #[test]
     fn window_policy_stays_inside_the_proven_bn254_widths() {
         for size in [0, 1, 31, 32, 255, 256, 32_768, 2_097_153, usize::MAX] {
@@ -1465,5 +1555,193 @@ mod tests {
         (1..=size)
             .map(|scalar| generator.mul_bigint([scalar as u64]).into_affine())
             .collect()
+    }
+}
+
+#[cfg(all(test, feature = "bls12-381"))]
+mod bls12_381_tests {
+    use ark_bls12_381::{Fr, G1Affine, G1Projective, G2Affine, G2Projective};
+    use ark_ec::{AffineRepr, CurveGroup, VariableBaseMSM};
+    use ark_ff::{BigInt, BigInteger, PrimeField, UniformRand};
+    use num_bigint::{BigInt as Integer, BigUint, Sign};
+
+    use super::{Accumulation, msm_bigint, msm_bigint_with_accumulation, signed_windows};
+
+    fn modulus() -> BigUint {
+        BigUint::from_bytes_le(&Fr::MODULUS.to_bytes_le())
+    }
+
+    fn scalar(value: &BigUint) -> BigInt<4> {
+        Fr::from_le_bytes_mod_order(&value.to_bytes_le()).into_bigint()
+    }
+
+    /// r - 1 and its neighbours, limb and window boundaries, and long runs of
+    /// the ambiguous digit `2^(w-1) - 1` reaching the top window.
+    fn carry_cases(width: usize) -> Vec<BigInt<4>> {
+        let modulus = modulus();
+        let mut values = vec![
+            BigUint::from(0_u8),
+            BigUint::from(1_u8),
+            &modulus - 1_u8,
+            &modulus - 2_u8,
+            &modulus >> 1,
+        ];
+        for bit in [width - 1, width, 63, 64, 65, 127, 128, 191, 192, 253, 254] {
+            let boundary = BigUint::from(1_u8) << bit;
+            values.extend([&boundary - 1_u8, boundary.clone(), boundary + 1_u8]);
+        }
+        let ambiguous = BigUint::from((1_u64 << (width - 1)) - 1);
+        for first in [ambiguous.clone(), BigUint::from(1_u64 << (width - 1))] {
+            let mut value = first;
+            for window in 1..(255 / width) {
+                value += &ambiguous << (window * width);
+            }
+            values.push(value);
+        }
+        values
+            .into_iter()
+            .filter(|v| v < &modulus)
+            .map(|v| scalar(&v))
+            .collect()
+    }
+
+    /// The top window absorbs the final carry for every canonical scalar, so
+    /// widths dividing 255 need one window more than the ceiling.
+    #[test]
+    fn signed_windows_reconstruct_every_bls12_381_carry_case() {
+        for width in 3..=16 {
+            let windows = signed_windows::<Fr>(width);
+            let extra = usize::from(255 % width == 0);
+            assert_eq!(windows, 255_usize.div_ceil(width) + extra, "width={width}");
+            for value in carry_cases(width) {
+                let expected = Integer::from_bytes_le(Sign::Plus, &value.to_bytes_le());
+                let mut actual = Integer::from(0);
+                for window in 0..windows {
+                    let digit = super::signed_window_digit(&value, width, window);
+                    actual += Integer::from(digit) << (window * width);
+                }
+                assert_eq!(actual, expected, "width={width}, scalar={value}");
+            }
+        }
+    }
+
+    fn random_bases<G: AffineRepr<ScalarField = Fr>>(
+        size: usize,
+        rng: &mut impl ark_std::rand::Rng,
+    ) -> Vec<G> {
+        let step = G::generator() * Fr::rand(rng);
+        let mut point = G::generator() * Fr::rand(rng);
+        let mut points = Vec::with_capacity(size);
+        for _ in 0..size {
+            points.push(point);
+            point += step;
+        }
+        G::Group::normalize_batch(&points)
+    }
+
+    /// Uniform scalars with carry cases, identity bases and `P + (-P)` pairs.
+    fn inputs<G: AffineRepr<ScalarField = Fr>>(
+        size: usize,
+        width: usize,
+        rng: &mut impl ark_std::rand::Rng,
+    ) -> (Vec<G>, Vec<BigInt<4>>) {
+        let mut scalars = carry_cases(width);
+        scalars.resize_with(size.max(scalars.len()), || Fr::rand(rng).into_bigint());
+        scalars.truncate(size);
+        let mut bases = random_bases::<G>(size, rng);
+        for index in (0..size).step_by(97) {
+            bases[index] = G::zero();
+        }
+        for index in (5..size.saturating_sub(1)).step_by(89) {
+            bases[index + 1] = -bases[index];
+            scalars[index + 1] = scalars[index];
+        }
+        (bases, scalars)
+    }
+
+    fn assert_matches<V: VariableBaseMSM<ScalarField = Fr>>(
+        bases: &[V::MulBase],
+        scalars: &[BigInt<4>],
+        width: usize,
+        batches: &[Option<usize>],
+    ) {
+        let expected = V::msm_bigint(bases, scalars);
+        assert_eq!(
+            msm_bigint_with_accumulation::<V>(bases, scalars, width, Accumulation::Xyzz, None),
+            expected,
+            "XYZZ width={width} size={}",
+            scalars.len()
+        );
+        for &batch in batches {
+            assert_eq!(
+                msm_bigint_with_accumulation::<V>(
+                    bases,
+                    scalars,
+                    width,
+                    Accumulation::BatchAffine,
+                    batch
+                ),
+                expected,
+                "batch-affine width={width} batch={batch:?} size={}",
+                scalars.len()
+            );
+        }
+    }
+
+    #[test]
+    fn both_accumulators_match_arkworks_for_bls12_381_g1_and_g2() {
+        let mut rng = ark_std::test_rng();
+        // 3, 5 and 15 divide 255 and so take the extra top window. Wide
+        // windows cost a running sum over 2^(w-1) buckets each, so they are
+        // tested on G1 only.
+        for (size, g1_widths, g2_widths) in [
+            (1, &[3][..], &[3][..]),
+            (40, &[3, 4, 5, 15], &[3, 5]),
+            (600, &[5, 9], &[9]),
+        ] {
+            for &width in g1_widths {
+                let (bases, scalars) = inputs::<G1Affine>(size, width, &mut rng);
+                assert_matches::<G1Projective>(&bases, &scalars, width, &[None, Some(3)]);
+            }
+            for &width in g2_widths {
+                let (bases, scalars) = inputs::<G2Affine>(size, width, &mut rng);
+                assert_matches::<G2Projective>(&bases, &scalars, width, &[None, Some(3)]);
+            }
+        }
+    }
+
+    /// Window rounds per worker decide the width: 13 bits gives 10 workers
+    /// two windows each, 12 bits leaves 8 or 14 workers no worse off.
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn scheduled_window_widths_follow_the_worker_count() {
+        use super::scheduled_window_bits;
+        for log in 14..=22 {
+            let points = 1 << log;
+            assert_eq!(scheduled_window_bits::<Fr>(points, 10), 13, "2^{log} on 10");
+            assert_eq!(scheduled_window_bits::<Fr>(points, 8), 12, "2^{log} on 8");
+            assert_eq!(scheduled_window_bits::<Fr>(points, 14), 12, "2^{log} on 14");
+        }
+        assert_eq!(scheduled_window_bits::<Fr>(1 << 14, 1), 12);
+        assert_eq!(scheduled_window_bits::<Fr>(1 << 18, 1), 14);
+        assert_eq!(scheduled_window_bits::<Fr>(1 << 20, 0), 15);
+    }
+
+    /// From 4,096 points the production entry point takes the batch-affine
+    /// path for BLS12-381 G1 and G2.
+    #[test]
+    fn production_msm_matches_arkworks_for_large_bls12_381_queries() {
+        let mut rng = ark_std::test_rng();
+        let size = 4_200;
+        let (g1, scalars) = inputs::<G1Affine>(size, 12, &mut rng);
+        assert_eq!(
+            msm_bigint::<G1Projective>(&g1, &scalars),
+            G1Projective::msm_bigint(&g1, &scalars)
+        );
+        let (g2, scalars) = inputs::<G2Affine>(size, 12, &mut rng);
+        assert_eq!(
+            msm_bigint::<G2Projective>(&g2, &scalars),
+            G2Projective::msm_bigint(&g2, &scalars)
+        );
     }
 }

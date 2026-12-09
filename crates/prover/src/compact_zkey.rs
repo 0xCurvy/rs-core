@@ -15,7 +15,8 @@
 //! ```text
 //! file
 //! offset  bytes  field
-//!      0      8  magic "CVYZKC01"; the 01 is the format version
+//!      0      8  magic "CVYZKC01" for BN254, "CVYZKB01" for BLS12-381;
+//!                the 01 is the format version
 //!      8     32  SHA-256 of the zkey this file decodes to
 //!     40      8  length of that zkey in bytes
 //!     48      …  one zstd frame holding the body
@@ -35,16 +36,24 @@
 //! | encoding | payload |
 //! |---|---|
 //! | 0, raw | the section bytes unchanged |
-//! | 1, G1 | 32 bytes per 64-byte point |
-//! | 2, G2 | 64 bytes per 128-byte point |
+//! | 1, G1 | the `x` coordinate: 32 bytes per 64-byte BN254 point, 48 per 96-byte BLS12-381 point |
+//! | 2, G2 | the `x` coordinate: 64 bytes per 128-byte BN254 point, 96 per 192-byte BLS12-381 point |
 //! | 3, coefficients | the count, then the `matrix`, `constraint` and `signal` columns as `u32`s, then the 32-byte values |
 //!
-//! A G1 or G2 payload is arkworks' compressed affine encoding, so any arkworks
-//! reader can parse it with `G1Affine::deserialize_compressed` /
-//! `G2Affine::deserialize_compressed`: `x` in canonical little-endian form (`c0`
-//! then `c1` for G2), with bit 7 of the last byte set when `y` is the larger of
-//! the two roots and bit 6 set for the point at infinity. snarkjs writes the point
-//! at infinity as two zero coordinates; it decodes back to that.
+//! A G1 or G2 payload is arkworks' compressed affine encoding for its curve, so
+//! any arkworks reader can parse it with `G1Affine::deserialize_compressed` /
+//! `G2Affine::deserialize_compressed`:
+//!
+//! - BN254: `x` in canonical little-endian form (`c0` then `c1` for G2), with
+//!   bit 7 of the last byte set when `y` is the smaller of the two roots and
+//!   bit 6 set for the point at infinity.
+//! - BLS12-381: the Zcash/IETF encoding, `x` in canonical big-endian form (`c1`
+//!   then `c0` for G2) with three flags in the first byte: bit 7 compressed
+//!   (always set), bit 6 the point at infinity, bit 5 when `y` is the larger
+//!   root.
+//!
+//! snarkjs writes the point at infinity as two zero coordinates; it decodes back
+//! to that, and only its canonical encoding (zero `x`) is accepted.
 //!
 //! The encoder uses G1 for sections 3, 5, 6, 8 and 9, G2 for section 7, and the
 //! coefficient columns for section 4. Sections 1, 2 and 10 stay raw. The indices
@@ -54,6 +63,8 @@
 //! # Cost
 //!
 //! Decoding computes one square root per point, in `Fq` for G1 and `Fq2` for G2.
+//! [`encode`] takes the curve from the zkey's Groth16 header (`n8q`) and
+//! [`inflate`] from the magic.
 //! That is the whole price of the format, and it is paid on every load; the
 //! crate README has measurements on production keys. The roots come from
 //! `roots`, which computes them with fewer arkworks field operations than
@@ -76,9 +87,9 @@
 
 use std::io::{self, Read};
 
-use ark_bn254::{Fq, Fq2, g1::Config as G1Config, g2::Config as G2Config};
+use ark_bn254::Bn254;
 use ark_ec::short_weierstrass::{SWCurveConfig, SWFlags};
-use ark_ff::{BigInt, Field};
+use ark_ff::{Field, Fp2, Fp2Config};
 use ark_serialize::{CanonicalDeserializeWithFlags, CanonicalSerialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
@@ -86,19 +97,214 @@ use thiserror::Error;
 #[cfg(feature = "parallel")]
 use rayon::prelude::*;
 
+use crate::CircomCurve;
 use crate::phase_timing::phase;
+#[cfg(test)]
 use crate::zkey::{deserialize_g1, deserialize_g2};
+use crate::zkey::{deserialize_g1_for, deserialize_g2_for};
 
 mod roots;
+use roots::RootField;
 
-/// The first eight bytes of a compact zkey file.
+/// The first eight bytes of a compact BN254 zkey file.
 pub const MAGIC: &[u8; 8] = b"CVYZKC01";
 
-/// Whether `file` starts with [`MAGIC`], so a loader that takes either format
-/// knows which decoder to authenticate it for. A raw zkey starts with `zkey`.
-/// This reads nothing else and proves nothing: the pin is still checked first.
+/// The first eight bytes of a compact BLS12-381 zkey file.
+pub const BLS12_381_MAGIC: &[u8; 8] = b"CVYZKB01";
+
+/// Whether `file` starts with [`MAGIC`] or [`BLS12_381_MAGIC`], so a loader
+/// that takes either format knows which decoder to authenticate it for. A raw
+/// zkey starts with `zkey`. This reads nothing else and proves nothing: the pin
+/// is still checked first.
 pub fn is_compact(file: &[u8]) -> bool {
-    file.starts_with(MAGIC)
+    file.starts_with(MAGIC) || file.starts_with(BLS12_381_MAGIC)
+}
+
+/// A curve whose zkeys have a compact encoding: its magic and point decoders.
+trait CompactCurve: CircomCurve {
+    const MAGIC: [u8; 8];
+    const NAME: &'static str;
+    /// One compressed G1 point to snarkjs's two Montgomery coordinates.
+    fn decode_g1(compact: &[u8], raw: &mut [u8]) -> bool;
+    /// One compressed G2 point to snarkjs's four Montgomery limbs.
+    fn decode_g2(compact: &[u8], raw: &mut [u8]) -> bool;
+}
+
+impl CompactCurve for Bn254 {
+    const MAGIC: [u8; 8] = *MAGIC;
+    const NAME: &'static str = "bn254";
+
+    fn decode_g1(compact: &[u8], raw: &mut [u8]) -> bool {
+        decode_g1_point::<ark_bn254::Fq, ark_bn254::g1::Config>(compact, raw)
+    }
+
+    fn decode_g2(compact: &[u8], raw: &mut [u8]) -> bool {
+        decode_g2_point::<ark_bn254::Fq2Config, ark_bn254::g2::Config>(compact, raw)
+    }
+}
+
+#[cfg(feature = "bls12-381")]
+impl CompactCurve for ark_bls12_381::Bls12_381 {
+    const MAGIC: [u8; 8] = *BLS12_381_MAGIC;
+    const NAME: &'static str = "bls12-381";
+
+    fn decode_g1(compact: &[u8], raw: &mut [u8]) -> bool {
+        zcash::decode_g1(compact, raw)
+    }
+
+    fn decode_g2(compact: &[u8], raw: &mut [u8]) -> bool {
+        zcash::decode_g2(compact, raw)
+    }
+}
+
+/// BLS12-381's compressed points, as `ark_bls12_381` writes them.
+#[cfg(feature = "bls12-381")]
+mod zcash {
+    use ark_bls12_381::{Fq, Fq2, g1, g2};
+    use ark_ec::short_weierstrass::SWCurveConfig;
+    use ark_ff::{BigInt, Field, PrimeField, Zero};
+
+    use super::roots::{self, RootField};
+
+    const FQ_BYTES: usize = 48;
+
+    /// Whether `y` is the larger root, or `None` for an encoding that is not
+    /// compressed, has the sign flag on the point at infinity, or (`Some(None)`)
+    /// is the point at infinity.
+    fn flags(first: u8) -> Option<Option<bool>> {
+        let compressed = first & 0x80 != 0;
+        let infinity = first & 0x40 != 0;
+        let largest = first & 0x20 != 0;
+        if !compressed || (infinity && largest) {
+            return None;
+        }
+        Some((!infinity).then_some(largest))
+    }
+
+    /// A canonical big-endian field element from 48 bytes; `flagged` clears
+    /// the three flag bits of the first byte first.
+    fn fq(bytes: &[u8], flagged: bool) -> Option<Fq> {
+        let mut limbs = [0_u64; 6];
+        for (limb, chunk) in limbs.iter_mut().rev().zip(bytes.as_chunks::<8>().0) {
+            *limb = u64::from_be_bytes(*chunk);
+        }
+        if flagged {
+            limbs[5] &= 0x1fff_ffff_ffff_ffff;
+        }
+        Fq::from_bigint(BigInt(limbs))
+    }
+
+    fn choose<F: Field + Ord>(root: F, largest: bool) -> F {
+        let negated = -root;
+        let (smaller, larger) = if root < negated {
+            (root, negated)
+        } else {
+            (negated, root)
+        };
+        if largest { larger } else { smaller }
+    }
+
+    pub(super) fn decode_g1(compact: &[u8], raw: &mut [u8]) -> bool {
+        if compact.len() != FQ_BYTES {
+            return false;
+        }
+        let Some(flags) = flags(compact[0]) else {
+            return false;
+        };
+        let Some(x) = fq(compact, true) else {
+            return false;
+        };
+        let Some(largest) = flags else {
+            if !x.is_zero() {
+                return false;
+            }
+            raw.fill(0);
+            return true;
+        };
+        let Some(y) = roots::sqrt_fq(x.square() * x + g1::Config::COEFF_B) else {
+            return false;
+        };
+        let y = choose(y, largest);
+        let (x_bytes, y_bytes) = raw.split_at_mut(FQ_BYTES);
+        x.montgomery_le(x_bytes);
+        y.montgomery_le(y_bytes);
+        true
+    }
+
+    pub(super) fn decode_g2(compact: &[u8], raw: &mut [u8]) -> bool {
+        if compact.len() != 2 * FQ_BYTES {
+            return false;
+        }
+        let Some(flags) = flags(compact[0]) else {
+            return false;
+        };
+        let (Some(c1), Some(c0)) = (
+            fq(&compact[..FQ_BYTES], true),
+            fq(&compact[FQ_BYTES..], false),
+        ) else {
+            return false;
+        };
+        let x = Fq2::new(c0, c1);
+        let Some(largest) = flags else {
+            if !x.is_zero() {
+                return false;
+            }
+            raw.fill(0);
+            return true;
+        };
+        let Some(y) = roots::sqrt_fq2(x.square() * x + g2::Config::COEFF_B) else {
+            return false;
+        };
+        let y = choose(y, largest);
+        for (output, value) in raw
+            .as_chunks_mut::<FQ_BYTES>()
+            .0
+            .iter_mut()
+            .zip([x.c0, x.c1, y.c0, y.c1])
+        {
+            value.montgomery_le(output);
+        }
+        true
+    }
+}
+
+/// The curves a compact file can hold, by magic.
+#[derive(Clone, Copy)]
+enum Curve {
+    Bn254,
+    #[cfg(feature = "bls12-381")]
+    Bls12_381,
+}
+
+impl Curve {
+    fn from_magic(magic: &[u8]) -> Option<Self> {
+        if magic == MAGIC {
+            return Some(Self::Bn254);
+        }
+        #[cfg(feature = "bls12-381")]
+        if magic == BLS12_381_MAGIC {
+            return Some(Self::Bls12_381);
+        }
+        None
+    }
+
+    /// The curve a zkey's Groth16 header names by its `n8q`.
+    fn of_zkey(layout: &Layout<'_>) -> Result<Self, CompactZkeyError> {
+        let n8q = layout
+            .iter()
+            .find(|(section, _)| section.id == 2)
+            .and_then(|(_, bytes)| bytes.get(..4))
+            .map(|bytes| u32_at(bytes, 0) as usize)
+            .ok_or_else(|| CompactZkeyError::NotAZkey("no Groth16 header".to_owned()))?;
+        match n8q {
+            n if n == Bn254::FQ_BYTES => Ok(Self::Bn254),
+            #[cfg(feature = "bls12-381")]
+            n if n == ark_bls12_381::Bls12_381::FQ_BYTES => Ok(Self::Bls12_381),
+            n => Err(CompactZkeyError::NotAZkey(format!(
+                "no supported curve has {n}-byte base-field elements"
+            ))),
+        }
+    }
 }
 
 /// Bytes ahead of the zstd frame: the magic, the original zkey's SHA-256 and its
@@ -124,22 +330,23 @@ const SECTION_ENTRY_BYTES: usize = 13;
 const ZKEY_MAGIC: &[u8; 4] = b"zkey";
 const ZKEY_HEADER_BYTES: u64 = 12;
 const ZKEY_SECTION_HEADER_BYTES: u64 = 12;
+/// BN254 point widths, raw and compact.
+#[cfg(test)]
 const G1_RAW: usize = 64;
+#[cfg(test)]
 const G1_COMPACT: usize = 32;
+#[cfg(test)]
 const G2_RAW: usize = 128;
+#[cfg(test)]
 const G2_COMPACT: usize = 64;
 const COEFFICIENT_RAW: usize = 3 * 4 + 32;
 
-/// arkworks' compressed point at infinity: zero `x` with bit 6 of the last byte
-/// set. arkworks ignores `x` once that flag is set; requiring zeros keeps one
-/// body per zkey.
-const G1_INFINITY: [u8; G1_COMPACT] = infinity();
-const G2_INFINITY: [u8; G2_COMPACT] = infinity();
-
-const fn infinity<const N: usize>() -> [u8; N] {
-    let mut bytes = [0_u8; N];
-    bytes[N - 1] = 0x40;
-    bytes
+/// Whether `compact` is arkworks' compressed point at infinity: zero `x` with
+/// bit 6 of the last byte set. arkworks ignores `x` once that flag is set;
+/// requiring zeros keeps one body per zkey.
+fn is_canonical_infinity(compact: &[u8]) -> bool {
+    let (last, rest) = compact.split_last().expect("a point has bytes");
+    *last == 0x40 && rest.iter().all(|byte| *byte == 0)
 }
 
 /// Points decoded per batch. Each batch is one read from the frame and, with
@@ -216,6 +423,8 @@ pub struct CompactSection {
 /// What a compact zkey file says about the zkey it decodes to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompactZkeyHeader {
+    /// `bn254` or `bls12-381`, from the magic.
+    pub curve: &'static str,
     pub zkey_sha256: [u8; 32],
     pub zkey_bytes: u64,
     pub zkey_version: u32,
@@ -235,7 +444,21 @@ pub fn encode(
     compress: impl FnOnce(&[u8]) -> Vec<u8>,
 ) -> Result<Vec<u8>, CompactZkeyError> {
     let (version, layout) = zkey_layout(zkey)?;
+    match Curve::of_zkey(&layout)? {
+        Curve::Bn254 => encode_for::<Bn254>(zkey, version, &layout, compress),
+        #[cfg(feature = "bls12-381")]
+        Curve::Bls12_381 => {
+            encode_for::<ark_bls12_381::Bls12_381>(zkey, version, &layout, compress)
+        }
+    }
+}
 
+fn encode_for<E: CompactCurve>(
+    zkey: &[u8],
+    version: u32,
+    layout: &Layout<'_>,
+    compress: impl FnOnce(&[u8]) -> Vec<u8>,
+) -> Result<Vec<u8>, CompactZkeyError> {
     let mut body = Vec::new();
     body.try_reserve_exact(zkey.len() / 2 + BODY_HEADER_BYTES + SECTION_ENTRY_BYTES * layout.len())
         .map_err(|_| CompactZkeyError::AllocationFailed {
@@ -243,19 +466,19 @@ pub fn encode(
         })?;
     body.extend_from_slice(&version.to_le_bytes());
     body.extend_from_slice(&(layout.len() as u32).to_le_bytes());
-    for (section, _) in &layout {
+    for (section, _) in layout {
         body.extend_from_slice(&section.id.to_le_bytes());
         body.extend_from_slice(&section.zkey_bytes.to_le_bytes());
         body.push(section.encoding as u8);
     }
-    for (section, bytes) in &layout {
-        encode_section(&mut body, section, bytes)?;
+    for (section, bytes) in layout {
+        encode_section::<E>(&mut body, section, bytes)?;
     }
     let frame = compress(&body);
     drop(body);
 
     let mut file = Vec::with_capacity(HEADER_BYTES + frame.len());
-    file.extend_from_slice(MAGIC);
+    file.extend_from_slice(&E::MAGIC);
     file.extend_from_slice(&sha256(zkey));
     file.extend_from_slice(&(zkey.len() as u64).to_le_bytes());
     file.extend_from_slice(&frame);
@@ -279,9 +502,15 @@ pub fn encode(
 /// `max_zkey_bytes` is also an allocation bound. Authenticate the file first when
 /// it comes from an untrusted source.
 pub fn inflate<R: Read>(mut file: R, max_zkey_bytes: u64) -> Result<Vec<u8>, CompactZkeyError> {
-    let (zkey_sha256, zkey_bytes) = read_file_header(&mut file, max_zkey_bytes)?;
+    let (curve, zkey_sha256, zkey_bytes) = read_file_header(&mut file, max_zkey_bytes)?;
     let mut decoder = zstd_decoder(file)?;
-    let zkey = decode_body(&mut decoder, zkey_sha256, zkey_bytes)?;
+    let zkey = match curve {
+        Curve::Bn254 => decode_body::<Bn254, _>(&mut decoder, zkey_sha256, zkey_bytes)?,
+        #[cfg(feature = "bls12-381")]
+        Curve::Bls12_381 => {
+            decode_body::<ark_bls12_381::Bls12_381, _>(&mut decoder, zkey_sha256, zkey_bytes)?
+        }
+    };
     if read_some(&mut decoder)? {
         return Err(malformed("bytes follow the last section"));
     }
@@ -302,9 +531,21 @@ pub fn inflate<R: Read>(mut file: R, max_zkey_bytes: u64) -> Result<Vec<u8>, Com
 /// Read a compact zkey file's header and section table without decoding any
 /// section.
 pub fn describe<R: Read>(mut file: R) -> Result<CompactZkeyHeader, CompactZkeyError> {
-    let (zkey_sha256, zkey_bytes) = read_file_header(&mut file, u64::MAX)?;
-    let (zkey_version, sections) = read_body_header(&mut zstd_decoder(file)?, zkey_bytes)?;
+    let (curve, zkey_sha256, zkey_bytes) = read_file_header(&mut file, u64::MAX)?;
+    let mut body = zstd_decoder(file)?;
+    let (name, (zkey_version, sections)) = match curve {
+        Curve::Bn254 => (
+            Bn254::NAME,
+            read_body_header::<Bn254, _>(&mut body, zkey_bytes)?,
+        ),
+        #[cfg(feature = "bls12-381")]
+        Curve::Bls12_381 => (
+            ark_bls12_381::Bls12_381::NAME,
+            read_body_header::<ark_bls12_381::Bls12_381, _>(&mut body, zkey_bytes)?,
+        ),
+    };
     Ok(CompactZkeyHeader {
+        curve: name,
         zkey_sha256,
         zkey_bytes,
         zkey_version,
@@ -384,7 +625,7 @@ fn zkey_layout(zkey: &[u8]) -> Result<(u32, Layout<'_>), CompactZkeyError> {
     Ok((version, layout))
 }
 
-fn encode_section(
+fn encode_section<E: CompactCurve>(
     body: &mut Vec<u8>,
     section: &CompactSection,
     bytes: &[u8],
@@ -393,11 +634,11 @@ fn encode_section(
     match section.encoding {
         SectionEncoding::Raw => body.extend_from_slice(bytes),
         SectionEncoding::G1 => {
-            if !bytes.len().is_multiple_of(G1_RAW) {
+            if !bytes.len().is_multiple_of(E::G1_BYTES) {
                 return Err(lossy("not a whole number of G1 points"));
             }
-            for (index, raw) in bytes.as_chunks::<G1_RAW>().0.iter().enumerate() {
-                let point = deserialize_g1(&mut &raw[..])
+            for (index, raw) in bytes.chunks_exact(E::G1_BYTES).enumerate() {
+                let point = deserialize_g1_for::<E, _>(&mut &raw[..])
                     .map_err(|_| lossy(&format!("point {index} is not canonical")))?;
                 point
                     .serialize_compressed(&mut *body)
@@ -405,11 +646,11 @@ fn encode_section(
             }
         }
         SectionEncoding::G2 => {
-            if !bytes.len().is_multiple_of(G2_RAW) {
+            if !bytes.len().is_multiple_of(E::G2_BYTES) {
                 return Err(lossy("not a whole number of G2 points"));
             }
-            for (index, raw) in bytes.as_chunks::<G2_RAW>().0.iter().enumerate() {
-                let point = deserialize_g2(&mut &raw[..])
+            for (index, raw) in bytes.chunks_exact(E::G2_BYTES).enumerate() {
+                let point = deserialize_g2_for::<E, _>(&mut &raw[..])
                     .map_err(|_| lossy(&format!("point {index} is not canonical")))?;
                 point
                     .serialize_compressed(&mut *body)
@@ -456,16 +697,15 @@ fn coefficient_count(
     Ok(count)
 }
 
-/// The magic, the original zkey's digest and its length.
+/// The curve the magic names, the original zkey's digest and its length.
 fn read_file_header<R: Read>(
     file: &mut R,
     max_zkey_bytes: u64,
-) -> Result<([u8; 32], u64), CompactZkeyError> {
+) -> Result<(Curve, [u8; 32], u64), CompactZkeyError> {
     let mut header = [0_u8; HEADER_BYTES];
     read_exact(file, &mut header)?;
-    if &header[..8] != MAGIC {
-        return Err(malformed("no CVYZKC01 magic"));
-    }
+    let curve = Curve::from_magic(&header[..8])
+        .ok_or_else(|| malformed("no CVYZKC01 or, with bls12-381, CVYZKB01 magic"))?;
     let mut zkey_sha256 = [0_u8; 32];
     zkey_sha256.copy_from_slice(&header[8..40]);
     let zkey_bytes = u64_at(&header, 40);
@@ -474,12 +714,12 @@ fn read_file_header<R: Read>(
             maximum: max_zkey_bytes,
         });
     }
-    Ok((zkey_sha256, zkey_bytes))
+    Ok((curve, zkey_sha256, zkey_bytes))
 }
 
 /// The zkey's format version and the section table, checked against the zkey
 /// length the file header declares.
-fn read_body_header<R: Read>(
+fn read_body_header<E: CompactCurve, R: Read>(
     body: &mut R,
     zkey_bytes: u64,
 ) -> Result<(u32, Vec<CompactSection>), CompactZkeyError> {
@@ -509,8 +749,8 @@ fn read_body_header<R: Read>(
                 .ok_or_else(|| malformed(format!("unknown section encoding {}", entry[12])))?,
         };
         let unit = match section.encoding {
-            SectionEncoding::G1 => G1_RAW as u64,
-            SectionEncoding::G2 => G2_RAW as u64,
+            SectionEncoding::G1 => E::G1_BYTES as u64,
+            SectionEncoding::G2 => E::G2_BYTES as u64,
             SectionEncoding::Raw | SectionEncoding::Coefficients => 1,
         };
         if !section.zkey_bytes.is_multiple_of(unit) {
@@ -535,12 +775,12 @@ fn read_body_header<R: Read>(
 
 /// Decode the body inside the frame and check the result against the digest
 /// the file header names.
-fn decode_body<R: Read>(
+fn decode_body<E: CompactCurve, R: Read>(
     body: &mut R,
     zkey_sha256: [u8; 32],
     zkey_bytes: u64,
 ) -> Result<Vec<u8>, CompactZkeyError> {
-    let (zkey_version, sections) = read_body_header(body, zkey_bytes)?;
+    let (zkey_version, sections) = read_body_header::<E, _>(body, zkey_bytes)?;
     let capacity = usize::try_from(zkey_bytes).map_err(|_| CompactZkeyError::TooLarge {
         maximum: usize::MAX as u64,
     })?;
@@ -563,11 +803,25 @@ fn decode_body<R: Read>(
             SectionEncoding::Raw => read_exact(body, region)?,
             SectionEncoding::G1 => phase!(
                 "load.zkey.inflate.g1",
-                decode_points(body, region, section.id, G1_COMPACT, G1_RAW, decode_g1)
+                decode_points(
+                    body,
+                    region,
+                    section.id,
+                    E::FQ_BYTES,
+                    E::G1_BYTES,
+                    E::decode_g1
+                )
             )?,
             SectionEncoding::G2 => phase!(
                 "load.zkey.inflate.g2",
-                decode_points(body, region, section.id, G2_COMPACT, G2_RAW, decode_g2)
+                decode_points(
+                    body,
+                    region,
+                    section.id,
+                    2 * E::FQ_BYTES,
+                    E::G2_BYTES,
+                    E::decode_g2
+                )
             )?,
             SectionEncoding::Coefficients => phase!(
                 "load.zkey.inflate.coefficients",
@@ -623,53 +877,72 @@ fn decode_points<R: Read>(
     Ok(())
 }
 
+/// A BN254 G1 point; see [`decode_g1_point`].
+#[cfg(test)]
+fn decode_g1(compact: &[u8], raw: &mut [u8]) -> bool {
+    <Bn254 as CompactCurve>::decode_g1(compact, raw)
+}
+
+/// A BN254 G2 point; see [`decode_g2_point`].
+#[cfg(test)]
+fn decode_g2(compact: &[u8], raw: &mut [u8]) -> bool {
+    <Bn254 as CompactCurve>::decode_g2(compact, raw)
+}
+
 /// One compressed G1 point to snarkjs's two Montgomery coordinates.
 ///
 /// The same point `G1Affine::deserialize_compressed_unchecked` returns, with
 /// the faster root from [`roots`]; `decoded_points_are_arkworks_points` holds
 /// the two together.
-fn decode_g1(compact: &[u8], raw: &mut [u8]) -> bool {
-    let Ok((x, flags)) = Fq::deserialize_with_flags::<_, SWFlags>(compact) else {
+fn decode_g1_point<F: RootField, C: SWCurveConfig<BaseField = F>>(
+    compact: &[u8],
+    raw: &mut [u8],
+) -> bool {
+    let Ok((x, flags)) = F::deserialize_with_flags::<_, SWFlags>(compact) else {
         return false;
     };
     if flags.is_infinity() {
         // snarkjs spells the point at infinity as two zero coordinates.
-        if compact != G1_INFINITY {
+        if !is_canonical_infinity(compact) {
             return false;
         }
         raw.fill(0);
         return true;
     }
-    let Some(y) = roots::sqrt_fq(x.square() * x + G1Config::COEFF_B) else {
+    let Some(y) = roots::sqrt_fq(x.square() * x + C::COEFF_B) else {
         return false;
     };
     let y = choose_root(y, flags);
-    write_limbs(&mut raw[..32], x.0);
-    write_limbs(&mut raw[32..], y.0);
+    let (x_bytes, y_bytes) = raw.split_at_mut(raw.len() / 2);
+    x.montgomery_le(x_bytes);
+    y.montgomery_le(y_bytes);
     true
 }
 
 /// One compressed G2 point to snarkjs's four Montgomery limbs: `x.c0`, `x.c1`,
 /// `y.c0`, `y.c1`.
-fn decode_g2(compact: &[u8], raw: &mut [u8]) -> bool {
-    let Ok((x, flags)) = Fq2::deserialize_with_flags::<_, SWFlags>(compact) else {
+fn decode_g2_point<P: Fp2Config<Fp: RootField>, C: SWCurveConfig<BaseField = Fp2<P>>>(
+    compact: &[u8],
+    raw: &mut [u8],
+) -> bool {
+    let Ok((x, flags)) = Fp2::<P>::deserialize_with_flags::<_, SWFlags>(compact) else {
         return false;
     };
     if flags.is_infinity() {
-        if compact != G2_INFINITY {
+        if !is_canonical_infinity(compact) {
             return false;
         }
         raw.fill(0);
         return true;
     }
-    let Some(y) = roots::sqrt_fq2(x.square() * x + G2Config::COEFF_B) else {
+    let Some(y) = roots::sqrt_fq2(x.square() * x + C::COEFF_B) else {
         return false;
     };
     let y = choose_root(y, flags);
-    write_limbs(&mut raw[..32], x.c0.0);
-    write_limbs(&mut raw[32..64], x.c1.0);
-    write_limbs(&mut raw[64..96], y.c0.0);
-    write_limbs(&mut raw[96..], y.c1.0);
+    let width = raw.len() / 4;
+    for (output, value) in raw.chunks_exact_mut(width).zip([x.c0, x.c1, y.c0, y.c1]) {
+        value.montgomery_le(output);
+    }
     true
 }
 
@@ -687,14 +960,6 @@ fn choose_root<F: Field + Ord>(root: F, flags: SWFlags) -> F {
         smaller
     } else {
         larger
-    }
-}
-
-/// A field element's internal Montgomery limbs, which is what snarkjs stores
-/// (see `deserialize_field` in `zkey.rs`, the inverse).
-fn write_limbs(output: &mut [u8], value: BigInt<4>) {
-    for (bytes, limb) in output.as_chunks_mut::<8>().0.iter_mut().zip(value.0) {
-        *bytes = limb.to_le_bytes();
     }
 }
 
@@ -759,7 +1024,17 @@ fn u64_at(bytes: &[u8], offset: usize) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ark_bn254::{G1Affine, G2Affine};
+    use ark_bn254::{Fq, Fq2, G1Affine, G2Affine};
+
+    /// arkworks' compressed BN254 points at infinity.
+    const G1_INFINITY: [u8; G1_COMPACT] = infinity();
+    const G2_INFINITY: [u8; G2_COMPACT] = infinity();
+
+    const fn infinity<const N: usize>() -> [u8; N] {
+        let mut bytes = [0_u8; N];
+        bytes[N - 1] = 0x40;
+        bytes
+    }
     use ark_ec::AffineRepr;
     use ark_serialize::CanonicalDeserialize;
     use ark_std::rand::RngCore;
@@ -1199,5 +1474,127 @@ mod tests {
             }
         }
         assert!((300..700).contains(&accepted), "{accepted}");
+    }
+}
+
+#[cfg(all(test, feature = "bls12-381"))]
+mod bls12_381_tests {
+    use ark_bls12_381::{Bls12_381, G1Affine, G1Projective, G2Affine, G2Projective};
+    use ark_ec::{AffineRepr, CurveGroup};
+    use ark_serialize::{CanonicalDeserialize, CanonicalSerialize};
+    use ark_std::UniformRand;
+
+    use super::CompactCurve;
+
+    /// snarkjs's raw coordinates: Montgomery limbs, little-endian.
+    fn raw_g1(point: &G1Affine) -> Vec<u8> {
+        let mut raw = vec![0_u8; 96];
+        if let Some((x, y)) = point.xy() {
+            for (out, value) in raw.as_chunks_mut::<48>().0.iter_mut().zip([x, y]) {
+                for (bytes, limb) in out.as_chunks_mut::<8>().0.iter_mut().zip(value.0.0) {
+                    bytes.copy_from_slice(&limb.to_le_bytes());
+                }
+            }
+        }
+        raw
+    }
+
+    fn raw_g2(point: &G2Affine) -> Vec<u8> {
+        let mut raw = vec![0_u8; 192];
+        if let Some((x, y)) = point.xy() {
+            for (out, value) in raw
+                .as_chunks_mut::<48>()
+                .0
+                .iter_mut()
+                .zip([x.c0, x.c1, y.c0, y.c1])
+            {
+                for (bytes, limb) in out.as_chunks_mut::<8>().0.iter_mut().zip(value.0.0) {
+                    bytes.copy_from_slice(&limb.to_le_bytes());
+                }
+            }
+        }
+        raw
+    }
+
+    /// Every compressed point arkworks writes decodes to snarkjs's form of
+    /// that point, and arkworks reads the same point back.
+    #[test]
+    fn zcash_points_decode_like_arkworks() {
+        let mut rng = ark_std::test_rng();
+        let mut g1 = vec![
+            G1Affine::zero(),
+            G1Affine::generator(),
+            -G1Affine::generator(),
+        ];
+        let mut g2 = vec![
+            G2Affine::zero(),
+            G2Affine::generator(),
+            -G2Affine::generator(),
+        ];
+        for _ in 0..64 {
+            g1.push(G1Projective::rand(&mut rng).into_affine());
+            g2.push(G2Projective::rand(&mut rng).into_affine());
+        }
+        for point in g1 {
+            let mut compact = Vec::new();
+            point.serialize_compressed(&mut compact).unwrap();
+            assert_eq!(compact.len(), 48);
+            assert_eq!(
+                G1Affine::deserialize_compressed(compact.as_slice()).unwrap(),
+                point
+            );
+            let mut raw = vec![0xAA_u8; 96];
+            assert!(Bls12_381::decode_g1(&compact, &mut raw));
+            assert_eq!(raw, raw_g1(&point));
+        }
+        for point in g2 {
+            let mut compact = Vec::new();
+            point.serialize_compressed(&mut compact).unwrap();
+            assert_eq!(compact.len(), 96);
+            let mut raw = vec![0xAA_u8; 192];
+            assert!(Bls12_381::decode_g2(&compact, &mut raw));
+            assert_eq!(raw, raw_g2(&point));
+        }
+    }
+
+    #[test]
+    fn non_canonical_zcash_encodings_are_refused() {
+        let mut generator = Vec::new();
+        G1Affine::generator()
+            .serialize_compressed(&mut generator)
+            .unwrap();
+        let mut raw = [0_u8; 96];
+        // Uncompressed flag clear; sign flag on the point at infinity; a
+        // non-zero x at infinity; x at or above q.
+        let mut cases = Vec::new();
+        let mut uncompressed = generator.clone();
+        uncompressed[0] &= 0x7f;
+        cases.push(uncompressed);
+        let mut infinity = vec![0_u8; 48];
+        infinity[0] = 0xe0;
+        cases.push(infinity);
+        let mut stray = vec![0_u8; 48];
+        stray[0] = 0xc0;
+        stray[47] = 1;
+        cases.push(stray);
+        let mut too_large = vec![0xff_u8; 48];
+        too_large[0] = 0x9f;
+        cases.push(too_large);
+        for compact in cases {
+            assert!(!Bls12_381::decode_g1(&compact, &mut raw), "{compact:02x?}");
+        }
+        let mut canonical_infinity = vec![0_u8; 48];
+        canonical_infinity[0] = 0xc0;
+        assert!(Bls12_381::decode_g1(&canonical_infinity, &mut raw));
+        assert_eq!(raw, [0; 96]);
+
+        // In G2 only the first of the two coordinates carries flags.
+        let mut point = Vec::new();
+        G2Affine::generator()
+            .serialize_compressed(&mut point)
+            .unwrap();
+        let mut flagged_c0 = point.clone();
+        flagged_c0[48] |= 0x80;
+        assert!(!Bls12_381::decode_g2(&flagged_c0, &mut [0_u8; 192]));
     }
 }

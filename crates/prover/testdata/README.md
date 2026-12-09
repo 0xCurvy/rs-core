@@ -18,3 +18,33 @@
 `noncanonical-g2.zkey` is a malformed zkey that must be rejected before any
 unchecked field arithmetic. The fuzz corpus stores the same input with the
 `prover_formats` target's one-byte format selector.
+
+## BLS12-381 fixture
+
+`bls12-381/` holds snarkjs 0.7.6 artifacts for `fixture.circom`, a nine-constraint
+circuit with public input `y` and outputs `out` and `sum`, compiled by circom 2.2.3
+with `--prime bls12381`. They are used only for testing.
+
+| File | Contents | SHA-256 |
+|---|---|---|
+| `fixture.zkey` | Groth16 key over a 2^6 BLS12-381 powers of tau, one contribution each phase | `d68b16b09429c080600b98c00227476021b6fc1f6fa33d0c16baa1709dd51503` |
+| `fixture.wtns` | Witness for `{"x":"3","y":"11"}` | `97a51003c1232b60901789aa62d2ce4901c22bb26b6d04a727314300f6b67a43` |
+| `fixture.vk.json` | `snarkjs zkey export verificationkey` | |
+| `snarkjs-proof.json`, `snarkjs-public.json` | `snarkjs groth16 prove` output | |
+
+`snarkjs zkey verify` accepts the zkey and `snarkjs groth16 verify` the proof.
+Contributions draw fresh randomness, so regenerating gives a different key:
+
+```bash
+circom fixture.circom --prime bls12381 --r1cs --wasm
+snarkjs powersoftau new bls12381 6 pot_0000.ptau
+snarkjs powersoftau contribute pot_0000.ptau pot_0001.ptau --name=fixture -e=fixture
+snarkjs powersoftau prepare phase2 pot_0001.ptau pot_final.ptau
+snarkjs groth16 setup fixture.r1cs pot_final.ptau fixture_0000.zkey
+snarkjs zkey contribute fixture_0000.zkey fixture.zkey --name=fixture -e=fixture
+snarkjs zkey export verificationkey fixture.zkey fixture.vk.json
+echo '{"x":"3","y":"11"}' > input.json
+snarkjs wtns calculate fixture_js/fixture.wasm input.json fixture.wtns
+snarkjs groth16 prove fixture.zkey fixture.wtns snarkjs-proof.json snarkjs-public.json
+```
+

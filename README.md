@@ -11,9 +11,9 @@ Rust cryptography, witness evaluation and Groth16 proving for the Curvy protocol
 
 | Crate | Use it for | API documentation |
 |---|---|---|
-| `curvy-core` | Poseidon, BabyJubjub, signing, note commitments, stealth addressing, Merkle trees, circuit-input builders | [docs.rs/curvy-core](https://docs.rs/curvy-core) |
+| `curvy-core` | Poseidon, BabyJubjub, signing, note commitments, stealth addressing, Merkle trees, circuit-input builders; Jubjub with `jubjub` | [docs.rs/curvy-core](https://docs.rs/curvy-core) |
 | `curvy-witness` | Authenticated `curvy-graph-v1` parsing and Circom witness evaluation | [docs.rs/curvy-witness](https://docs.rs/curvy-witness) |
-| `curvy-prover` | Witness evaluation plus snarkjs `.zkey` parsing and self-verified Groth16 proofs; the native prover executable and the prover WASM module | [docs.rs/curvy-prover](https://docs.rs/curvy-prover) |
+| `curvy-prover` | Witness evaluation plus snarkjs `.zkey` parsing and self-verified Groth16 proofs over BN254, and over BLS12-381 with `bls12-381`; the native prover executable and the prover WASM module | [docs.rs/curvy-prover](https://docs.rs/curvy-prover) |
 | `curvy-wasm` | JavaScript bindings for `curvy-core` | [docs.rs/curvy-wasm](https://docs.rs/curvy-wasm) |
 
 The crates share one version and pin each other exactly; depend on the same
@@ -242,6 +242,9 @@ repository. It has one entry per browser build (`core`, `core-threads`, `prover`
 |---|---|
 | `curvy-core/parallel` | Rayon for stealth scans and bulk Merkle construction |
 | `curvy-prover/parallel` | Proving on the Rayon global pool |
+| `curvy-core/jubjub` | Jubjub points and scalars, with constant-time secret scalar multiplication (`curvy_core::jubjub`) |
+| `curvy-witness/bls12-381` | Witness graphs over BLS12-381's scalar field (`curvy_witness::bls12_381`) |
+| `curvy-prover/bls12-381` | BLS12-381 provers: zkeys, `.wtns` witnesses, witness graphs, SPARROW and compact zkeys (`curvy_prover::bls12_381`) |
 | `curvy-prover` `signet-v2`, `sparrow`, `wasm`, `wasm-threads`, `bench` | Opt-in; `sparrow` and `bench` enable SAGE (see the [crate README](crates/prover/README.md)) |
 | `curvy-wasm/wasm-threads` | Rayon browser workers; needs a cross-origin-isolated page |
 

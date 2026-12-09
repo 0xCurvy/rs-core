@@ -9,8 +9,8 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "=0.4.13"
-curvy-prover = { path = "../crates/prover", features = ["zkey-manifest", "zkey-single-pass", "sparrow", "compact-zkey"] }
-curvy-witness = { path = "../crates/witness", features = ["sage", "signet-v2"] }
+curvy-prover = { path = "../crates/prover", features = ["zkey-manifest", "zkey-single-pass", "sparrow", "compact-zkey", "bls12-381"] }
+curvy-witness = { path = "../crates/witness", features = ["sage", "signet-v2", "bls12-381"] }
 sha2 = "=0.11.0"
 # Stored zstd frames, so the compact zkey target can mutate bodies directly.
 ruzstd = { version = "=0.9.1", default-features = false, features = ["std", "hash"] }
@@ -75,6 +75,13 @@ bench = false
 [[bin]]
 name = "signet_transcode"
 path = "fuzz_targets/signet_transcode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bls12_381_formats"
+path = "fuzz_targets/bls12_381_formats.rs"
 test = false
 doc = false
 bench = false

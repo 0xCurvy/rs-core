@@ -841,6 +841,9 @@ impl WasmProver {
     }
 }
 
+#[cfg(feature = "bls12-381")]
+mod bls12_381;
+
 fn bundle_json(bundle: crate::ProofBundle) -> String {
     format!(
         "{{\"proof\":{},\"publicSignals\":{}}}",

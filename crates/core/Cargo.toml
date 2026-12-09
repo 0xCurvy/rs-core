@@ -29,6 +29,9 @@ poseidon-optimized = []
 # atomics/threads build (see curvy-wasm `wasm-threads`).
 parallel = ["dep:rayon"]
 leakage = []
+# Jubjub, the twisted Edwards curve over the BLS12-381 scalar field
+# (`curvy_core::jubjub`).
+jubjub = ["dep:ark-ed-on-bls12-381"]
 
 [dependencies]
 crypto-bigint.workspace = true
@@ -36,6 +39,7 @@ aes.workspace = true
 rayon = { workspace = true, optional = true }
 ark-bn254 = { workspace = true, features = ["curve"] }
 ark-ec.workspace = true
+ark-ed-on-bls12-381 = { workspace = true, optional = true }
 ark-ff.workspace = true
 ark-secp256k1.workspace = true
 getrandom.workspace = true

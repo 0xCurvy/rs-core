@@ -5,6 +5,49 @@ here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 Every crate, binding and package shares one workspace version. The 0.1.0 release
 candidates could break APIs from one candidate to the next.
 
+## [Unreleased]
+
+### Added
+
+- `curvy-prover` feature `bls12-381`: `bls12_381::Prover` proves snarkjs BLS12-381 zkeys from `.wtns`
+  witnesses or assignments with the BN254 prover's batch-affine MSM and verifies each proof.
+- `curvy_prover::bls12_381::read_zkey`, `bls12_381::read_wtns`, `wtns::read_wtns_for` and the
+  `bls12_381_prove` example.
+- `curvy_prover::Groth16Prover<E>` over the sealed `CircomCurve` trait, which `Bn254` and, with
+  `bls12-381`, `Bls12_381` implement.
+- `qap::SnarkjsDomain` (feature `bls12-381`): a radix-2 domain on snarkjs's roots of unity.
+- `curvy_prover::bls12_381::{ResidentProver, StreamingProver, StreamingProofBuilder, ManifestProofStream}`
+  over the generic `ResidentGroth16Prover<E>`, `sparrow::StreamingGroth16Prover<E>`,
+  `sparrow::StreamingGroth16ProofBuilder<E>` and `sparrow::manifest::ManifestGroth16ProofStream<E>`.
+- Compact BLS12-381 zkeys (`compact_zkey::BLS12_381_MAGIC`, `CVYZKB01`) and `CompactZkeyHeader::curve`.
+- Prover WASM classes `WasmBls12381Prover`, `WasmBls12381ResidentProver` and `WasmBls12381WitnessGraph`,
+  built with `scripts/build.sh wasm-* --bls12-381`.
+- `curvy-witness` feature `bls12-381`: `bls12_381::{WitnessGraph, WitnessWorkspace, SageGraph}` for
+  graphs with field identifier `wire::FIELD_BLS12_381_FR` (2), over the generic `FieldGraph<F>`,
+  `sage::FieldSageGraph<F>` and `FieldWorkspace<F>` for the sealed `GraphField` trait. BLS12-381 SAGE
+  programs use the magic `SAGEPB01`.
+- `signet export --field bn254|bls12-381` and `curvy_signet::{Field, encode_for}`; `reseal`,
+  `transcode`, `validate` and `inspect` read the field from the artifact.
+- The `bls12_381_formats` fuzz target and the `bls12_381_vs_arkworks` benchmark; CI tests, lints and
+  fuzzes `bls12-381`.
+- `curvy-core` feature `jubjub`: `jubjub::JubjubPoint`, `JubjubScalar` and `JubjubSecretScalar` with
+  subgroup checks, the ZIP 216 point encoding and constant-time secret scalar multiplication.
+- The `jubjub_mul_secret` case of the `tools/leakage` timing and taint harnesses.
+
+### Changed
+
+- `curvy_prover::Prover` is a type alias for `Groth16Prover<Bn254>`.
+- `zkey::validate_proving_key`, `zkey::validate_crs_consistency`, `proof_to_snarkjs_json` and
+  `publics_to_json` take either curve's types.
+- `WtnsError::WrongField` and `WtnsError::NonCanonicalField` messages no longer name BN254.
+- `curvy_prover::{ResidentProver, StreamingProver, StreamingProofBuilder}`,
+  `sparrow::manifest::ManifestProofStream`, `curvy_witness::{WitnessGraph, WitnessWorkspace}` and
+  `curvy_witness::sage::SageGraph` are type aliases of the generic types over BN254.
+- `assignment_to_packed_be` takes either curve's scalars.
+- `WitnessError::NonCanonicalConstant` and `SignetError::NonCanonicalConstant` messages no longer name
+  BN254.
+- `curvy_signet::wtns::read` refuses a non-canonical reference witness instead of reducing it.
+
 ## [0.1.5] - 2026-11-05
 
 Changes since `v0.1.4`; every crate and both npm packages are at 0.1.5.

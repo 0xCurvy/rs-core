@@ -3,14 +3,12 @@
 //! The tag values come from [`curvy_witness::wire`], so producer and consumer read
 //! one table.
 
-use ark_bn254::Fr;
-use ark_ff::{BigInteger, PrimeField};
 use curvy_witness::wire;
 
 use crate::postcard::{Graph, Node, Operation};
-use crate::{Envelope, FormatVersion, SignetError};
+use crate::{Envelope, Field, FormatVersion, SignetError};
 
-/// Encode one graph into an authenticated-artifact body.
+/// Encode one BN254 graph into an authenticated-artifact body.
 ///
 /// `r1cs_sha256` is provenance: it records which optimised R1CS the graph was
 /// compiled from. It is not a second trust root - the artifact's own digest,
@@ -20,6 +18,18 @@ pub fn encode(
     r1cs_sha256: [u8; 32],
     envelope: Envelope,
     version: FormatVersion,
+) -> Result<Vec<u8>, SignetError> {
+    encode_for(graph, r1cs_sha256, envelope, version, Field::Bn254)
+}
+
+/// [`encode`] for a graph over `field`: the header names it, and every
+/// constant must be below its modulus.
+pub fn encode_for(
+    graph: &Graph,
+    r1cs_sha256: [u8; 32],
+    envelope: Envelope,
+    version: FormatVersion,
+    field: Field,
 ) -> Result<Vec<u8>, SignetError> {
     // Upstream leaves a zero-hash placeholder in the mapping table; it maps no
     // name, and the consumer rejects a zero `signal_id`, so drop it here.
@@ -32,7 +42,7 @@ pub fn encode(
     let mut bytes = Vec::with_capacity(64 + graph.nodes.len() * 10);
     bytes.extend_from_slice(envelope.magic());
     push_u16(&mut bytes, version.tag());
-    push_u16(&mut bytes, wire::FIELD_BN254_FR);
+    push_u16(&mut bytes, field.tag());
     push_u32(&mut bytes, wire::HEADER_SIZE);
     bytes.extend_from_slice(&r1cs_sha256);
     push_u32(&mut bytes, checked_u32(graph.nodes.len(), "nodes")?);
@@ -46,8 +56,9 @@ pub fn encode(
         checked_u32(graph.input_buffer_len(), "input buffer")?,
     );
 
+    let modulus = ruint::aliases::U256::from_le_bytes(field.modulus_le());
     for (index, node) in graph.nodes.iter().enumerate() {
-        push_record(&mut bytes, version, index, record(node, index)?)?;
+        push_record(&mut bytes, version, index, record(node, index, modulus)?)?;
     }
 
     let mut signals = SignalWriter::new(version);
@@ -87,15 +98,16 @@ pub(crate) enum Record {
     Inverse(usize),
 }
 
-fn record(node: &Node, index: usize) -> Result<Record, SignetError> {
+fn record(node: &Node, index: usize, modulus: ruint::aliases::U256) -> Result<Record, SignetError> {
     Ok(match node {
         Node::Input(input) => Record::Input(checked_u32(*input, "input index")?),
         // The evaluator refuses a constant at or above the modulus.
-        Node::Constant(value) if *value >= ruint::aliases::U256::from_limbs(Fr::MODULUS.0) => {
+        Node::Constant(value) | Node::MontConstant(value) if *value >= modulus => {
             return Err(SignetError::NonCanonicalConstant { index });
         }
-        Node::Constant(value) => Record::Constant(constant_bytes(*value)),
-        Node::MontConstant(value) => Record::Constant(montgomery_bytes(*value)),
+        Node::Constant(value) | Node::MontConstant(value) => {
+            Record::Constant(constant_bytes(*value))
+        }
         Node::Op(operation, left, right) => Record::Operation {
             tag: operation_tag(*operation),
             left: *left,
@@ -238,14 +250,6 @@ fn operation_tag(operation: Operation) -> u8 {
 /// A plain constant is already the canonical integer; take its little-endian bytes.
 fn constant_bytes(value: ruint::aliases::U256) -> [u8; 32] {
     value.to_le_bytes()
-}
-
-/// A Montgomery constant has to leave Montgomery form first.
-fn montgomery_bytes(value: ark_bn254::Fr) -> [u8; 32] {
-    let encoded = value.into_bigint().to_bytes_le();
-    let mut bytes = [0_u8; 32];
-    bytes.copy_from_slice(&encoded);
-    bytes
 }
 
 fn backward_distance(

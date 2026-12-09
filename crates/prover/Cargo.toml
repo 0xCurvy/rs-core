@@ -24,6 +24,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 ark-bn254 = { workspace = true, default-features = false, features = ["curve"] }
+ark-bls12-381 = { workspace = true, optional = true, default-features = false, features = ["curve"] }
 ark-ec = { workspace = true, default-features = false }
 ark-ff = { workspace = true, default-features = false }
 ark-groth16 = { workspace = true, default-features = false }
@@ -49,6 +50,9 @@ serde_json.workspace = true
 [features]
 default = ["std"]
 bench = ["sparrow"]
+# BLS12-381 Groth16 proving from snarkjs zkeys and `.wtns` witnesses
+# (`curvy_prover::bls12_381`).
+bls12-381 = ["dep:ark-bls12-381", "curvy-witness/bls12-381"]
 # Retain zkey constraint matrices as exact CSR arrays and evaluate the QAP
 # directly from them. The Node.js binding enables it.
 compact-matrix = []
@@ -61,6 +65,7 @@ scratch = ["compact-matrix"]
 zkey-single-pass = []
 std = [
   "ark-bn254/std",
+  "ark-bls12-381?/std",
   "ark-ec/std",
   "ark-ff/std",
   "ark-groth16/std",
@@ -127,3 +132,7 @@ required-features = ["zkey-manifest"]
 [[example]]
 name = "compact_zkey"
 required-features = ["compact-zkey"]
+
+[[example]]
+name = "bls12_381_prove"
+required-features = ["bls12-381"]

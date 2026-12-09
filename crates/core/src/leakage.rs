@@ -80,6 +80,8 @@ pub const CASES: &[&str] = &[
     "decimal",
     "owner_hash_decimal",
     "poseidon_vartime",
+    #[cfg(feature = "jubjub")]
+    "jubjub_mul_secret",
 ];
 
 pub fn check_poseidon_arities(input: &[u8; 32]) {
@@ -162,6 +164,15 @@ pub fn run(case: usize, input: &[u8; 96]) -> [u8; 96] {
             let hash =
                 poseidon::poseidon_vartime(&[field::Fr::from(1_u8), field::Fr::from(2_u8), secret]);
             output[..32].copy_from_slice(&field::fr_to_be_32(&hash));
+            None
+        }
+        #[cfg(feature = "jubjub")]
+        12 => {
+            use crate::jubjub::{JubjubPoint, JubjubSecretScalar, secret::ct_fq_to_le_bytes};
+            let key = JubjubSecretScalar::try_from_le_bytes(*scalar).unwrap();
+            let point = JubjubPoint::generator().mul_secret(&key);
+            output[..32].copy_from_slice(&ct_fq_to_le_bytes(point.x()));
+            output[32..64].copy_from_slice(&ct_fq_to_le_bytes(point.y()));
             None
         }
         _ => panic!("unknown leakage case"),

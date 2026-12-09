@@ -1,20 +1,21 @@
-//! Curvy's Groth16 proof assembly over arkworks' BN254 arithmetic.
+//! Curvy's Groth16 proof assembly over arkworks' curve arithmetic, for every
+//! [`CircomCurve`].
 //!
 //! This module is adapted from `ark-groth16` 0.6.0's `src/prover.rs` and keeps
 //! its proof equations. It replaces only the MSM boundary: [`crate::msm`] uses
-//! batch-affine buckets for large BN254 queries in every build, and under
+//! batch-affine buckets for large G1/G2 queries in every build, and under
 //! `parallel` runs on the Rayon pool already initialized by the host, which is
 //! required by `wasm-bindgen-rayon`. The upstream code is available from
 //! <https://github.com/arkworks-rs/groth16> under MIT OR Apache-2.0; Curvy uses
 //! it under MIT. See `THIRD-PARTY-NOTICES.md`.
 
-use ark_bn254::{Bn254, Fr, G1Projective};
-use ark_ec::{AffineRepr, CurveGroup, PrimeGroup, VariableBaseMSM};
+#[cfg(feature = "scratch")]
+use ark_bn254::{Bn254, Fr};
+use ark_ec::{AffineRepr, CurveGroup, PrimeGroup};
 use ark_ff::{BigInt, PrimeField, Zero};
 #[cfg(not(feature = "compact-matrix"))]
 use ark_groth16::r1cs_to_qap::R1CSToQAP;
 use ark_groth16::{Proof, ProvingKey};
-use ark_poly::GeneralEvaluationDomain;
 use ark_relations::gr1cs::SynthesisError;
 #[cfg(not(feature = "compact-matrix"))]
 use ark_relations::utils::matrix::Matrix;
@@ -22,7 +23,8 @@ use ark_relations::utils::matrix::Matrix;
 #[cfg(feature = "parallel")]
 use rayon::prelude::*;
 
-use crate::msm;
+use crate::curve::CircomCurve;
+use crate::msm::{self, ScalarMsm};
 use crate::phase_timing::phase;
 #[cfg(not(feature = "compact-matrix"))]
 use crate::qap::CircomReduction;
@@ -32,18 +34,18 @@ use crate::qap::{CompactMatrix, witness_map_from_compact_matrices};
 
 /// Create an ark-groth16 0.6-compatible proof without private Rayon pools.
 #[cfg(not(feature = "compact-matrix"))]
-pub(crate) fn create_proof_with_matrices(
-    pk: &ProvingKey<Bn254>,
-    r: Fr,
-    s: Fr,
-    matrices: &[Matrix<Fr>],
+pub(crate) fn create_proof_with_matrices<E: CircomCurve>(
+    pk: &ProvingKey<E>,
+    r: E::ScalarField,
+    s: E::ScalarField,
+    matrices: &[Matrix<E::ScalarField>],
     num_inputs: usize,
     num_constraints: usize,
-    full_assignment: &[Fr],
-) -> Result<Proof<Bn254>, SynthesisError> {
+    full_assignment: &[E::ScalarField],
+) -> Result<Proof<E>, SynthesisError> {
     let h = phase!(
         "proof.qap",
-        CircomReduction::witness_map_from_matrices::<Fr, GeneralEvaluationDomain<Fr>>(
+        CircomReduction::witness_map_from_matrices::<E::ScalarField, E::QapDomain>(
             matrices,
             num_inputs,
             num_constraints,
@@ -56,18 +58,18 @@ pub(crate) fn create_proof_with_matrices(
 
 /// Create a proof while retaining constraint matrices in compact CSR form.
 #[cfg(feature = "compact-matrix")]
-pub(crate) fn create_proof_with_compact_matrices(
-    pk: &ProvingKey<Bn254>,
-    r: Fr,
-    s: Fr,
-    matrices: &[CompactMatrix<Fr>; 2],
+pub(crate) fn create_proof_with_compact_matrices<E: CircomCurve>(
+    pk: &ProvingKey<E>,
+    r: E::ScalarField,
+    s: E::ScalarField,
+    matrices: &[CompactMatrix<E::ScalarField>; 2],
     num_inputs: usize,
     num_constraints: usize,
-    full_assignment: &[Fr],
-) -> Result<Proof<Bn254>, SynthesisError> {
+    full_assignment: &[E::ScalarField],
+) -> Result<Proof<E>, SynthesisError> {
     let h = phase!(
         "proof.qap",
-        witness_map_from_compact_matrices::<Fr, GeneralEvaluationDomain<Fr>>(
+        witness_map_from_compact_matrices::<E::ScalarField, E::QapDomain>(
             matrices,
             num_inputs,
             num_constraints,
@@ -78,14 +80,14 @@ pub(crate) fn create_proof_with_compact_matrices(
     create_proof_from_h(pk, r, s, h, num_inputs, full_assignment)
 }
 
-fn create_proof_from_h(
-    pk: &ProvingKey<Bn254>,
-    r: Fr,
-    s: Fr,
-    h: Vec<Fr>,
+pub(crate) fn create_proof_from_h<E: CircomCurve>(
+    pk: &ProvingKey<E>,
+    r: E::ScalarField,
+    s: E::ScalarField,
+    h: Vec<E::ScalarField>,
     num_inputs: usize,
-    full_assignment: &[Fr],
-) -> Result<Proof<Bn254>, SynthesisError> {
+    full_assignment: &[E::ScalarField],
+) -> Result<Proof<E>, SynthesisError> {
     // H and both scalar conversions are derived from the witness, so each is
     // wiped when dropped (best effort; see `WipeOnDrop`).
     let h_assignment = phase!("proof.scalars", into_bigints(h));
@@ -100,23 +102,23 @@ fn create_proof_from_h(
     assemble_proof(pk, r, s, &h_assignment, &assignment, num_inputs)
 }
 
-fn assemble_proof(
-    pk: &ProvingKey<Bn254>,
-    r: Fr,
-    s: Fr,
+fn assemble_proof<E: CircomCurve>(
+    pk: &ProvingKey<E>,
+    r: E::ScalarField,
+    s: E::ScalarField,
     h_assignment: &[BigInt<4>],
     assignment: &[BigInt<4>],
     num_inputs: usize,
-) -> Result<Proof<Bn254>, SynthesisError> {
+) -> Result<Proof<E>, SynthesisError> {
     let aux_assignment = &assignment[num_inputs.saturating_sub(1)..];
 
     let h_acc = phase!(
         "proof.msm.h",
-        msm::msm_bigint::<G1Projective>(&pk.h_query, h_assignment)
+        msm::msm_bigint::<E::G1>(&pk.h_query, h_assignment)
     );
     let l_aux_acc = phase!(
         "proof.msm.l",
-        msm::msm_bigint::<G1Projective>(&pk.l_query, aux_assignment)
+        msm::msm_bigint::<E::G1>(&pk.l_query, aux_assignment)
     );
     let r_s_delta_g1 = pk.delta_g1.mul_bigint((r * s).into_bigint());
 
@@ -159,8 +161,8 @@ fn assemble_proof(
 
 fn calculate_coeff<G, V>(initial: V, query: &[G], vk_parameter: G, assignment: &[BigInt<4>]) -> V
 where
-    G: AffineRepr<ScalarField = Fr, Group = V> + Send + Sync,
-    V: VariableBaseMSM<ScalarField = Fr, MulBase = G> + Send + Sync,
+    G: AffineRepr<Group = V> + Send + Sync,
+    V: ScalarMsm<MulBase = G> + Send + Sync,
 {
     // Authenticated zkeys are dimension-checked while parsing, so A/B queries
     // always contain the leading constant coefficient.
@@ -177,7 +179,7 @@ where
 }
 
 #[cfg(feature = "parallel")]
-fn to_bigints(scalars: &[Fr]) -> Vec<BigInt<4>> {
+fn to_bigints<F: PrimeField<BigInt = BigInt<4>>>(scalars: &[F]) -> Vec<BigInt<4>> {
     scalars
         .par_iter()
         .map(|scalar| scalar.into_bigint())
@@ -185,19 +187,19 @@ fn to_bigints(scalars: &[Fr]) -> Vec<BigInt<4>> {
 }
 
 #[cfg(not(feature = "parallel"))]
-fn to_bigints(scalars: &[Fr]) -> Vec<BigInt<4>> {
+fn to_bigints<F: PrimeField<BigInt = BigInt<4>>>(scalars: &[F]) -> Vec<BigInt<4>> {
     scalars.iter().map(|scalar| scalar.into_bigint()).collect()
 }
 
 #[cfg(feature = "parallel")]
-fn into_bigints(scalars: Vec<Fr>) -> WipeOnDrop<BigInt<4>> {
+fn into_bigints<F: PrimeField<BigInt = BigInt<4>>>(scalars: Vec<F>) -> WipeOnDrop<BigInt<4>> {
     // Wipe the field form as soon as its integer copy exists.
     let scalars = WipeOnDrop(scalars);
     WipeOnDrop(to_bigints(&scalars))
 }
 
 #[cfg(not(feature = "parallel"))]
-fn into_bigints(scalars: Vec<Fr>) -> WipeOnDrop<BigInt<4>> {
+fn into_bigints<F: PrimeField<BigInt = BigInt<4>>>(scalars: Vec<F>) -> WipeOnDrop<BigInt<4>> {
     // std collects this same-layout `map` in place, so each field element is
     // overwritten by its integer form rather than left in a freed buffer.
     WipeOnDrop(scalars.into_iter().map(PrimeField::into_bigint).collect())
@@ -319,6 +321,90 @@ mod tests {
                         .unwrap();
                 assert_eq!(reused, arkworks, "workspace randomizers r={r}, s={s}");
             }
+        }
+    }
+}
+
+#[cfg(all(test, feature = "bls12-381"))]
+mod bls12_381_tests {
+    use std::io::Cursor;
+
+    use ark_bls12_381::{Bls12_381, Fr};
+    use ark_groth16::{Groth16, prepare_verifying_key};
+
+    use crate::qap::CircomReduction;
+
+    const ZKEY: &[u8] = include_bytes!("../testdata/bls12-381/fixture.zkey");
+    const WTNS: &[u8] = include_bytes!("../testdata/bls12-381/fixture.wtns");
+
+    fn arkworks_matrices(
+        matrices: &crate::zkey::ZkeyMatrices<Fr>,
+    ) -> Vec<ark_relations::utils::matrix::Matrix<Fr>> {
+        #[cfg(feature = "compact-matrix")]
+        return vec![
+            matrices.matrices[0].to_arkworks(),
+            matrices.matrices[1].to_arkworks(),
+            vec![],
+        ];
+        #[cfg(not(feature = "compact-matrix"))]
+        matrices.matrices.to_vec()
+    }
+
+    /// For fixed randomizers the proof verifies under the zkey's own key, and
+    /// arkworks' Circom reduction - whose domain uses arkworks' roots of unity
+    /// rather than snarkjs's - yields a different proof that does not.
+    #[test]
+    fn snarkjs_roots_of_unity_make_bls12_381_proofs_verify() {
+        let (pk, matrices) =
+            crate::bls12_381::read_zkey(&mut Cursor::new(ZKEY)).expect("fixture zkey");
+        let assignment = crate::bls12_381::read_wtns(WTNS).expect("fixture witness");
+        let pvk = prepare_verifying_key(&pk.vk);
+        let publics = &assignment[1..matrices.num_instance_variables];
+        for (r, s) in [
+            (Fr::from(17), Fr::from(29)),
+            (Fr::from(0), Fr::from(29)),
+            (Fr::from(17), Fr::from(0)),
+        ] {
+            #[cfg(feature = "compact-matrix")]
+            let ours = super::create_proof_with_compact_matrices(
+                &pk,
+                r,
+                s,
+                &matrices.matrices,
+                matrices.num_instance_variables,
+                matrices.num_constraints,
+                &assignment,
+            )
+            .expect("Curvy proof");
+            #[cfg(not(feature = "compact-matrix"))]
+            let ours = super::create_proof_with_matrices(
+                &pk,
+                r,
+                s,
+                &matrices.matrices,
+                matrices.num_instance_variables,
+                matrices.num_constraints,
+                &assignment,
+            )
+            .expect("Curvy proof");
+            assert!(
+                Groth16::<Bls12_381>::verify_proof(&pvk, &ours, publics).unwrap(),
+                "r={r}, s={s}"
+            );
+
+            let arkworks =
+                Groth16::<Bls12_381, CircomReduction>::create_proof_with_reduction_and_matrices(
+                    &pk,
+                    r,
+                    s,
+                    &arkworks_matrices(&matrices),
+                    matrices.num_instance_variables,
+                    matrices.num_constraints,
+                    &assignment,
+                )
+                .expect("arkworks proof");
+            assert_ne!(ours, arkworks);
+            assert!(!Groth16::<Bls12_381>::verify_proof(&pvk, &arkworks, publics).unwrap());
         }
     }
 }
