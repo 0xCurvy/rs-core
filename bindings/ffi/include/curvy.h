@@ -34,12 +34,46 @@ typedef enum CurvyStatus {
 } CurvyStatus;
 
 /**
+ * Why a recovery phrase was rejected.
+ */
+typedef enum CurvyPhraseErrorCode {
+  /**
+   * The phrase decoded.
+   */
+  CurvyPhraseErrorCode_None = 0,
+  /**
+   * Not exactly 24 words; `value` is the count found.
+   */
+  CurvyPhraseErrorCode_WordCount = 1,
+  /**
+   * A word outside the English list; `value` is its 1-based position.
+   */
+  CurvyPhraseErrorCode_UnknownWord = 2,
+  /**
+   * Every word is known but the checksum does not match.
+   */
+  CurvyPhraseErrorCode_Checksum = 3,
+} CurvyPhraseErrorCode;
+
+/**
  * An owned byte buffer handed to the caller. Free with [`curvy_bytes_free`].
  */
 typedef struct CurvyBytes {
   uint8_t *ptr;
   uintptr_t len;
 } CurvyBytes;
+
+/**
+ * Details of a rejected recovery phrase.
+ */
+typedef struct CurvyPhraseError {
+  enum CurvyPhraseErrorCode code;
+  /**
+   * The word count for `WordCount`, the 1-based position for `UnknownWord`,
+   * otherwise 0.
+   */
+  uintptr_t value;
+} CurvyPhraseError;
 
 #ifdef __cplusplus
 extern "C" {
@@ -274,6 +308,155 @@ void curvy_string_free(char *ptr);
  * A zero length means no allocation was made.
  */
 void curvy_bytes_free(struct CurvyBytes bytes);
+
+/**
+ * Derives a secret from a 32-byte WebAuthn `prf` output for the secret PRF input.
+ * # Safety
+ * `prf` is readable for `len` bytes; `out` points to writable handle storage.
+ */
+enum CurvyStatus curvy_account_secret_from_passkey_prf(const uint8_t *prf,
+                                                       uintptr_t len,
+                                                       uint64_t *out);
+
+/**
+ * Generates a secret from the system generator. Writes the handle to `out` and
+ * the generator's label to `out_source` (free with `curvy_string_free`).
+ * # Safety
+ * `out` points to writable handle storage; `out_source` to writable
+ * string-pointer storage.
+ */
+enum CurvyStatus curvy_account_secret_generate(uint64_t *out, char **out_source);
+
+/**
+ * Builds a secret from 32 random bytes the host generated. `source` names the
+ * host's generator; the caller already holds it as the secret's origin. The
+ * caller owns `bytes` and should erase them after return.
+ * # Safety
+ * `bytes` is readable for `len` bytes; `source` is NUL-terminated UTF-8; `out`
+ * points to writable handle storage.
+ */
+enum CurvyStatus curvy_account_secret_from_host_random(const uint8_t *bytes,
+                                                       uintptr_t len,
+                                                       const char *source,
+                                                       uint64_t *out);
+
+/**
+ * Restores a secret from its 24-word recovery phrase. On a rejected phrase
+ * returns `InvalidArgument` and, when `error` is not null, writes the reason
+ * to it; on success writes `None` there.
+ * # Safety
+ * `phrase` is NUL-terminated UTF-8; `out` points to writable handle storage;
+ * `error` is null or points to writable `CurvyPhraseError` storage.
+ */
+enum CurvyStatus curvy_account_secret_from_phrase(const char *phrase,
+                                                  uint64_t *out,
+                                                  struct CurvyPhraseError *error);
+
+/**
+ * Restores a secret from the 32 bytes `curvy_account_secret_export_for_device_copy`
+ * returned. The caller owns `bytes` and should erase them after return.
+ * # Safety
+ * `bytes` is readable for `len` bytes; `out` points to writable handle storage.
+ */
+enum CurvyStatus curvy_account_secret_from_device_copy(const uint8_t *bytes,
+                                                       uintptr_t len,
+                                                       uint64_t *out);
+
+/**
+ * Opens a 40-byte passkey blob with the passkey's 32-byte `prf` output for the
+ * wrap PRF input. Returns `Error` when the blob belongs to another passkey or
+ * was altered.
+ * # Safety
+ * `prf` is readable for `prf_len` bytes, `blob` for `blob_len` bytes; `out`
+ * points to writable handle storage.
+ */
+enum CurvyStatus curvy_account_secret_unwrap_with_passkey(const uint8_t *prf,
+                                                          uintptr_t prf_len,
+                                                          const uint8_t *blob,
+                                                          uintptr_t blob_len,
+                                                          uint64_t *out);
+
+/**
+ * Erases and frees an account secret after its active operation completes.
+ */
+enum CurvyStatus curvy_account_secret_free(uint64_t handle);
+
+/**
+ * Writes the 24-word recovery phrase, words separated by single spaces.
+ * # Safety
+ * `out` points to writable string-pointer storage. Free output with
+ * `curvy_string_free`.
+ */
+enum CurvyStatus curvy_account_secret_phrase(uint64_t handle, char **out);
+
+/**
+ * Wraps the secret for a passkey given its 32-byte `prf` output for the wrap
+ * PRF input; writes the 40-byte blob.
+ * # Safety
+ * `prf` is readable for `len` bytes; `out` points to writable `CurvyBytes`.
+ * Free output with `curvy_bytes_free`.
+ */
+enum CurvyStatus curvy_account_secret_wrap_for_passkey(uint64_t handle,
+                                                       const uint8_t *prf,
+                                                       uintptr_t len,
+                                                       struct CurvyBytes *out);
+
+/**
+ * Writes the public 32-byte account check id.
+ * # Safety
+ * `out` points to writable `CurvyBytes`. Free output with `curvy_bytes_free`.
+ */
+enum CurvyStatus curvy_account_secret_account_check_id(uint64_t handle, struct CurvyBytes *out);
+
+/**
+ * Writes the secret 32 secret bytes for a device copy. This is the only call
+ * that exposes the secret; `curvy_bytes_free` erases the output.
+ * # Safety
+ * `out` points to writable `CurvyBytes`. Free output with `curvy_bytes_free`.
+ */
+enum CurvyStatus curvy_account_secret_export_for_device_copy(uint64_t handle,
+                                                             struct CurvyBytes *out);
+
+/**
+ * Writes the 64-byte ML-KEM-1024 view key seed `d ‖ z` (FIPS 203) for
+ * `key_version`. The seed is secret; `curvy_bytes_free` erases the output.
+ * # Safety
+ * `out` points to writable `CurvyBytes`. Free output with `curvy_bytes_free`.
+ */
+enum CurvyStatus curvy_account_secret_mlkem1024_view_key_seed(uint64_t handle,
+                                                              uint32_t key_version,
+                                                              struct CurvyBytes *out);
+
+/**
+ * Writes the WebAuthn `prf` evaluation input for the passkey that derives the secret.
+ * # Safety
+ * `out` points to writable `CurvyBytes`. Free output with `curvy_bytes_free`.
+ */
+enum CurvyStatus curvy_account_secret_prf_input_derive(struct CurvyBytes *out);
+
+/**
+ * Writes the WebAuthn `prf` evaluation input for a passkey that wraps the secret.
+ * # Safety
+ * `out` points to writable `CurvyBytes`. Free output with `curvy_bytes_free`.
+ */
+enum CurvyStatus curvy_account_secret_prf_input_wrap(struct CurvyBytes *out);
+
+/**
+ * Writes the 2048-word English BIP-39 list as a JSON array, in list order.
+ * # Safety
+ * `out` points to writable string-pointer storage. Free output with
+ * `curvy_string_free`.
+ */
+enum CurvyStatus curvy_account_secret_english_wordlist(char **out);
+
+/**
+ * Writes the English words that start with `prefix` (lowercase ASCII) as a
+ * JSON array, in list order.
+ * # Safety
+ * `prefix` is NUL-terminated UTF-8; `out` points to writable string-pointer
+ * storage. Free output with `curvy_string_free`.
+ */
+enum CurvyStatus curvy_account_secret_english_words_by_prefix(const char *prefix, char **out);
 
 /**
  * Imports a 32-byte seed. The caller owns the input and may wipe it after return.
