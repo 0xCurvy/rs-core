@@ -37,6 +37,7 @@
 //! | [`imt`] | indexed IMT + stateful bounded sharded tree | `@zk-kit/imt` / `shardedNotesTree.ts` |
 //! | [`witness`] | aggregation / withdrawal / pending-commit witness builders, SHA-256 and calldata-bound | `witnessFromNotes.ts` |
 //! | [`stealth`] | **Domain A** stealth addressing (pairing) | Go `curvy-core` |
+//! | [`account_secret`] | 32-byte account secret: passkey PRF, recovery phrase, passkey wrap, ML-KEM-1024 view key seed | - |
 //!
 //! ## The boundary: how values cross in and out
 //!
@@ -127,6 +128,9 @@ pub mod witness;
 
 // ── Domain A: stealth addressing core (secp256k1 + BN254 pairing) ───────────────
 pub mod stealth;
+
+// ── Account secret: the per-account secret and its recovery encodings ───────────
+pub mod account_secret;
 
 // Convenience re-exports for the two most-used items.
 pub use field::Fr;
