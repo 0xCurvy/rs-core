@@ -88,3 +88,36 @@ try {
 
 See the [application migration guide](../../bindings/SIGNER_MIGRATION.md) for
 profile mapping, storage and worker ownership, cleanup and integration checks.
+
+## Account secret
+
+`AccountSecret` holds an account's 32-byte secret; `free()` erases it.
+
+| Static method | Returns |
+|---|---|
+| `fromPasskeyPrf(prf)` | the secret derived from a 32-byte WebAuthn `prf` output for `prfInputDerive()` |
+| `generate()` | `{ secret, origin }`; `origin` is `{ kind: "generated", source: "webcrypto.getRandomValues" }` |
+| `fromHostRandom(bytes, source)` | `{ secret, origin }` for 32 host random bytes; `origin` is `{ kind: "host-supplied", source }` |
+| `fromPhrase(phrase)` | the secret of a 24-word recovery phrase |
+| `unwrapWithPasskey(prf, blob)` | the secret in a 40-byte passkey blob, given the `prf` output for `prfInputWrap()` |
+| `fromDeviceCopy(bytes)` | the secret from 32 bytes `exportForDeviceCopy()` returned |
+
+Instances have `phrase()`, `wrapForPasskey(prf)` (40-byte blob),
+`accountCheckId()` (public, 32 bytes), `mlkem1024ViewKeySeed(keyVersion)` and
+`exportForDeviceCopy()`.
+
+- The phrase is the BIP-39 English encoding of the secret bytes only. Input is
+  trimmed, lowercased and split on any whitespace.
+- `fromPhrase` throws an `Error` whose `code` is `"word-count"` (with
+  `wordCount`), `"unknown-word"` (with the 1-based `position`) or `"checksum"`.
+  `unwrapWithPasskey` throws one with `code` `"unwrap-failed"` when the blob
+  belongs to another passkey or was altered.
+- `exportForDeviceCopy()` returns the secret bytes. Erase the array
+  (`fill(0)`) once it is stored. `phrase()` returns a JavaScript string, which
+  cannot be erased.
+- `mlkem1024ViewKeySeed(keyVersion)` returns the 64-byte ML-KEM-1024 seed
+  `d ‖ z` (FIPS 203) of the view key, for an integer `keyVersion` from 0 to
+  `2 ** 32 - 1`; other values throw. Import it with WebCrypto
+  `importKey("raw-seed", seed, "ML-KEM-1024", …)` or any FIPS 203 library that
+  takes the 64-byte seed, then erase it.
+- `englishWordlist()` and `englishWordsByPrefix(prefix)` serve phrase entry.
