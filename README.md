@@ -151,7 +151,7 @@ ML-KEM-1024 view key and finds them again with the view key.
   builds) runs K-PKE.Decrypt and `G` first and decapsulates only when the scan
   tag matches. Both accept the same announcements; fast mode is not a FIPS 203
   algorithm.
-- Every derivation is HKDF-SHA-256 with the salt `curvy/mlkem1024-delivery/v1`,
+- Every derivation is HKDF-SHA-256 with the salt `curvy/mlkem1024/delivery/v1`,
   except the payment secret, an SP 800-56C one-step SHA3-256 derivation. See the
   `mlkem_delivery` module docs for every construction.
 

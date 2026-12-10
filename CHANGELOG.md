@@ -21,7 +21,7 @@ candidates could break APIs from one candidate to the next.
 - `PRF_INPUT_DERIVE`, `PRF_INPUT_WRAP`, `english_wordlist` and `english_words_by_prefix`.
 - `@0xcurvy/rs-core-wasm`: the `AccountSecret` class (including `mlkem1024ViewKeySeed`), `prfInputDerive`, `prfInputWrap`, `englishWordlist` and `englishWordsByPrefix`.
 - C ABI: `curvy_account_secret_*` functions and `CurvyPhraseError`.
-- `curvy_core::mlkem_delivery`: ML-KEM-1024 note delivery with the salt `curvy/mlkem1024-delivery/v1`.
+- `curvy_core::mlkem_delivery`: ML-KEM-1024 note delivery with the salt `curvy/mlkem1024/delivery/v1`.
 - `MlKem1024ViewKey::from_view_key_seed` and `MlKem1024ViewKey::from_account_secret` build a view key, erased on drop.
 - `MlKem1024ViewPublicKey`: the 1568-byte view public key, checked by `from_bytes`, with its SHA3-256 `hash`.
 - `send_payment` builds an announcement with 16-byte encrypted outputs (amount below 2^96, 4-byte token id) and returns the note secrets.

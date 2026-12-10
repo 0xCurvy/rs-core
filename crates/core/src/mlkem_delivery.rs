@@ -99,9 +99,9 @@ pub const MIN_ANNOUNCEMENT_LEN: usize = PORTAL_RECORD_LEN + OUTPUT_LEN;
 pub const MAX_AMOUNT: u128 = (1 << 96) - 1;
 
 /// The HKDF salt of every delivery derivation.
-pub const DELIVERY_SALT: &[u8] = b"curvy/mlkem1024-delivery/v1";
+pub const DELIVERY_SALT: &[u8] = b"curvy/mlkem1024/delivery/v1";
 /// The label in the payment secret's SP 800-56C fixed info.
-pub const PAYMENT_SECRET_LABEL: &[u8] = b"curvy/mlkem1024-delivery/v1/payment-secret";
+pub const PAYMENT_SECRET_LABEL: &[u8] = b"curvy/mlkem1024/delivery/v1/payment-secret";
 
 const LABEL_SCAN_TAG: &[u8] = b"scan-tag";
 const LABEL_OUTPUT_KEYS: &[u8] = b"output-keys";

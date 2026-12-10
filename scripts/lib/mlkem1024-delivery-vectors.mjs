@@ -18,8 +18,8 @@ const unhex = (text) => new Uint8Array(Buffer.from(text, "hex"));
 const concat = (...parts) => new Uint8Array(parts.flatMap((part) => [...part]));
 
 const LABELS = {
-  deliverySalt: "curvy/mlkem1024-delivery/v1",
-  paymentSecret: "curvy/mlkem1024-delivery/v1/payment-secret",
+  deliverySalt: "curvy/mlkem1024/delivery/v1",
+  paymentSecret: "curvy/mlkem1024/delivery/v1/payment-secret",
   scanTag: "scan-tag",
   outputKeys: "output-keys",
   outputKeystream: "output-keystream",
