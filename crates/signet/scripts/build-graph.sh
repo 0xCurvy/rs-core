@@ -17,14 +17,18 @@
 # (`<--`) add no constraints, so that check does not cover the values they compute;
 # `signet validate` against circom's witness for a real input does.
 #
+# CIRCOM_PRIME is the field the circuit compiles for, as circom's --prime: bn128
+# (the default) or bls12381. A bls12381 graph needs a builder with --prime, and
+# `signet export --field bls12-381`.
+#
 # Without PROVING_KEY_R1CS the script checks nothing itself: it reports the digest
 # of the builder's own R1CS, the compilation the graph came from, and the caller
 # must compare that with the proving key's R1CS digest, as the monorepo's
 # export-native-witness-graphs.sh does.
 #
 # Prints key=value lines: builder=, builder_version= and builder_sha256= (what
-# built the graph), postcard_graph=, r1cs= and r1cs_sha256=, the digest `signet
-# export` takes as its provenance argument.
+# built the graph), prime=, postcard_graph=, r1cs= and r1cs_sha256=, the digest
+# `signet export` takes as its provenance argument.
 
 set -euo pipefail
 
@@ -36,6 +40,13 @@ OUTPUT_PATH="$2"
 CIRCUITS_DIR="${CIRCUITS_DIR:?set CIRCUITS_DIR to the zk-circuits package}"
 CIRCUIT="$CIRCUITS_DIR/circuits/$CIRCUIT_RELATIVE_PATH"
 CIRCUIT_NAME="$(basename "$CIRCUIT_RELATIVE_PATH" .circom)"
+PRIME="${CIRCOM_PRIME:-bn128}"
+case "$PRIME" in
+  # bn128 passes no option, which every pinned builder understands.
+  bn128) PRIME_OPTION=() ;;
+  bls12381) PRIME_OPTION=(--prime bls12381) ;;
+  *) echo "CIRCOM_PRIME must be bn128 or bls12381, not $PRIME" >&2; exit 2 ;;
+esac
 test -f "$CIRCUIT" || { echo "no circuit at $CIRCUIT" >&2; exit 1; }
 
 # Resolved first, so a missing pin or a failed install stops the script before
@@ -60,10 +71,12 @@ fi
 mkdir -p "$(dirname "$OUTPUT_PATH")"
 # circom's compilation summary goes to stdout; keep stdout for the key=value
 # lines below.
-"$SIGNET_BUILDER" "$CIRCUIT" -o "$OUTPUT_PATH" "${R1CS_OPTION[@]}" >&2
+"$SIGNET_BUILDER" "$CIRCUIT" -o "$OUTPUT_PATH" "${R1CS_OPTION[@]}" \
+  ${PRIME_OPTION[@]+"${PRIME_OPTION[@]}"} >&2
 
 R1CS_SHA256="$(signet_sha256 "$R1CS")"
 signet_ir_builder_provenance
+echo "prime=$PRIME"
 echo "postcard_graph=$OUTPUT_PATH"
 echo "r1cs=$R1CS_SOURCE"
 echo "r1cs_sha256=$R1CS_SHA256"

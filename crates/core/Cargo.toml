@@ -32,6 +32,8 @@ leakage = []
 # Jubjub, the twisted Edwards curve over the BLS12-381 scalar field
 # (`curvy_core::jubjub`).
 jubjub = ["dep:ark-ed-on-bls12-381"]
+# Poseidon over the BLS12-381 scalar field (`curvy_core::poseidon_bls12_381`).
+poseidon-bls12-381 = ["dep:ark-ed-on-bls12-381"]
 
 [dependencies]
 crypto-bigint.workspace = true

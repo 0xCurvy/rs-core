@@ -126,6 +126,10 @@ pub mod poseidon;
 #[cfg(feature = "jubjub")]
 pub mod jubjub;
 
+// ── Poseidon over BLS12-381 Fr, feature `poseidon-bls12-381` ───────────────────
+#[cfg(feature = "poseidon-bls12-381")]
+pub mod poseidon_bls12_381;
+
 // ── Trees & witness builders (consumed by the v2 zk-circuits) ───────────────────
 pub mod imt;
 pub mod witness;

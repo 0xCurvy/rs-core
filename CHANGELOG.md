@@ -9,6 +9,13 @@ candidates could break APIs from one candidate to the next.
 
 ### Added
 
+- `crates/signet/scripts/build-graph.sh` reads `CIRCOM_PRIME` (`bn128`, the default, or `bls12381`)
+  and prints `prime=`. A `bls12381` graph needs a `curvy-signet-ir-builder` with `--prime`
+  (circom-witness-rs after 0.1.2), which `ir-builder.pin` does not name yet.
+- `curvy-core` feature `poseidon-bls12-381`: `poseidon_bls12_381::poseidon`, circomlib's Poseidon over
+  the BLS12-381 scalar field with the reference script's constants for that field, on the direct
+  schedule in fixed-width arithmetic. It matches curvy-monorepo's BLS12-381 circuits and
+  `testdata/poseidon_bls12_381_vectors.json` comes from its `zk-circuits` package.
 - `curvy-prover` feature `bls12-381`: `bls12_381::Prover` proves snarkjs BLS12-381 zkeys from `.wtns`
   witnesses or assignments with the BN254 prover's batch-affine MSM and verifies each proof.
 - `curvy_prover::bls12_381::read_zkey`, `bls12_381::read_wtns`, `wtns::read_wtns_for` and the
