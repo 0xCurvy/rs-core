@@ -68,6 +68,13 @@ aes-kw = { version = "0.3.1", features = ["zeroize"] }
 # Approved outside arkworks/RustCrypto together with its dependencies
 # bitcoin_hashes and hex-conservative.
 bip39 = { version = "3.0.0", default-features = false, features = ["zeroize"] }
+# ML-KEM-1024 view keys, encapsulation and decapsulation. Approved outside
+# arkworks/RustCrypto together with its libcrux-* dependencies. The `simd128`
+# (aarch64 NEON) and `simd256` (x86_64 AVX2) kernels are enabled per target in
+# curvy-core's manifest.
+libcrux-ml-kem = { version = "0.0.13", default-features = false, features = ["mlkem1024"] }
+# DEV-ONLY second ML-KEM-1024 implementation for differential tests - RustCrypto.
+ml-kem = { version = "0.3.7", default-features = false }
 ruzstd = { version = "0.9.1", default-features = false, features = ["std", "hash"] }
 sha2 = { version = "0.11.0", features = ["zeroize"] }
 # Keccak-256 for the calldata binding's challenge, which the aggregator contract

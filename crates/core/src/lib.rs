@@ -38,6 +38,7 @@
 //! | [`witness`] | aggregation / withdrawal / pending-commit witness builders, SHA-256 and calldata-bound | `witnessFromNotes.ts` |
 //! | [`stealth`] | **Domain A** stealth addressing (pairing) | Go `curvy-core` |
 //! | [`account_secret`] | 32-byte account secret: passkey PRF, recovery phrase, passkey wrap, ML-KEM-1024 view key seed | - |
+//! | [`mlkem_delivery`] | ML-KEM-1024 view keys, payment announcements, portal records and scanning | - |
 //!
 //! ## The boundary: how values cross in and out
 //!
@@ -131,6 +132,9 @@ pub mod stealth;
 
 // ── Account secret: the per-account secret and its recovery encodings ───────────
 pub mod account_secret;
+
+// ── ML-KEM-1024 note delivery: view keys, announcements and portal records ─────
+pub mod mlkem_delivery;
 
 // Convenience re-exports for the two most-used items.
 pub use field::Fr;
