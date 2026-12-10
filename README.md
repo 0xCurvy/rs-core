@@ -120,6 +120,41 @@ the label the host passed.
 - `export_for_device_copy` hands out the secret bytes. Store them only
   under the host's own protection and erase every copy after use.
 
+## ML-KEM-1024 note delivery
+
+`curvy_core::mlkem_delivery` sends notes and portal records to a recipient's
+ML-KEM-1024 view key and finds them again with the view key.
+
+| Step | Rust | JavaScript | C |
+|---|---|---|---|
+| Build the view key from a seed | `MlKem1024ViewKey::from_view_key_seed` | `MlKem1024ViewKey.fromViewKeySeed` | `curvy_mlkem1024_view_key_from_view_key_seed` |
+| Build the view key from an account secret | `MlKem1024ViewKey::from_account_secret` | `MlKem1024ViewKey.fromAccountSecret` | `curvy_mlkem1024_view_key_from_account_secret` |
+| Publish the view public key | `view_public_key` | `viewPublicKey` | `curvy_mlkem1024_view_key_view_public_key` |
+| Pay notes to a view public key | `send_payment` | `mlkem1024SendPayment` | `curvy_mlkem1024_send_payment` |
+| Create a portal record | `send_portal_record` | `mlkem1024SendPortalRecord` | `curvy_mlkem1024_send_portal_record` |
+| Scan announcements | `scan_announcement`, `scan_announcements` | `scanAnnouncement`, `scanAnnouncements` | `curvy_mlkem1024_view_key_scan_announcement(s)` |
+| Scan portal records | `scan_portal_record`, `scan_portal_records` | `scanPortalRecord`, `scanPortalRecords` | `curvy_mlkem1024_view_key_scan_portal_record(s)` |
+| Choose the scan mode | `set_scan_mode` | `setScanMode` | `curvy_mlkem1024_view_key_set_scan_mode` |
+
+- An announcement is `kem_ciphertext (1568 B) ‖ scan_tag (8 B) ‖ outputs`, one
+  16-byte output per note: amount (below 2^96) and a 4-byte token id,
+  encrypted. A portal record is the first 1576 bytes alone.
+- A scan returns the outputs with their note secrets, or the portal owner
+  blinding. Both are 32-byte big-endian values whose first two bytes are zero.
+- A scan result is a candidate: recompute the note id from note secret, amount
+  and token id and compare it with the note id on chain before using it.
+- Scan on the user's own device. Let nothing observable outside the device
+  depend on a single announcement before its note is confirmed on chain, and
+  schedule the next network request by the clock, not by when a scan finished.
+- `ScanMode::Conformant` decapsulates every announcement (FIPS 203).
+  `ScanMode::Fast` (the `mlkem-fast-scan` feature, on in the WebAssembly and C
+  builds) runs K-PKE.Decrypt and `G` first and decapsulates only when the scan
+  tag matches. Both accept the same announcements; fast mode is not a FIPS 203
+  algorithm.
+- Every derivation is HKDF-SHA-256 with the salt `curvy/mlkem1024-delivery/v1`,
+  except the payment secret, an SP 800-56C one-step SHA3-256 derivation. See the
+  `mlkem_delivery` module docs for every construction.
+
 ## Witness evaluation and proving
 
 `curvy-witness` evaluates a deployment's `curvy-graph-v1` artifact. `curvy-prover`
