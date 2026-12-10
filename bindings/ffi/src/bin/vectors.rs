@@ -575,6 +575,24 @@ fn main() {
         })
         .into(),
     );
+    assert_eq!(
+        curvy_mlkem1024_view_key_set_scan_mode(view_key, CurvyMlKem1024ScanMode::Fast),
+        CurvyStatus::Ok
+    );
+    report.insert(
+        "mlkem1024_scan_announcements_vector_page_key_0_fast".into(),
+        take_string(|out| unsafe {
+            curvy_mlkem1024_view_key_scan_announcements(
+                view_key,
+                data.as_ptr(),
+                data.len(),
+                lengths.as_ptr(),
+                lengths.len(),
+                out,
+            )
+        })
+        .into(),
+    );
     curvy_mlkem1024_view_key_free(view_key);
 
     report.insert(

@@ -17,7 +17,7 @@ use std::fmt::Write as _;
 use curvy_core::account_secret::MLKEM_SEED_LEN;
 use curvy_core::mlkem_delivery::{
     self, MAX_AMOUNT, MlKem1024ViewKey, MlKem1024ViewPublicKey, PORTAL_RECORD_LEN, PaymentOutput,
-    ReceivedPayment, SendError, VIEW_PUBLIC_KEY_LEN,
+    ReceivedPayment, ScanMode, SendError, VIEW_PUBLIC_KEY_LEN,
 };
 use zeroize::Zeroizing;
 
@@ -142,6 +142,63 @@ pub unsafe extern "C" fn curvy_mlkem1024_view_key_from_account_secret(
 #[unsafe(no_mangle)]
 pub extern "C" fn curvy_mlkem1024_view_key_free(handle: u64) -> CurvyStatus {
     guard(|| free_status(VIEW_KEYS.remove_with(handle, |key| drop(key.take()))))
+}
+
+/// How a view key scans.
+#[repr(C)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CurvyMlKem1024ScanMode {
+    /// FIPS 203 ML-KEM.Decaps on every announcement; the starting mode.
+    Conformant = 0,
+    /// K-PKE.Decrypt and `G` on every announcement, full decapsulation only
+    /// when the scan tag matches. Not a FIPS 203 algorithm.
+    Fast = 1,
+}
+
+/// Sets how a view key scans. Both modes accept the same announcements.
+#[unsafe(no_mangle)]
+pub extern "C" fn curvy_mlkem1024_view_key_set_scan_mode(
+    handle: u64,
+    mode: CurvyMlKem1024ScanMode,
+) -> CurvyStatus {
+    guard(|| {
+        let mode = match mode {
+            CurvyMlKem1024ScanMode::Conformant => ScanMode::Conformant,
+            CurvyMlKem1024ScanMode::Fast => ScanMode::Fast,
+        };
+        VIEW_KEYS
+            .with_mut(handle, |key| match key.as_mut() {
+                Some(key) => {
+                    key.set_scan_mode(mode);
+                    CurvyStatus::Ok
+                }
+                None => unknown_handle(),
+            })
+            .unwrap_or_else(unknown_handle)
+    })
+}
+
+/// Writes how a view key scans.
+/// # Safety
+/// `out` points to writable `CurvyMlKem1024ScanMode` storage.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn curvy_mlkem1024_view_key_scan_mode(
+    handle: u64,
+    out: *mut CurvyMlKem1024ScanMode,
+) -> CurvyStatus {
+    guard(|| {
+        if out.is_null() {
+            return null_output();
+        }
+        with_view_key(handle, |key| {
+            let mode = match key.scan_mode() {
+                ScanMode::Conformant => CurvyMlKem1024ScanMode::Conformant,
+                ScanMode::Fast => CurvyMlKem1024ScanMode::Fast,
+            };
+            unsafe { std::ptr::write_unaligned(out, mode) };
+            CurvyStatus::Ok
+        })
+    })
 }
 
 /// Writes the 1568-byte view public key payers send to.

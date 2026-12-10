@@ -1,7 +1,7 @@
 use curvy_core::account_secret::MLKEM_SEED_LEN;
 use curvy_core::mlkem_delivery::{
     self, MAX_AMOUNT, MlKem1024ViewKey, MlKem1024ViewPublicKey, PORTAL_RECORD_LEN, PaymentOutput,
-    ReceivedPayment, SendError, VIEW_PUBLIC_KEY_LEN,
+    ReceivedPayment, ScanMode, SendError, VIEW_PUBLIC_KEY_LEN,
 };
 use wasm_bindgen::prelude::*;
 
@@ -216,6 +216,34 @@ impl WasmMlKem1024ViewKey {
         Ok(Self {
             key: MlKem1024ViewKey::from_account_secret(&secret.secret, key_version),
         })
+    }
+
+    /// Sets how this view key scans: `"conformant"` (FIPS 203 ML-KEM.Decaps on
+    /// every announcement, the starting mode) or `"fast"` (K-PKE.Decrypt and
+    /// `G` on every announcement, full decapsulation only when the scan tag
+    /// matches; not a FIPS 203 algorithm). Both modes accept the same
+    /// announcements.
+    #[wasm_bindgen(js_name = setScanMode)]
+    pub fn set_scan_mode(
+        &mut self,
+        #[wasm_bindgen(unchecked_param_type = "\"conformant\" | \"fast\"")] mode: String,
+    ) -> Result<(), JsError> {
+        let mode = match mode.as_str() {
+            "conformant" => ScanMode::Conformant,
+            "fast" => ScanMode::Fast,
+            _ => return Err(JsError::new("scan mode must be \"conformant\" or \"fast\"")),
+        };
+        self.key.set_scan_mode(mode);
+        Ok(())
+    }
+
+    /// How this view key scans: `"conformant"` or `"fast"`.
+    #[wasm_bindgen(js_name = scanMode, unchecked_return_type = "\"conformant\" | \"fast\"")]
+    pub fn scan_mode(&self) -> String {
+        match self.key.scan_mode() {
+            ScanMode::Conformant => "conformant".to_owned(),
+            ScanMode::Fast => "fast".to_owned(),
+        }
     }
 
     /// The 1568-byte view public key payers send to.

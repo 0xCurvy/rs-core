@@ -575,6 +575,9 @@ console.log("Calldata binding and bound pending-commitment vectors passed");
     same(hex(keys[i].viewPublicKeyHash()), key.viewPublicKeyHash, `view public key hash ${i}`);
     same(hex(wasm.mlkem1024ViewPublicKeyHash(bytes(key.viewPublicKey))), key.viewPublicKeyHash, `hash ${i}`);
   }
+  for (const mode of ["conformant", "fast"]) {
+  for (const key of keys) key.setScanMode(mode);
+  same(keys.map((key) => key.scanMode()), keys.map(() => mode), `scan mode ${mode}`);
   for (const payment of v.payments) {
     for (const [scanner, key] of keys.entries()) {
       const scanned = key.scanAnnouncement(bytes(payment.announcement));
@@ -593,6 +596,9 @@ console.log("Calldata binding and bound pending-commitment vectors passed");
   for (const c of v.alteredOutputs) {
     same(opened(keys[c.scanner].scanAnnouncement(bytes(c.announcement)).outputs).map(({ amount, tokenId }) => ({ amount, tokenId })), c.outputs, c.case);
   }
+  }
+  assert.throws(() => keys[0].setScanMode("quick"), /scan mode/);
+  deliveryChecks++;
 
   const page = [...v.payments.map((p) => bytes(p.announcement)), new Uint8Array(10)];
   same(keys[0].scanAnnouncements(page).map((m) => m.index), v.payments.flatMap((p, i) => (p.recipient === 0 ? [i] : [])), "page scan");

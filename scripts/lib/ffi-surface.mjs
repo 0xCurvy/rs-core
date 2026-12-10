@@ -69,6 +69,8 @@ const required = {
       scanAnnouncements: "curvy_mlkem1024_view_key_scan_announcements",
       scanPortalRecord: "curvy_mlkem1024_view_key_scan_portal_record",
       scanPortalRecords: "curvy_mlkem1024_view_key_scan_portal_records",
+      scanMode: "curvy_mlkem1024_view_key_scan_mode",
+      setScanMode: "curvy_mlkem1024_view_key_set_scan_mode",
       viewPublicKey: "curvy_mlkem1024_view_key_view_public_key",
       viewPublicKeyHash: "curvy_mlkem1024_view_key_view_public_key_hash",
     },

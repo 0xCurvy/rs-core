@@ -175,6 +175,12 @@ report.mlkem1024_scan_portal_records_vector_page_key_0 = JSON.stringify(
     .scanPortalRecords(delivery.portalRecords.map((record) => unhex(record.portalRecord)))
     .flatMap((match) => [String(match.index), hex(match.portalOwnerBlinding)]),
 );
+viewKey.setScanMode("fast");
+report.mlkem1024_scan_announcements_vector_page_key_0_fast = JSON.stringify(
+  viewKey
+    .scanAnnouncements([...announcements, new Uint8Array(10)])
+    .flatMap((match) => [String(match.index), String(match.outputs.length), ...flatOutputs(match.outputs)]),
+);
 viewKey.free();
 report.version = core.version();
 

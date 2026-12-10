@@ -56,6 +56,21 @@ typedef enum CurvyPhraseErrorCode {
 } CurvyPhraseErrorCode;
 
 /**
+ * How a view key scans.
+ */
+typedef enum CurvyMlKem1024ScanMode {
+  /**
+   * FIPS 203 ML-KEM.Decaps on every announcement; the starting mode.
+   */
+  CurvyMlKem1024ScanMode_Conformant = 0,
+  /**
+   * K-PKE.Decrypt and `G` on every announcement, full decapsulation only
+   * when the scan tag matches. Not a FIPS 203 algorithm.
+   */
+  CurvyMlKem1024ScanMode_Fast = 1,
+} CurvyMlKem1024ScanMode;
+
+/**
  * An owned byte buffer handed to the caller. Free with [`curvy_bytes_free`].
  */
 typedef struct CurvyBytes {
@@ -481,6 +496,20 @@ enum CurvyStatus curvy_mlkem1024_view_key_from_account_secret(uint64_t account_s
  * Erases and frees a view key after its active operation completes.
  */
 enum CurvyStatus curvy_mlkem1024_view_key_free(uint64_t handle);
+
+/**
+ * Sets how a view key scans. Both modes accept the same announcements.
+ */
+enum CurvyStatus curvy_mlkem1024_view_key_set_scan_mode(uint64_t handle,
+                                                        enum CurvyMlKem1024ScanMode mode);
+
+/**
+ * Writes how a view key scans.
+ * # Safety
+ * `out` points to writable `CurvyMlKem1024ScanMode` storage.
+ */
+enum CurvyStatus curvy_mlkem1024_view_key_scan_mode(uint64_t handle,
+                                                    enum CurvyMlKem1024ScanMode *out);
 
 /**
  * Writes the 1568-byte view public key payers send to.

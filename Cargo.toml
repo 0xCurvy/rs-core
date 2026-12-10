@@ -73,6 +73,10 @@ bip39 = { version = "3.0.0", default-features = false, features = ["zeroize"] }
 # (aarch64 NEON) and `simd256` (x86_64 AVX2) kernels are enabled per target in
 # curvy-core's manifest.
 libcrux-ml-kem = { version = "0.0.13", default-features = false, features = ["mlkem1024"] }
+# Lattice arithmetic and fixed-size arrays for the ML-KEM-1024 fast scan
+# filter - RustCrypto.
+module-lattice = { version = "0.2.6", default-features = false, features = ["zeroize"] }
+hybrid-array = { version = "0.4.14", features = ["zeroize"] }
 # DEV-ONLY second ML-KEM-1024 implementation for differential tests - RustCrypto.
 ml-kem = { version = "0.3.7", default-features = false }
 ruzstd = { version = "0.9.1", default-features = false, features = ["std", "hash"] }

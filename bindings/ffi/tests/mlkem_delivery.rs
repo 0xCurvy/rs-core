@@ -123,6 +123,30 @@ fn handles_match_the_committed_vectors() {
         let scanner = keys[case["scanner"].as_u64().unwrap() as usize];
         assert!(scan(scanner, &unhex(case["announcement"].as_str().unwrap())).is_empty());
     }
+    for handle in &keys {
+        assert_eq!(
+            curvy_mlkem1024_view_key_set_scan_mode(*handle, CurvyMlKem1024ScanMode::Fast),
+            CurvyStatus::Ok
+        );
+        let mut mode = CurvyMlKem1024ScanMode::Conformant;
+        assert_eq!(
+            unsafe { curvy_mlkem1024_view_key_scan_mode(*handle, &mut mode) },
+            CurvyStatus::Ok
+        );
+        assert_eq!(mode, CurvyMlKem1024ScanMode::Fast);
+    }
+    for payment in v["payments"].as_array().unwrap() {
+        let announcement = unhex(payment["announcement"].as_str().unwrap());
+        let recipient = payment["recipient"].as_u64().unwrap() as usize;
+        assert_eq!(
+            scan(keys[recipient], &announcement),
+            flat_outputs(&payment["outputs"])
+        );
+    }
+    for case in v["rejectedAnnouncements"].as_array().unwrap() {
+        let scanner = keys[case["scanner"].as_u64().unwrap() as usize];
+        assert!(scan(scanner, &unhex(case["announcement"].as_str().unwrap())).is_empty());
+    }
     for handle in keys {
         assert_eq!(curvy_mlkem1024_view_key_free(handle), CurvyStatus::Ok);
         assert_eq!(

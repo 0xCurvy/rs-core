@@ -49,6 +49,22 @@
 //!   the scan finished.
 //! - The scan tag is compared in constant time. Decapsulation is
 //!   `libcrux-ml-kem`'s, with the expanded matrix kept in the view key.
+//!
+//! ## Scan modes
+//!
+//! With the `mlkem-fast-scan` feature, `MlKem1024ViewKey::set_scan_mode`
+//! selects how a view key scans. Both modes accept exactly the same
+//! announcements and portal records.
+//!
+//! | Mode | Per announcement | When the scan tag matches |
+//! |---|---|---|
+//! | `ScanMode::Conformant` (default) | ML-KEM.Decaps (FIPS 203), scan tag | payment secret |
+//! | `ScanMode::Fast` | K-PKE.Decrypt (FIPS 203 Algorithm 15) and `G`, scan tag | ML-KEM.Decaps, scan tag again, payment secret |
+//!
+//! The fast filter runs in constant time in the key and the announcement; its
+//! one data-dependent branch is whether the scan tag matched. The scanning
+//! contract above keeps that branch's timing on the device. Fast mode is not a
+//! FIPS 203 algorithm.
 
 use core::fmt;
 
@@ -62,6 +78,9 @@ use sha3::{Digest, Sha3_256};
 use zeroize::Zeroizing;
 
 use crate::account_secret::{self, AccountSecret, MLKEM_SEED_LEN, RandomnessError};
+
+#[cfg(feature = "mlkem-fast-scan")]
+mod fast_scan;
 
 /// Length of a view public key (an ML-KEM-1024 encapsulation key) in bytes.
 pub const VIEW_PUBLIC_KEY_LEN: usize = 1568;
@@ -258,6 +277,25 @@ impl DecapsulationKey {
         }
     }
 
+    /// The K-PKE decryption key `ByteEncode_12(ŝ)`: the first 1536 bytes of
+    /// the FIPS 203 decapsulation key. libcrux erases its serialized key on drop.
+    #[cfg(feature = "mlkem-fast-scan")]
+    fn decryption_key(&self) -> Zeroizing<[u8; fast_scan::DECRYPTION_KEY_LEN]> {
+        let private_key = match self {
+            #[cfg(not(target_arch = "aarch64"))]
+            Self::Portable(key) => {
+                mlkem1024::portable::unpacked::key_pair_serialized_private_key(key)
+            }
+            #[cfg(target_arch = "aarch64")]
+            Self::Neon(key) => mlkem1024::neon::unpacked::key_pair_serialized_private_key(key),
+            #[cfg(target_arch = "x86_64")]
+            Self::Avx2(key) => mlkem1024::avx2::unpacked::key_pair_serialized_private_key(key),
+        };
+        let mut decryption_key = Zeroizing::new([0_u8; fast_scan::DECRYPTION_KEY_LEN]);
+        decryption_key.copy_from_slice(&private_key.as_slice()[..fast_scan::DECRYPTION_KEY_LEN]);
+        decryption_key
+    }
+
     fn decapsulate(&self, kem_ciphertext: &[u8; KEM_CIPHERTEXT_LEN]) -> Zeroizing<[u8; 32]> {
         let ciphertext = MlKem1024Ciphertext::from(kem_ciphertext);
         Zeroizing::new(match self {
@@ -280,6 +318,23 @@ impl DecapsulationKey {
 pub struct MlKem1024ViewKey {
     decapsulation_key: Box<DecapsulationKey>,
     view_public_key: MlKem1024ViewPublicKey,
+    #[cfg(feature = "mlkem-fast-scan")]
+    fast_scan: Option<fast_scan::FastScanKey>,
+}
+
+/// How a view key scans. Both modes accept exactly the same announcements and
+/// portal records.
+#[cfg(feature = "mlkem-fast-scan")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ScanMode {
+    /// ML-KEM.Decaps (FIPS 203) on every announcement, then the scan tag.
+    #[default]
+    Conformant,
+    /// K-PKE.Decrypt and `G` on every announcement, then the scan tag; full
+    /// ML-KEM.Decaps only when that tag matches. Constant-time except for that
+    /// one branch, whose timing the module contracts keep on the device. Not a
+    /// FIPS 203 algorithm.
+    Fast,
 }
 
 impl MlKem1024ViewKey {
@@ -291,6 +346,33 @@ impl MlKem1024ViewKey {
         Self {
             decapsulation_key,
             view_public_key,
+            #[cfg(feature = "mlkem-fast-scan")]
+            fast_scan: None,
+        }
+    }
+
+    /// Sets how this view key scans. A new view key starts in
+    /// [`ScanMode::Conformant`].
+    #[cfg(feature = "mlkem-fast-scan")]
+    pub fn set_scan_mode(&mut self, mode: ScanMode) {
+        self.fast_scan = match mode {
+            ScanMode::Conformant => None,
+            ScanMode::Fast => self.fast_scan.take().or_else(|| {
+                Some(fast_scan::FastScanKey::new(
+                    &self.decapsulation_key.decryption_key(),
+                    self.view_public_key.hash(),
+                ))
+            }),
+        };
+    }
+
+    /// How this view key scans.
+    #[cfg(feature = "mlkem-fast-scan")]
+    pub fn scan_mode(&self) -> ScanMode {
+        if self.fast_scan.is_some() {
+            ScanMode::Fast
+        } else {
+            ScanMode::Conformant
         }
     }
 
@@ -402,6 +484,17 @@ impl MlKem1024ViewKey {
         posted_scan_tag: &[u8; SCAN_TAG_LEN],
     ) -> Option<Zeroizing<[u8; 32]>> {
         let view_public_key_hash = self.view_public_key.hash();
+        #[cfg(feature = "mlkem-fast-scan")]
+        if let Some(fast_scan) = &self.fast_scan
+            && !fast_filter_passes(
+                fast_scan,
+                &view_public_key_hash,
+                kem_ciphertext,
+                posted_scan_tag,
+            )
+        {
+            return None;
+        }
         let shared_secret = self.decapsulation_key.decapsulate(kem_ciphertext);
         let expected = scan_tag(&shared_secret, &view_public_key_hash);
         if !bool::from(expected.ct_eq(posted_scan_tag)) {
@@ -413,6 +506,64 @@ impl MlKem1024ViewKey {
             kem_ciphertext,
         ))
     }
+}
+
+/// The fast scan filter: the scan tag of `G(K-PKE.Decrypt(c) ‖ H(ek))`,
+/// compared in constant time with the posted tag.
+#[cfg(feature = "mlkem-fast-scan")]
+fn fast_filter_passes(
+    fast_scan: &fast_scan::FastScanKey,
+    view_public_key_hash: &[u8; 32],
+    kem_ciphertext: &[u8; KEM_CIPHERTEXT_LEN],
+    posted_scan_tag: &[u8; SCAN_TAG_LEN],
+) -> bool {
+    let candidate = fast_scan.candidate_shared_secret(kem_ciphertext);
+    bool::from(scan_tag(&candidate, view_public_key_hash).ct_eq(posted_scan_tag))
+}
+
+/// Runs the fast scan filter with a K-PKE decryption key, view public key
+/// hash, KEM ciphertext and posted scan tag all expanded from `seed` by
+/// HKDF-SHA-256, so that every input of the filter is secret to the timing and
+/// taint harness. Returns the filter result, declassified. Development-only.
+#[cfg(feature = "leakage")]
+pub(crate) fn leakage_fast_filter_from_seed(seed: &[u8; 32]) -> bool {
+    let expand = |label: &[u8], out: &mut [u8]| {
+        Hkdf::<Sha256>::new(None, seed)
+            .expand(label, out)
+            .expect("below the HKDF output limit");
+    };
+    let mut decryption_key = Zeroizing::new([0_u8; fast_scan::DECRYPTION_KEY_LEN]);
+    let mut view_public_key_hash = [0_u8; 32];
+    let mut kem_ciphertext = [0_u8; KEM_CIPHERTEXT_LEN];
+    let mut posted_scan_tag = [0_u8; SCAN_TAG_LEN];
+    expand(b"decryption-key", &mut decryption_key[..]);
+    expand(b"view-public-key-hash", &mut view_public_key_hash);
+    expand(b"kem-ciphertext", &mut kem_ciphertext);
+    expand(b"scan-tag", &mut posted_scan_tag);
+    let fast_scan = fast_scan::FastScanKey::new(&decryption_key, view_public_key_hash);
+    crate::leakage::public_flag(fast_filter_passes(
+        &fast_scan,
+        &view_public_key_hash,
+        &kem_ciphertext,
+        &posted_scan_tag,
+    ))
+}
+
+/// Runs only the fast scan filter of a view key in [`ScanMode::Fast`] on a
+/// portal record. Development-only, for the timing harness.
+#[cfg(feature = "leakage")]
+pub(crate) fn leakage_fast_filter(
+    key: &MlKem1024ViewKey,
+    portal_record: &[u8; PORTAL_RECORD_LEN],
+) -> bool {
+    let (kem_ciphertext, scan_tag) = split_portal_record(portal_record);
+    let fast_scan = key.fast_scan.as_ref().expect("fast mode");
+    fast_filter_passes(
+        fast_scan,
+        &key.view_public_key.hash(),
+        kem_ciphertext,
+        scan_tag,
+    )
 }
 
 impl fmt::Debug for MlKem1024ViewKey {
@@ -808,6 +959,173 @@ mod tests {
                     assert_eq!(ours[..], theirs[..], "key {index}");
                 }
             }
+        }
+    }
+}
+
+#[cfg(all(test, feature = "mlkem-fast-scan"))]
+mod fast_scan_tests {
+    use super::*;
+
+    fn view_key(byte: u8) -> MlKem1024ViewKey {
+        MlKem1024ViewKey::from_view_key_seed(&[byte; MLKEM_SEED_LEN])
+    }
+
+    fn fast(key: &MlKem1024ViewKey) -> &fast_scan::FastScanKey {
+        key.fast_scan.as_ref().expect("fast mode")
+    }
+
+    fn kem_ciphertext(announcement: &[u8]) -> &[u8; KEM_CIPHERTEXT_LEN] {
+        announcement[..KEM_CIPHERTEXT_LEN].try_into().unwrap()
+    }
+
+    /// The tag the fast filter computes for `announcement`.
+    fn candidate_tag(key: &MlKem1024ViewKey, announcement: &[u8]) -> [u8; SCAN_TAG_LEN] {
+        let candidate = fast(key).candidate_shared_secret(kem_ciphertext(announcement));
+        scan_tag(&candidate, &key.view_public_key().hash())
+    }
+
+    fn posted_tag(announcement: &[u8]) -> [u8; SCAN_TAG_LEN] {
+        announcement[KEM_CIPHERTEXT_LEN..PORTAL_RECORD_LEN]
+            .try_into()
+            .unwrap()
+    }
+
+    fn outputs(count: u32) -> Vec<PaymentOutput> {
+        (0..count)
+            .map(|i| PaymentOutput {
+                amount: 1_000_000 + u128::from(i),
+                token_id: i,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn candidate_secret_equals_decapsulation_for_honest_ciphertexts() {
+        for byte in [1_u8, 2, 3] {
+            let mut key = view_key(byte);
+            key.set_scan_mode(ScanMode::Fast);
+            for _ in 0..40 {
+                let sent = send_portal_record(key.view_public_key()).unwrap();
+                let ciphertext = kem_ciphertext(&sent.portal_record);
+                assert_eq!(
+                    *fast(&key).candidate_shared_secret(ciphertext),
+                    *key.decapsulation_key.decapsulate(ciphertext)
+                );
+            }
+        }
+    }
+
+    // Six kinds of announcement: addressed to the key with 1 to 4 outputs,
+    // addressed to another key, addressed to the key with a ciphertext bit
+    // flipped, random bytes, another key's ciphertext carrying the tag the fast
+    // filter computes for it, and the key's own ciphertext perturbed so that it
+    // still decrypts to the same message but fails re-encryption. Both modes
+    // return the same result for every one.
+    #[test]
+    fn fast_mode_accepts_exactly_what_conformant_mode_accepts() {
+        let mut conformant = view_key(7);
+        let mut fast_key = view_key(7);
+        fast_key.set_scan_mode(ScanMode::Fast);
+        assert_eq!(conformant.scan_mode(), ScanMode::Conformant);
+        assert_eq!(fast_key.scan_mode(), ScanMode::Fast);
+        let other = view_key(8);
+        let mut random = [0_u8; MIN_ANNOUNCEMENT_LEN];
+        let (mut found, mut filter_passed_then_rejected) = (0, 0);
+
+        for case in 0..600_u32 {
+            let mut announcement = match case % 6 {
+                0 => {
+                    send_payment(conformant.view_public_key(), &outputs(1 + case % 4))
+                        .unwrap()
+                        .announcement
+                }
+                1 => {
+                    send_payment(other.view_public_key(), &outputs(1))
+                        .unwrap()
+                        .announcement
+                }
+                2 => {
+                    let mut a = send_payment(conformant.view_public_key(), &outputs(1))
+                        .unwrap()
+                        .announcement;
+                    a[(case as usize * 131) % KEM_CIPHERTEXT_LEN] ^= 1 << (case % 8);
+                    a
+                }
+                3 => {
+                    account_secret::fill_random(&mut random).unwrap();
+                    random.to_vec()
+                }
+                4 => {
+                    let mut a = send_payment(other.view_public_key(), &outputs(1))
+                        .unwrap()
+                        .announcement;
+                    let tag = candidate_tag(&fast_key, &a);
+                    a[KEM_CIPHERTEXT_LEN..PORTAL_RECORD_LEN].copy_from_slice(&tag);
+                    a
+                }
+                _ => {
+                    let mut a = send_payment(conformant.view_public_key(), &outputs(1))
+                        .unwrap()
+                        .announcement;
+                    // The lowest bit of a `u` coefficient: decryption still
+                    // gives the same message, re-encryption no longer matches.
+                    a[(case as usize * 44) % (4 * 352)] ^= 1;
+                    a
+                }
+            };
+            if case % 6 == 3 && case % 12 == 3 {
+                announcement.truncate(MIN_ANNOUNCEMENT_LEN);
+            }
+
+            let expected = conformant.scan_announcement(&announcement).unwrap();
+            assert_eq!(
+                fast_key.scan_announcement(&announcement).unwrap(),
+                expected,
+                "case {case}"
+            );
+            assert_eq!(expected.is_some(), case % 6 == 0, "case {case}");
+            if expected.is_some() {
+                found += 1;
+            }
+            if expected.is_none()
+                && candidate_tag(&fast_key, &announcement) == posted_tag(&announcement)
+            {
+                filter_passed_then_rejected += 1;
+            }
+        }
+        assert_eq!(found, 100);
+        // Every crafted-tag case and almost every perturbed ciphertext pass the
+        // filter and are then rejected by full decapsulation.
+        assert!(
+            filter_passed_then_rejected >= 190,
+            "{filter_passed_then_rejected}"
+        );
+
+        conformant.set_scan_mode(ScanMode::Fast);
+        conformant.set_scan_mode(ScanMode::Conformant);
+        assert_eq!(conformant.scan_mode(), ScanMode::Conformant);
+    }
+
+    #[test]
+    fn fast_mode_scans_portal_records_like_conformant_mode() {
+        let conformant = view_key(9);
+        let mut fast_key = view_key(9);
+        fast_key.set_scan_mode(ScanMode::Fast);
+        let other = view_key(10);
+        for case in 0..60 {
+            let recipient = if case % 2 == 0 { &conformant } else { &other };
+            let mut record = send_portal_record(recipient.view_public_key())
+                .unwrap()
+                .portal_record;
+            if case % 3 == 0 {
+                record[case * 17] ^= 1;
+            }
+            assert_eq!(
+                fast_key.scan_portal_record(&record),
+                conformant.scan_portal_record(&record),
+                "case {case}"
+            );
         }
     }
 }

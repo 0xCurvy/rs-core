@@ -970,8 +970,10 @@ dependencies = [
  "getrandom 0.2.17",
  "hkdf",
  "hmac",
+ "hybrid-array",
  "libcrux-ml-kem",
  "ml-kem",
+ "module-lattice",
  "num-bigint 0.5.1",
  "pso-poseidon",
  "rayon",
@@ -1867,6 +1869,7 @@ dependencies = [
  "ctutils",
  "hybrid-array",
  "num-traits",
+ "zeroize",
 ]
 
 [[package]]
