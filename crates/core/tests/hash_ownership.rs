@@ -1,6 +1,7 @@
 //! Hash note ownership against `testdata/hash_ownership_vectors.json`
 //! (WebCrypto and circomlibjs values), plus round trips, input checks and the
 //! payer and recipient agreeing on delivered note ids.
+#![allow(deprecated)]
 
 use curvy_core::account_secret::AccountSecret;
 use curvy_core::field::{FIELD_MODULUS_DEC, Fr, fr_from_dec, fr_to_be_32, fr_to_dec};

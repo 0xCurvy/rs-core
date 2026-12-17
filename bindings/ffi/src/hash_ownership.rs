@@ -6,6 +6,7 @@
 //! below the BN254 order; key bytes are 32-byte big-endian [`CurvyBytes`] (free
 //! with `curvy_bytes_free`, which erases them). String outputs are freed with
 //! `curvy_string_free`, which erases them.
+#![allow(deprecated)]
 
 use std::ffi::c_char;
 

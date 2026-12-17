@@ -31,7 +31,9 @@ candidates could break APIs from one candidate to the next.
 - `@0xcurvy/rs-core-wasm`: the `MlKem1024ViewKey` class, `mlkem1024SendPayment`, `mlkem1024SendPortalRecord` and `mlkem1024ViewPublicKeyHash`, built with `mlkem-fast-scan`.
 - C ABI: `curvy_mlkem1024_*` functions and `CurvyMlKem1024ScanMode`.
 - `AccountSecret::spend_secret`: the 240-bit spend secret, HKDF label `spend-secret`.
-- `curvy_core::hash_ownership`: `SpendSecret` (`pk_hash`, `nullifier_key`), `NullifierKey` (`nullifier`), `owner_hash`, `note_id`, `domain_tag` and `domain_tags` over circomlib Poseidon on BN254.
+- `curvy_core::protocol::hash_ownership`: `SpendSecret` (`pk_hash`, `nullifier_key`), `NullifierKey` (`nullifier`), `owner_hash`, `note_id`, `domain_tag` and `domain_tags` over circomlib Poseidon, generic over the sealed `ProtocolField`.
+- `curvy_core::bls12_381::hash_ownership` (feature `poseidon-bls12-381`): the same items at the BLS12-381 scalar field.
+- `curvy_core::hash_ownership`: the same items at BN254.
 - `hash_ownership::delivered_note`: the shared secret, owner hash and note id of a delivered output from its note secret.
 - `mlkem_delivery::ChannelKey`: lookup tags, 24-byte tagged outputs (`send_tagged_output`, `open_tagged_output`) and re-keys (`send_rekey`, `open_rekey`).
 - `SentPayment::channel_key`, `ReceivedPayment::channel_key` and `MlKem1024ViewKey::self_channel_key`.
@@ -140,8 +142,9 @@ candidates could break APIs from one candidate to the next.
 
 ### Changed
 
+- `hash_ownership::{SpendSecret, NullifierKey, DomainTags, DeliveredNote}` are aliases of the generic types at BN254; `InvalidFieldElement` reads "bytes are not a canonical big-endian field element".
 - Deprecate the BN254 `curvy-core` modules `field`, `babyjubjub`, `poseidon`, `eddsa`, `note`,
-  `cipher`, `calldata`, `imt`, `witness` and `stealth`, and the root `Fr`, `poseidon` and `NOTES_*`
+  `cipher`, `calldata`, `imt`, `witness`, `stealth` and `hash_ownership`, and the root `Fr`, `poseidon` and `NOTES_*`
   re-exports; removed in a future release.
 - Deprecate `curvy_witness::{WitnessGraph, WitnessWorkspace}`, `sage::SageGraph` and
   `wire::FIELD_BN254_FR`; use the `bls12_381` types and `wire::FIELD_BLS12_381_FR`.

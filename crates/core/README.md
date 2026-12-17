@@ -178,13 +178,16 @@ note id on chain.
 
 ## Hash note ownership
 
-`hash_ownership` owns notes by `pkHash = Poseidon(SK_DOMAIN, sk)` over BN254.
+`protocol::hash_ownership` owns notes by `pkHash = Poseidon(SK_DOMAIN, sk)` over a
+`ProtocolField`. `bls12_381::hash_ownership` (feature `poseidon-bls12-381`) is its
+BLS12-381 instance; `hash_ownership` is its BN254 instance and is deprecated.
 `SpendSecret` holds `sk`, `NullifierKey` holds `nk = Poseidon(NK_DOMAIN, sk)`;
 both are erased on drop. `owner_hash` and `note_id` build a note's commitments,
 and `delivered_note` reads a delivery's 240-bit note secret as `sharedSecret`
 and returns the owner hash and note id to compare with the chain.
 
 ```rust
+# #![allow(deprecated)]
 use curvy_core::account_secret::AccountSecret;
 use curvy_core::field::Fr;
 use curvy_core::hash_ownership::{SpendSecret, delivered_note};

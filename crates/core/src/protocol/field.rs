@@ -61,6 +61,10 @@ pub trait ProtocolField: PrimeField<BigInt = BigInt<4>> + sealed::Sealed {
     /// leaf is zero.
     #[doc(hidden)]
     fn zero_root_table() -> &'static [Self];
+
+    /// The five hash-ownership domain tags of this field.
+    #[doc(hidden)]
+    fn hash_ownership_tags() -> &'static super::hash_ownership::DomainTags<Self>;
 }
 
 /// Failure to parse a decimal field element.
@@ -377,6 +381,12 @@ impl ProtocolField for ark_bn254::Fr {
     fn zero_root_table() -> &'static [Self] {
         &BN254_ZERO_ROOTS
     }
+
+    fn hash_ownership_tags() -> &'static super::hash_ownership::DomainTags<Self> {
+        static TAGS: std::sync::LazyLock<super::hash_ownership::DomainTags<ark_bn254::Fr>> =
+            std::sync::LazyLock::new(super::hash_ownership::DomainTags::compute);
+        &TAGS
+    }
 }
 
 // ── BLS12-381 ───────────────────────────────────────────────────────────────────
@@ -440,6 +450,12 @@ mod bls12_381 {
 
         fn zero_root_table() -> &'static [Self] {
             &ZERO_ROOTS
+        }
+
+        fn hash_ownership_tags() -> &'static crate::protocol::hash_ownership::DomainTags<Self> {
+            static TAGS: std::sync::LazyLock<crate::protocol::hash_ownership::DomainTags<Fq>> =
+                std::sync::LazyLock::new(crate::protocol::hash_ownership::DomainTags::compute);
+            &TAGS
         }
     }
 }

@@ -324,406 +324,6 @@ enum CurvyStatus curvy_account_secret_english_wordlist(char **out);
 enum CurvyStatus curvy_account_secret_english_words_by_prefix(const char *prefix, char **out);
 
 /**
- * Builds the account's spend secret from an account secret handle.
- * # Safety
- * `out` points to writable handle storage.
- */
-enum CurvyStatus curvy_spend_secret_from_account_secret(uint64_t account_secret, uint64_t *out);
-
-/**
- * Imports a spend secret from a canonical 32-byte big-endian field element;
- * returns `InvalidArgument` for any other bytes. The caller owns `bytes` and
- * should erase them after return.
- * # Safety
- * `bytes` is readable for `len` bytes; `out` points to writable handle storage.
- */
-enum CurvyStatus curvy_spend_secret_from_bytes(const uint8_t *bytes, uintptr_t len, uint64_t *out);
-
-/**
- * Erases and frees a spend secret after its active operation completes.
- */
-enum CurvyStatus curvy_spend_secret_free(uint64_t handle);
-
-/**
- * Writes the spend secret as 32 big-endian bytes, the private witness of a
- * spend proof. `curvy_bytes_free` erases the output.
- * # Safety
- * `out` points to writable `CurvyBytes`. Free output with `curvy_bytes_free`.
- */
-enum CurvyStatus curvy_spend_secret_to_bytes(uint64_t handle, struct CurvyBytes *out);
-
-/**
- * Writes `pkHash = Poseidon(SK_DOMAIN, sk)` as a decimal string.
- * # Safety
- * `out` points to writable string-pointer storage. Free output with
- * `curvy_string_free`.
- */
-enum CurvyStatus curvy_spend_secret_pk_hash(uint64_t handle, char **out);
-
-/**
- * Builds the nullifier key `nk = Poseidon(NK_DOMAIN, sk)` and writes its handle.
- * # Safety
- * `out` points to writable handle storage.
- */
-enum CurvyStatus curvy_spend_secret_nullifier_key(uint64_t handle, uint64_t *out);
-
-/**
- * Imports a nullifier key from a canonical 32-byte big-endian field element;
- * returns `InvalidArgument` for any other bytes. The caller owns `bytes` and
- * should erase them after return.
- * # Safety
- * `bytes` is readable for `len` bytes; `out` points to writable handle storage.
- */
-enum CurvyStatus curvy_nullifier_key_from_bytes(const uint8_t *bytes, uintptr_t len, uint64_t *out);
-
-/**
- * Erases and frees a nullifier key after its active operation completes.
- */
-enum CurvyStatus curvy_nullifier_key_free(uint64_t handle);
-
-/**
- * Writes the nullifier key as 32 big-endian bytes, for a viewing-key export.
- * `curvy_bytes_free` erases the output.
- * # Safety
- * `out` points to writable `CurvyBytes`. Free output with `curvy_bytes_free`.
- */
-enum CurvyStatus curvy_nullifier_key_to_bytes(uint64_t handle, struct CurvyBytes *out);
-
-/**
- * Writes `nullifier = Poseidon(NULLIFIER_DOMAIN, nk, noteId)` as a decimal
- * string, from a canonical decimal note id.
- * # Safety
- * `note_id` is a NUL-terminated UTF-8 decimal string; `out` points to writable
- * string-pointer storage. Free output with `curvy_string_free`.
- */
-enum CurvyStatus curvy_nullifier_key_nullifier(uint64_t handle, const char *note_id, char **out);
-
-/**
- * Writes the five BN254 domain tags as a JSON array of decimal strings:
- * `[spendSecret, nullifierKey, owner, noteId, nullifier]`.
- * # Safety
- * `out` points to writable string-pointer storage. Free output with
- * `curvy_string_free`.
- */
-enum CurvyStatus curvy_hash_ownership_domain_tags(char **out);
-
-/**
- * Writes `ownerHash = Poseidon(OWNER_DOMAIN, pkHash, sharedSecret)` from
- * canonical decimal field elements.
- * # Safety
- * The inputs are NUL-terminated UTF-8 decimal strings; `out` points to
- * writable string-pointer storage. Free output with `curvy_string_free`.
- */
-enum CurvyStatus curvy_hash_ownership_owner_hash(const char *pk_hash,
-                                                 const char *shared_secret,
-                                                 char **out);
-
-/**
- * Writes `noteId = Poseidon(NOTE_ID_DOMAIN, ownerHash, amount, token)` from
- * canonical decimal field elements.
- * # Safety
- * The inputs are NUL-terminated UTF-8 decimal strings; `out` points to
- * writable string-pointer storage. Free output with `curvy_string_free`.
- */
-enum CurvyStatus curvy_hash_ownership_note_id(const char *owner_hash,
-                                              const char *amount,
-                                              const char *token,
-                                              char **out);
-
-/**
- * Writes `[sharedSecret, ownerHash, noteId]` as decimal strings for an output
- * delivered to the holder of `pk_hash`: `note_secret` is the 32-byte note
- * secret of a delivery (first two bytes zero), `amount` its decimal amount
- * below 2^128 and `token` the token's canonical decimal field element. A
- * received output is a note only when `noteId` equals the note id on chain.
- * # Safety
- * `pk_hash`, `amount` and `token` are NUL-terminated UTF-8 decimal strings;
- * `note_secret` is readable for `len` bytes; `out` points to writable
- * string-pointer storage. Free output with `curvy_string_free`.
- */
-enum CurvyStatus curvy_hash_ownership_delivered_note(const char *pk_hash,
-                                                     const uint8_t *note_secret,
-                                                     uintptr_t len,
-                                                     const char *amount,
-                                                     const char *token,
-                                                     char **out);
-
-/**
- * Builds a view key from a 64-byte ML-KEM seed `d ‖ z`. The caller owns
- * `seed` and should erase it after return.
- * # Safety
- * `seed` is readable for `len` bytes; `out` points to writable handle storage.
- */
-enum CurvyStatus curvy_mlkem1024_view_key_from_view_key_seed(const uint8_t *seed,
-                                                             uintptr_t len,
-                                                             uint64_t *out);
-
-/**
- * Builds the view key of `key_version` from an account secret handle.
- * # Safety
- * `out` points to writable handle storage.
- */
-enum CurvyStatus curvy_mlkem1024_view_key_from_account_secret(uint64_t account_secret,
-                                                              uint32_t key_version,
-                                                              uint64_t *out);
-
-/**
- * Erases and frees a view key after its active operation completes.
- */
-enum CurvyStatus curvy_mlkem1024_view_key_free(uint64_t handle);
-
-/**
- * Sets how a view key scans. Both modes accept the same announcements.
- */
-enum CurvyStatus curvy_mlkem1024_view_key_set_scan_mode(uint64_t handle,
-                                                        enum CurvyMlKem1024ScanMode mode);
-
-/**
- * Writes how a view key scans.
- * # Safety
- * `out` points to writable `CurvyMlKem1024ScanMode` storage.
- */
-enum CurvyStatus curvy_mlkem1024_view_key_scan_mode(uint64_t handle,
-                                                    enum CurvyMlKem1024ScanMode *out);
-
-/**
- * Writes the 1568-byte view public key payers send to.
- * # Safety
- * `out` points to writable `CurvyBytes`. Free output with `curvy_bytes_free`.
- */
-enum CurvyStatus curvy_mlkem1024_view_key_view_public_key(uint64_t handle, struct CurvyBytes *out);
-
-/**
- * Writes the 32-byte key of the view key's self channel, for the account's
- * own outputs. `curvy_bytes_free` erases the output.
- * # Safety
- * `out` points to writable `CurvyBytes`. Free output with `curvy_bytes_free`.
- */
-enum CurvyStatus curvy_mlkem1024_view_key_self_channel_key(uint64_t handle, struct CurvyBytes *out);
-
-/**
- * Writes SHA3-256 of the view public key (FIPS 203 `H(ek)`), 32 bytes.
- * # Safety
- * `out` points to writable `CurvyBytes`. Free output with `curvy_bytes_free`.
- */
-enum CurvyStatus curvy_mlkem1024_view_key_view_public_key_hash(uint64_t handle,
-                                                               struct CurvyBytes *out);
-
-/**
- * Scans one announcement. Writes `[]` when it is not addressed to this view
- * key, else `[channelKey, amount, tokenId, noteSecret, …]`: the key of the
- * channel it opens, then three strings per output. Returns `InvalidArgument`
- * when its length is not `1576 + 16·n`, n ≥ 1.
- * # Safety
- * `announcement` is readable for `len` bytes; `out` points to writable
- * string-pointer storage. Free output with `curvy_string_free`.
- */
-enum CurvyStatus curvy_mlkem1024_view_key_scan_announcement(uint64_t handle,
-                                                            const uint8_t *announcement,
-                                                            uintptr_t len,
-                                                            char **out);
-
-/**
- * Scans a page of `count` announcements laid end to end in `data`, the
- * length of each given in `lengths`. Writes `[index, channelKey, outputCount,
- * amount, tokenId, noteSecret, …]` for each match, in page order. Announcements with
- * an invalid length are skipped; `lengths` must sum to `data_len`.
- * # Safety
- * `data` is readable for `data_len` bytes and `lengths` for `count` values;
- * `out` points to writable string-pointer storage. Free output with
- * `curvy_string_free`.
- */
-enum CurvyStatus curvy_mlkem1024_view_key_scan_announcements(uint64_t handle,
-                                                             const uint8_t *data,
-                                                             uintptr_t data_len,
-                                                             const uintptr_t *lengths,
-                                                             uintptr_t count,
-                                                             char **out);
-
-/**
- * Scans one 1576-byte portal record. Writes the 32-byte portal owner
- * blinding when the record is addressed to this view key, else 0 bytes.
- * # Safety
- * `portal_record` is readable for `len` bytes; `out` points to writable
- * `CurvyBytes`. Free output with `curvy_bytes_free`.
- */
-enum CurvyStatus curvy_mlkem1024_view_key_scan_portal_record(uint64_t handle,
-                                                             const uint8_t *portal_record,
-                                                             uintptr_t len,
-                                                             struct CurvyBytes *out);
-
-/**
- * Scans a page of 1576-byte portal records laid end to end in `data`.
- * Writes `[index, portalOwnerBlinding, …]` for each match, in page order.
- * # Safety
- * `data` is readable for `data_len` bytes, a multiple of 1576; `out` points to
- * writable string-pointer storage. Free output with `curvy_string_free`.
- */
-enum CurvyStatus curvy_mlkem1024_view_key_scan_portal_records(uint64_t handle,
-                                                              const uint8_t *data,
-                                                              uintptr_t data_len,
-                                                              char **out);
-
-/**
- * Encapsulates to a recipient's 1568-byte view public key and builds an
- * announcement. `amounts` is a JSON array of decimal strings and `token_ids`
- * holds one id per amount. Writes the announcement to `out_announcement`, the
- * 32-byte note secret of each output, concatenated, to `out_note_secrets`, and
- * the 32-byte key of the channel it opens to `out_channel_key`.
- * # Safety
- * `view_public_key` is readable for `view_public_key_len` bytes; `amounts` is
- * NUL-terminated UTF-8; `token_ids` is readable for `token_ids_len` values;
- * the outputs point to writable `CurvyBytes`. Free outputs with
- * `curvy_bytes_free`.
- */
-enum CurvyStatus curvy_mlkem1024_send_payment(const uint8_t *view_public_key,
-                                              uintptr_t view_public_key_len,
-                                              const char *amounts,
-                                              const uint32_t *token_ids,
-                                              uintptr_t token_ids_len,
-                                              struct CurvyBytes *out_announcement,
-                                              struct CurvyBytes *out_note_secrets,
-                                              struct CurvyBytes *out_channel_key);
-
-/**
- * Encapsulates to a recipient's 1568-byte view public key and builds a
- * 1576-byte portal record. Writes the record to `out_portal_record` and the
- * 32-byte portal owner blinding to `out_portal_owner_blinding`.
- * # Safety
- * `view_public_key` is readable for `len` bytes; the outputs point to writable
- * `CurvyBytes`. Free outputs with `curvy_bytes_free`.
- */
-enum CurvyStatus curvy_mlkem1024_send_portal_record(const uint8_t *view_public_key,
-                                                    uintptr_t len,
-                                                    struct CurvyBytes *out_portal_record,
-                                                    struct CurvyBytes *out_portal_owner_blinding);
-
-/**
- * Writes SHA3-256 of a 1568-byte view public key (FIPS 203 `H(ek)`) after the
- * FIPS 203 encapsulation key check; returns `InvalidArgument` when it fails.
- * # Safety
- * `view_public_key` is readable for `len` bytes; `out` points to writable
- * `CurvyBytes`. Free output with `curvy_bytes_free`.
- */
-enum CurvyStatus curvy_mlkem1024_view_public_key_hash(const uint8_t *view_public_key,
-                                                      uintptr_t len,
-                                                      struct CurvyBytes *out);
-
-/**
- * Imports a 32-byte channel key. The caller owns `bytes` and should erase
- * them after return.
- * # Safety
- * `bytes` is readable for `len` bytes; `out` points to writable handle storage.
- */
-enum CurvyStatus curvy_mlkem1024_channel_key_from_bytes(const uint8_t *bytes,
-                                                        uintptr_t len,
-                                                        uint64_t *out);
-
-/**
- * Erases and frees a channel key after its active operation completes.
- */
-enum CurvyStatus curvy_mlkem1024_channel_key_free(uint64_t handle);
-
-/**
- * Writes the 32 key bytes, for storage. `curvy_bytes_free` erases the output.
- * # Safety
- * `out` points to writable `CurvyBytes`. Free output with `curvy_bytes_free`.
- */
-enum CurvyStatus curvy_mlkem1024_channel_key_to_bytes(uint64_t handle, struct CurvyBytes *out);
-
-/**
- * Writes the 8-byte lookup tag of `payment_index`.
- * # Safety
- * `out` points to writable `CurvyBytes`. Free output with `curvy_bytes_free`.
- */
-enum CurvyStatus curvy_mlkem1024_channel_key_lookup_tag(uint64_t handle,
-                                                        uint32_t payment_index,
-                                                        struct CurvyBytes *out);
-
-/**
- * Writes the 8-byte lookup tags of up to `count` payment indexes from
- * `first_index`, concatenated in index order; the window stops at index
- * `UINT32_MAX`. Returns `InvalidArgument` when `count` is above 65536.
- * # Safety
- * `out` points to writable `CurvyBytes`. Free output with `curvy_bytes_free`.
- */
-enum CurvyStatus curvy_mlkem1024_channel_key_lookup_tags(uint64_t handle,
-                                                         uint32_t first_index,
-                                                         uint32_t count,
-                                                         struct CurvyBytes *out);
-
-/**
- * Builds the 24-byte tagged output at `payment_index` for a decimal `amount`
- * below 2^96 and `token_id`. Writes it to `out_tagged_output` and its 32-byte
- * note secret to `out_note_secret`.
- * # Safety
- * `amount` is NUL-terminated UTF-8; the outputs point to writable
- * `CurvyBytes`. Free outputs with `curvy_bytes_free`.
- */
-enum CurvyStatus curvy_mlkem1024_channel_key_send_tagged_output(uint64_t handle,
-                                                                uint32_t payment_index,
-                                                                const char *amount,
-                                                                uint32_t token_id,
-                                                                struct CurvyBytes *out_tagged_output,
-                                                                struct CurvyBytes *out_note_secret);
-
-/**
- * Opens a 24-byte tagged output as the one at `payment_index`. Writes `[]`
- * when its lookup tag is not that index's tag, else `[amount, tokenId,
- * noteSecret]`.
- * # Safety
- * `tagged_output` is readable for `len` bytes; `out` points to writable
- * string-pointer storage. Free output with `curvy_string_free`.
- */
-enum CurvyStatus curvy_mlkem1024_channel_key_open_tagged_output(uint64_t handle,
-                                                                uint32_t payment_index,
-                                                                const uint8_t *tagged_output,
-                                                                uintptr_t len,
-                                                                char **out);
-
-/**
- * Builds a re-key at `payment_index`: that index's lookup tag, then an
- * announcement to the recipient's 1568-byte view public key. `amounts` is a
- * JSON array of decimal strings and `token_ids` holds one id per amount.
- * Writes the re-key to `out_rekey`, the 32-byte note secret of each output,
- * concatenated, to `out_note_secrets`, and the 32-byte channel key that
- * replaces this one to `out_channel_key`.
- * # Safety
- * `view_public_key` is readable for `view_public_key_len` bytes; `amounts` is
- * NUL-terminated UTF-8; `token_ids` is readable for `token_ids_len` values;
- * the outputs point to writable `CurvyBytes`. Free outputs with
- * `curvy_bytes_free`.
- */
-enum CurvyStatus curvy_mlkem1024_channel_key_send_rekey(uint64_t handle,
-                                                        uint32_t payment_index,
-                                                        const uint8_t *view_public_key,
-                                                        uintptr_t view_public_key_len,
-                                                        const char *amounts,
-                                                        const uint32_t *token_ids,
-                                                        uintptr_t token_ids_len,
-                                                        struct CurvyBytes *out_rekey,
-                                                        struct CurvyBytes *out_note_secrets,
-                                                        struct CurvyBytes *out_channel_key);
-
-/**
- * Opens a re-key as the one at `payment_index` with the recipient's view key
- * handle. Writes `[]` when its lookup tag is not that index's tag or it is not
- * addressed to the view key, else `[channelKey, amount, tokenId, noteSecret,
- * …]`: the channel key that replaces this one, then three strings per output.
- * Returns `InvalidArgument` when its length is not `1584 + 16·n`, n ≥ 1.
- * # Safety
- * `rekey` is readable for `len` bytes; `out` points to writable string-pointer
- * storage. Free output with `curvy_string_free`.
- */
-enum CurvyStatus curvy_mlkem1024_channel_key_open_rekey(uint64_t handle,
-                                                        uint64_t view_key,
-                                                        uint32_t payment_index,
-                                                        const uint8_t *rekey,
-                                                        uintptr_t len,
-                                                        char **out);
-
-/**
- * Imports a 32-byte seed. The caller owns the input and may wipe it after return.
  * Poseidon hash of 1 to 16 field elements, as a decimal.
  *
  * Every input is a canonical decimal below the scalar modulus.
@@ -2476,6 +2076,405 @@ enum CurvyStatus curvy_frontier_build_bound_pending_commitment(uint64_t handle,
 CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_frontier_next_leaf_frontier")
 enum CurvyStatus curvy_frontier_next_leaf_frontier(uint64_t handle,
                                                    struct CurvyBytes *out);
+
+/**
+ * Builds the account's spend secret from an account secret handle.
+ * # Safety
+ * `out` points to writable handle storage.
+ */
+enum CurvyStatus curvy_spend_secret_from_account_secret(uint64_t account_secret, uint64_t *out);
+
+/**
+ * Imports a spend secret from a canonical 32-byte big-endian field element;
+ * returns `InvalidArgument` for any other bytes. The caller owns `bytes` and
+ * should erase them after return.
+ * # Safety
+ * `bytes` is readable for `len` bytes; `out` points to writable handle storage.
+ */
+enum CurvyStatus curvy_spend_secret_from_bytes(const uint8_t *bytes, uintptr_t len, uint64_t *out);
+
+/**
+ * Erases and frees a spend secret after its active operation completes.
+ */
+enum CurvyStatus curvy_spend_secret_free(uint64_t handle);
+
+/**
+ * Writes the spend secret as 32 big-endian bytes, the private witness of a
+ * spend proof. `curvy_bytes_free` erases the output.
+ * # Safety
+ * `out` points to writable `CurvyBytes`. Free output with `curvy_bytes_free`.
+ */
+enum CurvyStatus curvy_spend_secret_to_bytes(uint64_t handle, struct CurvyBytes *out);
+
+/**
+ * Writes `pkHash = Poseidon(SK_DOMAIN, sk)` as a decimal string.
+ * # Safety
+ * `out` points to writable string-pointer storage. Free output with
+ * `curvy_string_free`.
+ */
+enum CurvyStatus curvy_spend_secret_pk_hash(uint64_t handle, char **out);
+
+/**
+ * Builds the nullifier key `nk = Poseidon(NK_DOMAIN, sk)` and writes its handle.
+ * # Safety
+ * `out` points to writable handle storage.
+ */
+enum CurvyStatus curvy_spend_secret_nullifier_key(uint64_t handle, uint64_t *out);
+
+/**
+ * Imports a nullifier key from a canonical 32-byte big-endian field element;
+ * returns `InvalidArgument` for any other bytes. The caller owns `bytes` and
+ * should erase them after return.
+ * # Safety
+ * `bytes` is readable for `len` bytes; `out` points to writable handle storage.
+ */
+enum CurvyStatus curvy_nullifier_key_from_bytes(const uint8_t *bytes, uintptr_t len, uint64_t *out);
+
+/**
+ * Erases and frees a nullifier key after its active operation completes.
+ */
+enum CurvyStatus curvy_nullifier_key_free(uint64_t handle);
+
+/**
+ * Writes the nullifier key as 32 big-endian bytes, for a viewing-key export.
+ * `curvy_bytes_free` erases the output.
+ * # Safety
+ * `out` points to writable `CurvyBytes`. Free output with `curvy_bytes_free`.
+ */
+enum CurvyStatus curvy_nullifier_key_to_bytes(uint64_t handle, struct CurvyBytes *out);
+
+/**
+ * Writes `nullifier = Poseidon(NULLIFIER_DOMAIN, nk, noteId)` as a decimal
+ * string, from a canonical decimal note id.
+ * # Safety
+ * `note_id` is a NUL-terminated UTF-8 decimal string; `out` points to writable
+ * string-pointer storage. Free output with `curvy_string_free`.
+ */
+enum CurvyStatus curvy_nullifier_key_nullifier(uint64_t handle, const char *note_id, char **out);
+
+/**
+ * Writes the five BN254 domain tags as a JSON array of decimal strings:
+ * `[spendSecret, nullifierKey, owner, noteId, nullifier]`.
+ * # Safety
+ * `out` points to writable string-pointer storage. Free output with
+ * `curvy_string_free`.
+ */
+enum CurvyStatus curvy_hash_ownership_domain_tags(char **out);
+
+/**
+ * Writes `ownerHash = Poseidon(OWNER_DOMAIN, pkHash, sharedSecret)` from
+ * canonical decimal field elements.
+ * # Safety
+ * The inputs are NUL-terminated UTF-8 decimal strings; `out` points to
+ * writable string-pointer storage. Free output with `curvy_string_free`.
+ */
+enum CurvyStatus curvy_hash_ownership_owner_hash(const char *pk_hash,
+                                                 const char *shared_secret,
+                                                 char **out);
+
+/**
+ * Writes `noteId = Poseidon(NOTE_ID_DOMAIN, ownerHash, amount, token)` from
+ * canonical decimal field elements.
+ * # Safety
+ * The inputs are NUL-terminated UTF-8 decimal strings; `out` points to
+ * writable string-pointer storage. Free output with `curvy_string_free`.
+ */
+enum CurvyStatus curvy_hash_ownership_note_id(const char *owner_hash,
+                                              const char *amount,
+                                              const char *token,
+                                              char **out);
+
+/**
+ * Writes `[sharedSecret, ownerHash, noteId]` as decimal strings for an output
+ * delivered to the holder of `pk_hash`: `note_secret` is the 32-byte note
+ * secret of a delivery (first two bytes zero), `amount` its decimal amount
+ * below 2^128 and `token` the token's canonical decimal field element. A
+ * received output is a note only when `noteId` equals the note id on chain.
+ * # Safety
+ * `pk_hash`, `amount` and `token` are NUL-terminated UTF-8 decimal strings;
+ * `note_secret` is readable for `len` bytes; `out` points to writable
+ * string-pointer storage. Free output with `curvy_string_free`.
+ */
+enum CurvyStatus curvy_hash_ownership_delivered_note(const char *pk_hash,
+                                                     const uint8_t *note_secret,
+                                                     uintptr_t len,
+                                                     const char *amount,
+                                                     const char *token,
+                                                     char **out);
+
+/**
+ * Builds a view key from a 64-byte ML-KEM seed `d ‖ z`. The caller owns
+ * `seed` and should erase it after return.
+ * # Safety
+ * `seed` is readable for `len` bytes; `out` points to writable handle storage.
+ */
+enum CurvyStatus curvy_mlkem1024_view_key_from_view_key_seed(const uint8_t *seed,
+                                                             uintptr_t len,
+                                                             uint64_t *out);
+
+/**
+ * Builds the view key of `key_version` from an account secret handle.
+ * # Safety
+ * `out` points to writable handle storage.
+ */
+enum CurvyStatus curvy_mlkem1024_view_key_from_account_secret(uint64_t account_secret,
+                                                              uint32_t key_version,
+                                                              uint64_t *out);
+
+/**
+ * Erases and frees a view key after its active operation completes.
+ */
+enum CurvyStatus curvy_mlkem1024_view_key_free(uint64_t handle);
+
+/**
+ * Sets how a view key scans. Both modes accept the same announcements.
+ */
+enum CurvyStatus curvy_mlkem1024_view_key_set_scan_mode(uint64_t handle,
+                                                        enum CurvyMlKem1024ScanMode mode);
+
+/**
+ * Writes how a view key scans.
+ * # Safety
+ * `out` points to writable `CurvyMlKem1024ScanMode` storage.
+ */
+enum CurvyStatus curvy_mlkem1024_view_key_scan_mode(uint64_t handle,
+                                                    enum CurvyMlKem1024ScanMode *out);
+
+/**
+ * Writes the 1568-byte view public key payers send to.
+ * # Safety
+ * `out` points to writable `CurvyBytes`. Free output with `curvy_bytes_free`.
+ */
+enum CurvyStatus curvy_mlkem1024_view_key_view_public_key(uint64_t handle, struct CurvyBytes *out);
+
+/**
+ * Writes the 32-byte key of the view key's self channel, for the account's
+ * own outputs. `curvy_bytes_free` erases the output.
+ * # Safety
+ * `out` points to writable `CurvyBytes`. Free output with `curvy_bytes_free`.
+ */
+enum CurvyStatus curvy_mlkem1024_view_key_self_channel_key(uint64_t handle, struct CurvyBytes *out);
+
+/**
+ * Writes SHA3-256 of the view public key (FIPS 203 `H(ek)`), 32 bytes.
+ * # Safety
+ * `out` points to writable `CurvyBytes`. Free output with `curvy_bytes_free`.
+ */
+enum CurvyStatus curvy_mlkem1024_view_key_view_public_key_hash(uint64_t handle,
+                                                               struct CurvyBytes *out);
+
+/**
+ * Scans one announcement. Writes `[]` when it is not addressed to this view
+ * key, else `[channelKey, amount, tokenId, noteSecret, …]`: the key of the
+ * channel it opens, then three strings per output. Returns `InvalidArgument`
+ * when its length is not `1576 + 16·n`, n ≥ 1.
+ * # Safety
+ * `announcement` is readable for `len` bytes; `out` points to writable
+ * string-pointer storage. Free output with `curvy_string_free`.
+ */
+enum CurvyStatus curvy_mlkem1024_view_key_scan_announcement(uint64_t handle,
+                                                            const uint8_t *announcement,
+                                                            uintptr_t len,
+                                                            char **out);
+
+/**
+ * Scans a page of `count` announcements laid end to end in `data`, the
+ * length of each given in `lengths`. Writes `[index, channelKey, outputCount,
+ * amount, tokenId, noteSecret, …]` for each match, in page order. Announcements with
+ * an invalid length are skipped; `lengths` must sum to `data_len`.
+ * # Safety
+ * `data` is readable for `data_len` bytes and `lengths` for `count` values;
+ * `out` points to writable string-pointer storage. Free output with
+ * `curvy_string_free`.
+ */
+enum CurvyStatus curvy_mlkem1024_view_key_scan_announcements(uint64_t handle,
+                                                             const uint8_t *data,
+                                                             uintptr_t data_len,
+                                                             const uintptr_t *lengths,
+                                                             uintptr_t count,
+                                                             char **out);
+
+/**
+ * Scans one 1576-byte portal record. Writes the 32-byte portal owner
+ * blinding when the record is addressed to this view key, else 0 bytes.
+ * # Safety
+ * `portal_record` is readable for `len` bytes; `out` points to writable
+ * `CurvyBytes`. Free output with `curvy_bytes_free`.
+ */
+enum CurvyStatus curvy_mlkem1024_view_key_scan_portal_record(uint64_t handle,
+                                                             const uint8_t *portal_record,
+                                                             uintptr_t len,
+                                                             struct CurvyBytes *out);
+
+/**
+ * Scans a page of 1576-byte portal records laid end to end in `data`.
+ * Writes `[index, portalOwnerBlinding, …]` for each match, in page order.
+ * # Safety
+ * `data` is readable for `data_len` bytes, a multiple of 1576; `out` points to
+ * writable string-pointer storage. Free output with `curvy_string_free`.
+ */
+enum CurvyStatus curvy_mlkem1024_view_key_scan_portal_records(uint64_t handle,
+                                                              const uint8_t *data,
+                                                              uintptr_t data_len,
+                                                              char **out);
+
+/**
+ * Encapsulates to a recipient's 1568-byte view public key and builds an
+ * announcement. `amounts` is a JSON array of decimal strings and `token_ids`
+ * holds one id per amount. Writes the announcement to `out_announcement`, the
+ * 32-byte note secret of each output, concatenated, to `out_note_secrets`, and
+ * the 32-byte key of the channel it opens to `out_channel_key`.
+ * # Safety
+ * `view_public_key` is readable for `view_public_key_len` bytes; `amounts` is
+ * NUL-terminated UTF-8; `token_ids` is readable for `token_ids_len` values;
+ * the outputs point to writable `CurvyBytes`. Free outputs with
+ * `curvy_bytes_free`.
+ */
+enum CurvyStatus curvy_mlkem1024_send_payment(const uint8_t *view_public_key,
+                                              uintptr_t view_public_key_len,
+                                              const char *amounts,
+                                              const uint32_t *token_ids,
+                                              uintptr_t token_ids_len,
+                                              struct CurvyBytes *out_announcement,
+                                              struct CurvyBytes *out_note_secrets,
+                                              struct CurvyBytes *out_channel_key);
+
+/**
+ * Encapsulates to a recipient's 1568-byte view public key and builds a
+ * 1576-byte portal record. Writes the record to `out_portal_record` and the
+ * 32-byte portal owner blinding to `out_portal_owner_blinding`.
+ * # Safety
+ * `view_public_key` is readable for `len` bytes; the outputs point to writable
+ * `CurvyBytes`. Free outputs with `curvy_bytes_free`.
+ */
+enum CurvyStatus curvy_mlkem1024_send_portal_record(const uint8_t *view_public_key,
+                                                    uintptr_t len,
+                                                    struct CurvyBytes *out_portal_record,
+                                                    struct CurvyBytes *out_portal_owner_blinding);
+
+/**
+ * Writes SHA3-256 of a 1568-byte view public key (FIPS 203 `H(ek)`) after the
+ * FIPS 203 encapsulation key check; returns `InvalidArgument` when it fails.
+ * # Safety
+ * `view_public_key` is readable for `len` bytes; `out` points to writable
+ * `CurvyBytes`. Free output with `curvy_bytes_free`.
+ */
+enum CurvyStatus curvy_mlkem1024_view_public_key_hash(const uint8_t *view_public_key,
+                                                      uintptr_t len,
+                                                      struct CurvyBytes *out);
+
+/**
+ * Imports a 32-byte channel key. The caller owns `bytes` and should erase
+ * them after return.
+ * # Safety
+ * `bytes` is readable for `len` bytes; `out` points to writable handle storage.
+ */
+enum CurvyStatus curvy_mlkem1024_channel_key_from_bytes(const uint8_t *bytes,
+                                                        uintptr_t len,
+                                                        uint64_t *out);
+
+/**
+ * Erases and frees a channel key after its active operation completes.
+ */
+enum CurvyStatus curvy_mlkem1024_channel_key_free(uint64_t handle);
+
+/**
+ * Writes the 32 key bytes, for storage. `curvy_bytes_free` erases the output.
+ * # Safety
+ * `out` points to writable `CurvyBytes`. Free output with `curvy_bytes_free`.
+ */
+enum CurvyStatus curvy_mlkem1024_channel_key_to_bytes(uint64_t handle, struct CurvyBytes *out);
+
+/**
+ * Writes the 8-byte lookup tag of `payment_index`.
+ * # Safety
+ * `out` points to writable `CurvyBytes`. Free output with `curvy_bytes_free`.
+ */
+enum CurvyStatus curvy_mlkem1024_channel_key_lookup_tag(uint64_t handle,
+                                                        uint32_t payment_index,
+                                                        struct CurvyBytes *out);
+
+/**
+ * Writes the 8-byte lookup tags of up to `count` payment indexes from
+ * `first_index`, concatenated in index order; the window stops at index
+ * `UINT32_MAX`. Returns `InvalidArgument` when `count` is above 65536.
+ * # Safety
+ * `out` points to writable `CurvyBytes`. Free output with `curvy_bytes_free`.
+ */
+enum CurvyStatus curvy_mlkem1024_channel_key_lookup_tags(uint64_t handle,
+                                                         uint32_t first_index,
+                                                         uint32_t count,
+                                                         struct CurvyBytes *out);
+
+/**
+ * Builds the 24-byte tagged output at `payment_index` for a decimal `amount`
+ * below 2^96 and `token_id`. Writes it to `out_tagged_output` and its 32-byte
+ * note secret to `out_note_secret`.
+ * # Safety
+ * `amount` is NUL-terminated UTF-8; the outputs point to writable
+ * `CurvyBytes`. Free outputs with `curvy_bytes_free`.
+ */
+enum CurvyStatus curvy_mlkem1024_channel_key_send_tagged_output(uint64_t handle,
+                                                                uint32_t payment_index,
+                                                                const char *amount,
+                                                                uint32_t token_id,
+                                                                struct CurvyBytes *out_tagged_output,
+                                                                struct CurvyBytes *out_note_secret);
+
+/**
+ * Opens a 24-byte tagged output as the one at `payment_index`. Writes `[]`
+ * when its lookup tag is not that index's tag, else `[amount, tokenId,
+ * noteSecret]`.
+ * # Safety
+ * `tagged_output` is readable for `len` bytes; `out` points to writable
+ * string-pointer storage. Free output with `curvy_string_free`.
+ */
+enum CurvyStatus curvy_mlkem1024_channel_key_open_tagged_output(uint64_t handle,
+                                                                uint32_t payment_index,
+                                                                const uint8_t *tagged_output,
+                                                                uintptr_t len,
+                                                                char **out);
+
+/**
+ * Builds a re-key at `payment_index`: that index's lookup tag, then an
+ * announcement to the recipient's 1568-byte view public key. `amounts` is a
+ * JSON array of decimal strings and `token_ids` holds one id per amount.
+ * Writes the re-key to `out_rekey`, the 32-byte note secret of each output,
+ * concatenated, to `out_note_secrets`, and the 32-byte channel key that
+ * replaces this one to `out_channel_key`.
+ * # Safety
+ * `view_public_key` is readable for `view_public_key_len` bytes; `amounts` is
+ * NUL-terminated UTF-8; `token_ids` is readable for `token_ids_len` values;
+ * the outputs point to writable `CurvyBytes`. Free outputs with
+ * `curvy_bytes_free`.
+ */
+enum CurvyStatus curvy_mlkem1024_channel_key_send_rekey(uint64_t handle,
+                                                        uint32_t payment_index,
+                                                        const uint8_t *view_public_key,
+                                                        uintptr_t view_public_key_len,
+                                                        const char *amounts,
+                                                        const uint32_t *token_ids,
+                                                        uintptr_t token_ids_len,
+                                                        struct CurvyBytes *out_rekey,
+                                                        struct CurvyBytes *out_note_secrets,
+                                                        struct CurvyBytes *out_channel_key);
+
+/**
+ * Opens a re-key as the one at `payment_index` with the recipient's view key
+ * handle. Writes `[]` when its lookup tag is not that index's tag or it is not
+ * addressed to the view key, else `[channelKey, amount, tokenId, noteSecret,
+ * …]`: the channel key that replaces this one, then three strings per output.
+ * Returns `InvalidArgument` when its length is not `1584 + 16·n`, n ≥ 1.
+ * # Safety
+ * `rekey` is readable for `len` bytes; `out` points to writable string-pointer
+ * storage. Free output with `curvy_string_free`.
+ */
+enum CurvyStatus curvy_mlkem1024_channel_key_open_rekey(uint64_t handle,
+                                                        uint64_t view_key,
+                                                        uint32_t payment_index,
+                                                        const uint8_t *rekey,
+                                                        uintptr_t len,
+                                                        char **out);
 
 #ifdef __cplusplus
 }  // extern "C"
