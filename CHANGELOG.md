@@ -11,7 +11,7 @@ candidates could break APIs from one candidate to the next.
 
 - `crates/signet/scripts/build-graph.sh` reads `CIRCOM_PRIME` (`bn128`, the default, or `bls12381`)
   and prints `prime=`. A `bls12381` graph needs a `curvy-signet-ir-builder` with `--prime`
-  (circom-witness-rs after 0.1.2), which `ir-builder.pin` does not name yet.
+  (circom-witness-rs 0.2.0 or later), which `ir-builder.pin` names.
 - `curvy-core` feature `poseidon-bls12-381`: `poseidon_bls12_381::poseidon`, circomlib's Poseidon over
   the BLS12-381 scalar field with the reference script's constants for that field, in fixed-width
   arithmetic. The default `poseidon-optimized` feature uses folded constants and sparse partial-round
