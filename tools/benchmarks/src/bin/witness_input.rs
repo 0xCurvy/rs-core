@@ -1,4 +1,6 @@
 //! Adversarial long-decimal input benchmark through the real graph JSON boundary.
+#![allow(deprecated)]
+
 use curvy_witness::WitnessGraph;
 use sha2::{Digest, Sha256};
 use std::{hint::black_box, time::Instant};

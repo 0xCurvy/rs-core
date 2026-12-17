@@ -1,4 +1,5 @@
 //! Measure one-pass SPARROW proving with a precompiled SAGE program.
+#![allow(deprecated)]
 
 use std::{env, fs, fs::File, time::Instant};
 

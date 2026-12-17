@@ -6,6 +6,7 @@
 //! 2.2.3 computed for each. The smoke script needs circom, node and the builder; this
 //! test needs none of them, so a change to the postcard schema `--ops patched`
 //! decodes, to the exporter or to the evaluator is caught by `cargo test` alone.
+#![allow(deprecated)]
 
 use std::path::{Path, PathBuf};
 

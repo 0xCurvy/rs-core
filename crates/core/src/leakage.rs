@@ -89,6 +89,8 @@ pub const CASES: &[&str] = &[
     "nullifier",
     "delivered_note",
     "channel_tagged_output",
+    #[cfg(feature = "jubjub")]
+    "jubjub_mul_secret",
 ];
 
 /// A view key in fast scan mode and 16 portal records: entries 0 and 2 are
@@ -122,6 +124,7 @@ fn fast_filter_fixture() -> &'static FastFilterFixture {
     })
 }
 
+#[deprecated(note = "BN254 is removed in a future release")]
 pub fn check_poseidon_arities(input: &[u8; 32]) {
     let secret = field::fr_from_be_32_checked(input).unwrap();
     let inputs = zeroize::Zeroizing::new([secret; 16]);
@@ -260,6 +263,15 @@ pub fn run(case: usize, input: &[u8; 96]) -> [u8; 96] {
             let opened = key.open_tagged_output(0, &sent.tagged_output).unwrap();
             output[..24].copy_from_slice(&sent.tagged_output);
             output[32..48].copy_from_slice(&opened.amount.to_be_bytes());
+            None
+        }
+        #[cfg(feature = "jubjub")]
+        18 => {
+            use crate::jubjub::{JubjubPoint, JubjubSecretScalar, secret::ct_fq_to_le_bytes};
+            let key = JubjubSecretScalar::try_from_le_bytes(scalar).unwrap();
+            let point = JubjubPoint::generator().mul_secret(&key);
+            output[..32].copy_from_slice(&ct_fq_to_le_bytes(point.x()));
+            output[32..64].copy_from_slice(&ct_fq_to_le_bytes(point.y()));
             None
         }
         _ => panic!("unknown leakage case"),

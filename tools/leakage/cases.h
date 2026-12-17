@@ -6,7 +6,7 @@ static const char *case_names[] = {
   "sign_seed", "sign_scalar", "blake512", "poseidon_secret", "decimal",
   "owner_hash_decimal", "poseidon_vartime", "mlkem_fast_filter",
   "mlkem_fast_filter_secret", "spend_secret", "nullifier", "delivered_note",
-  "channel_tagged_output"
+  "channel_tagged_output", "jubjub_mul_secret"
 };
 extern void curvy_leakage_run(uint32_t operation, const uint8_t *input, uint8_t *output);
 

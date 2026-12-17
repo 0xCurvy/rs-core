@@ -1,0 +1,163 @@
+//! The aggregator's calldata-bound circuits over the BLS12-381 scalar field:
+//! the calldata binding, and the calldata-bound pending-notes commitment on both
+//! notes-tree forms.
+//!
+//! `bls12381BindCalldata` is a scalar call and speaks decimal strings. The
+//! pending commitment belongs to the trees, which take and return packed
+//! canonical 32-byte fields, so every field it returns is packed; only the
+//! circuit input is JSON of decimal strings, the form a prover takes.
+
+use curvy_core::bls12_381::calldata::CalldataBinding;
+use curvy_core::bls12_381::field::{fr_to_be_32, fr_to_be_32_packed, fr_to_dec};
+use curvy_core::bls12_381::witness::BoundPendingCommitment;
+use curvy_core::protocol::tree::AppendableNotesTree;
+use wasm_bindgen::prelude::*;
+
+use super::params::{NumberParam, StringArrayParam};
+use super::trees::{Bls12381MerkleTree, Bls12381NotesFrontier};
+use crate::common::{bind_calldata_words, build_bound, js_tree_error};
+
+/// Bind calldata words the way the aggregator's bound circuits and contract do.
+/// `words` is an array of canonical decimal field elements below the modulus, at
+/// most 8,192; the proof's public signals are `[commitment, y, x]`.
+#[wasm_bindgen(js_name = bls12381BindCalldata)]
+pub fn bind_calldata(words: &StringArrayParam) -> Result<Bls12381CalldataBinding, JsError> {
+    bind_calldata_words(words).map(Bls12381CalldataBinding)
+}
+
+/// `commitment`, `y` and `x`, the proof's public signals in their order, as
+/// decimal strings.
+#[wasm_bindgen]
+pub struct Bls12381CalldataBinding(CalldataBinding);
+
+#[wasm_bindgen]
+impl Bls12381CalldataBinding {
+    #[wasm_bindgen(getter)]
+    pub fn commitment(&self) -> String {
+        fr_to_dec(&self.0.commitment)
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn y(&self) -> String {
+        fr_to_dec(&self.0.y)
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn x(&self) -> String {
+        fr_to_dec(&self.0.x)
+    }
+}
+
+/// One pending batch as the calldata-bound pending-notes circuit and
+/// `commitPendingNotes` see it. Fields are packed canonical 32-byte values,
+/// like every other notes-tree output.
+#[wasm_bindgen]
+pub struct Bls12381BoundPendingCommitment {
+    commitment: BoundPendingCommitment,
+    new_note_index: u32,
+}
+
+#[wasm_bindgen]
+impl Bls12381BoundPendingCommitment {
+    /// The circuit input, `x` included, as JSON of decimal strings.
+    #[wasm_bindgen(getter, js_name = circuitInputJson)]
+    pub fn circuit_input_json(&self) -> String {
+        self.commitment.circuit_input_json()
+    }
+
+    /// What `commitPendingNotes` is sent: the batch without its padding.
+    #[wasm_bindgen(getter, js_name = noteIds)]
+    pub fn note_ids(&self) -> Vec<u8> {
+        fr_to_be_32_packed(self.commitment.note_ids())
+    }
+
+    #[wasm_bindgen(getter, js_name = newNotesRoot)]
+    pub fn new_notes_root(&self) -> Vec<u8> {
+        fr_to_be_32(&self.commitment.new_notes_root).to_vec()
+    }
+
+    #[wasm_bindgen(getter, js_name = newNoteIndex)]
+    pub fn new_note_index(&self) -> u32 {
+        self.new_note_index
+    }
+
+    /// The first of the proof's public signals, `[commitment, y, x]`.
+    #[wasm_bindgen(getter)]
+    pub fn commitment(&self) -> Vec<u8> {
+        fr_to_be_32(&self.commitment.binding.commitment).to_vec()
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn y(&self) -> Vec<u8> {
+        fr_to_be_32(&self.commitment.binding.y).to_vec()
+    }
+
+    /// The circuit's one public input.
+    #[wasm_bindgen(getter)]
+    pub fn x(&self) -> Vec<u8> {
+        fr_to_be_32(&self.commitment.binding.x).to_vec()
+    }
+}
+
+fn bound_commitment<T: AppendableNotesTree<Field = curvy_core::bls12_381::field::Fr>>(
+    tree: &mut T,
+    batch_size: &JsValue,
+    packed_note_ids: &js_sys::Uint8Array,
+) -> Result<Bls12381BoundPendingCommitment, JsError> {
+    let (commitment, new_note_index) = build_bound(tree, batch_size, packed_note_ids)?;
+    Ok(Bls12381BoundPendingCommitment {
+        commitment,
+        new_note_index,
+    })
+}
+
+#[wasm_bindgen]
+impl Bls12381MerkleTree {
+    /// Append a pending batch and build the calldata-bound circuit's input for
+    /// it. Nothing changes unless every id is accepted: `batchSize` an integer
+    /// from 1 to 4096, at least one id, at most `batchSize`, none zero, none
+    /// repeated, none already in the tree.
+    #[wasm_bindgen(js_name = buildBoundPendingCommitment)]
+    pub fn build_bound_pending_commitment(
+        &mut self,
+        batch_size: &NumberParam,
+        packed_note_ids: &js_sys::Uint8Array,
+    ) -> Result<Bls12381BoundPendingCommitment, JsError> {
+        bound_commitment(&mut self.inner, batch_size, packed_note_ids)
+    }
+
+    /// The calldata-bound circuit's `frontier` input for the next batch, packed
+    /// bottom to top: the left-hand node where the next free leaf's path turns
+    /// right, zero where it turns left.
+    #[wasm_bindgen(js_name = nextLeafFrontier)]
+    pub fn next_leaf_frontier(&self) -> Result<Vec<u8>, JsError> {
+        Ok(fr_to_be_32_packed(
+            &self.inner.next_leaf_frontier().map_err(js_tree_error)?,
+        ))
+    }
+}
+
+#[wasm_bindgen]
+impl Bls12381NotesFrontier {
+    /// Append a pending batch and build the calldata-bound circuit's input for
+    /// it. Nothing changes unless every id is accepted: `batchSize` an integer
+    /// from 1 to 4096, at least one id, at most `batchSize`, none zero, none
+    /// repeated. A frontier holds no leaves, so an id already in the tree goes
+    /// unnoticed.
+    #[wasm_bindgen(js_name = buildBoundPendingCommitment)]
+    pub fn build_bound_pending_commitment(
+        &mut self,
+        batch_size: &NumberParam,
+        packed_note_ids: &js_sys::Uint8Array,
+    ) -> Result<Bls12381BoundPendingCommitment, JsError> {
+        bound_commitment(&mut self.inner, batch_size, packed_note_ids)
+    }
+
+    /// See `Bls12381MerkleTree.nextLeafFrontier`.
+    #[wasm_bindgen(js_name = nextLeafFrontier)]
+    pub fn next_leaf_frontier(&self) -> Result<Vec<u8>, JsError> {
+        Ok(fr_to_be_32_packed(
+            &self.inner.next_leaf_frontier().map_err(js_tree_error)?,
+        ))
+    }
+}

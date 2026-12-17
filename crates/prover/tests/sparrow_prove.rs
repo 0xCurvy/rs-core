@@ -1,4 +1,5 @@
 #![cfg(feature = "sparrow")]
+#![allow(deprecated)]
 
 use std::io::Cursor;
 

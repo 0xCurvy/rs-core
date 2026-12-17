@@ -7,6 +7,7 @@ use zeroize::Zeroize;
 /// The limit bounds idle retained capacity, not memory needed by an active proof.
 /// Buffers are zeroized on success, error, panic unwinding, and drop. This does
 /// not clear copies inside third-party FFT/MSM implementations or the caller's witness.
+#[deprecated(note = "BN254 is removed in a future release")]
 pub struct ProofWorkspace {
     pub(crate) a: Vec<Fr>,
     pub(crate) b: Vec<Fr>,

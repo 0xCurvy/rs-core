@@ -1,7 +1,7 @@
 [package]
 name = "curvy-prover"
 description = "Authenticated Circom witness and Groth16 prover for the Curvy protocol"
-keywords = ["curvy", "groth16", "snarkjs", "zero-knowledge", "bn254"]
+keywords = ["curvy", "groth16", "snarkjs", "zero-knowledge", "bls12-381"]
 categories = ["cryptography"]
 version.workspace = true
 edition.workspace = true
@@ -12,7 +12,7 @@ homepage.workspace = true
 rust-version.workspace = true
 readme = "README.md"
 documentation = "https://docs.rs/curvy-prover"
-exclude = ["js/**", "scripts/**"]
+exclude = ["js/**", "scripts/**", "testdata/bls12-381/large.*", "tests/bls12_381_large.rs"]
 
 [package.metadata.docs.rs]
 all-features = true
@@ -24,6 +24,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 ark-bn254 = { workspace = true, default-features = false, features = ["curve"] }
+ark-bls12-381 = { workspace = true, optional = true, default-features = false, features = ["curve"] }
 ark-ec = { workspace = true, default-features = false }
 ark-ff = { workspace = true, default-features = false }
 ark-groth16 = { workspace = true, default-features = false }
@@ -49,6 +50,9 @@ serde_json.workspace = true
 [features]
 default = ["std"]
 bench = ["sparrow"]
+# BLS12-381 Groth16 proving from snarkjs zkeys and `.wtns` witnesses
+# (`curvy_prover::bls12_381`).
+bls12-381 = ["dep:ark-bls12-381", "curvy-witness/bls12-381"]
 # Retain zkey constraint matrices as exact CSR arrays and evaluate the QAP
 # directly from them. The Node.js binding enables it.
 compact-matrix = []
@@ -61,6 +65,7 @@ scratch = ["compact-matrix"]
 zkey-single-pass = []
 std = [
   "ark-bn254/std",
+  "ark-bls12-381?/std",
   "ark-ec/std",
   "ark-ff/std",
   "ark-groth16/std",
@@ -89,21 +94,23 @@ zkey-manifest = []
 # coefficient section and a zstd frame. Decoding costs a square root per point.
 compact-zkey = ["dep:ruzstd"]
 # Opt-in witness-map FFTs on a 4-lane simd128 Fr multiply (wasm32 +
-# simd128 only; a no-op elsewhere). With `parallel` each transform runs in
-# parallel, on any pool size. See src/simd_fft.
+# simd128 only; a no-op elsewhere), for BN254 and, with `bls12-381`,
+# BLS12-381. With `parallel` each transform runs in parallel, on any pool
+# size. See src/simd_fft.
 wasm-simd-fft = []
 sparrow = ["signet-v2", "sage", "zkey-manifest"]
 wasm = ["dep:wasm-bindgen"]
-# Opt-in SIMD batch-affine MSM (BN254 G1/G2) for WASM builds. Takes effect
-# only on wasm32 with `+simd128`; every other build ignores it. See
-# src/msm_simd.
+# Opt-in SIMD batch-affine MSM (G1/G2 of BN254 and, with `bls12-381`,
+# BLS12-381) for WASM builds. Takes effect only on wasm32 with `+simd128`;
+# every other build ignores it. See src/msm_simd.
 wasm-simd-msm = []
 # Development only, never shipped: in-WASM differential self-tests, randomized
-# stress cases and a kernel benchmark for `wasm-simd-msm` / `wasm-simd-fft`
+# stress cases and kernel benchmarks for `wasm-simd-msm` / `wasm-simd-fft`
 # (`simdMsmSelfTest`, `simdSparrowSelfTest`, `simdFftSelfTest`,
 # `simdFieldStress`, `simdMsmStress`, `simdFftStress`, `SimdMsmBench`,
-# `simdSelfTestInit`, `simdSelfTestPanic`), for
-# whichever of the two is enabled. Run with `scripts/check.sh simd`.
+# `SimdFftBench`, `simdSelfTestCurves`, `simdSelfTestInit`,
+# `simdSelfTestPanic`), for whichever of the two is enabled and for each curve
+# built (`bls12-381` adds BLS12-381). Run with `scripts/check.sh simd`.
 wasm-simd-selftest = ["wasm"]
 wasm-threads = ["wasm", "parallel", "dep:wasm-bindgen-rayon"]
 
@@ -127,3 +134,7 @@ required-features = ["zkey-manifest"]
 [[example]]
 name = "compact_zkey"
 required-features = ["compact-zkey"]
+
+[[example]]
+name = "bls12_381_prove"
+required-features = ["bls12-381"]

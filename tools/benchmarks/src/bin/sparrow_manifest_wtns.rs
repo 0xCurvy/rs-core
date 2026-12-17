@@ -1,4 +1,5 @@
 //! Measure one-pass SPARROW proving with a precomputed WTNS.
+#![allow(deprecated)]
 
 use std::{env, fs, fs::File, time::Instant};
 

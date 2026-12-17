@@ -17,7 +17,7 @@ CASES = ['control', 'base_mul', 'reduce_wide', 'nonce_candidate', 'response',
          'sign_seed', 'sign_scalar', 'blake512', 'poseidon_secret', 'decimal',
          'owner_hash_decimal', 'poseidon_vartime', 'mlkem_fast_filter',
          'mlkem_fast_filter_secret', 'spend_secret', 'nullifier', 'delivered_note',
-         'channel_tagged_output']
+         'channel_tagged_output', 'jubjub_mul_secret']
 
 
 def main():
@@ -49,7 +49,7 @@ def main():
         # Valgrind does not decode the Armv8 SHA3 instructions `keccak` selects at runtime.
         env['RUSTFLAGS'] = (env.get('RUSTFLAGS', '') + ' --cfg keccak_backend="soft"').strip()
     target = Path(env.get('CARGO_TARGET_DIR', ROOT / 'target')).resolve()
-    build = ['cargo', 'build', '--locked', '--release', '-p', 'curvy-leakage']
+    build = ['cargo', 'build', '--locked', '--release', '-p', 'curvy-leakage', '--features', 'curvy-core/jubjub']
     binary = out / args.mode
     link = [*shlex.split(env.get('CC', 'cc')), '-O3', '-g', str(ROOT / f'tools/leakage/{args.mode}.c'),
             str(target / 'release/libcurvy_leakage.a'), '-lpthread', '-ldl', '-lm', '-o', str(binary)]

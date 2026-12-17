@@ -1,6 +1,7 @@
 //! The decoder's limits at their boundaries, in both body versions and both
 //! evaluators: the evaluation-cost budget, the input-range rule, the client node
 //! count, and the encoder's refusal of constants it could only write unloadably.
+#![allow(deprecated)]
 
 use ark_bn254::Fr;
 use ark_ff::PrimeField;

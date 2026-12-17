@@ -35,6 +35,16 @@
       await wasm.initThreadPool(threadCount);
     }
 
+    // `curve=bls12-381` runs the field, FFT and MSM kernels over BLS12-381
+    // (a package built with --bench --bls12-381); the default is bn254.
+    const curve = params.get("curve") || "bn254";
+    const suffix = { bn254: "", "bls12-381": "Bls12381" }[curve];
+    if (suffix === undefined) throw new Error(`unknown curve: ${curve}`);
+    const kernel = (name) => {
+      const run = wasm[`bench${name.replace("%", suffix)}`];
+      if (typeof run !== "function") throw new Error(`the package does not export bench${name.replace("%", suffix)}`);
+      return run;
+    };
     const phases = {
       sha256_64m: {
         warmup: () => wasm.benchSha256(1024, 1),
@@ -43,20 +53,20 @@
         run: () => wasm.benchSha256(8 << 20, 8),
       },
       fr_arithmetic_500k: {
-        warmup: () => wasm.benchFieldArithmetic(32),
-        run: () => wasm.benchFieldArithmetic(500_000),
+        warmup: () => kernel("%FieldArithmetic")(32),
+        run: () => kernel("%FieldArithmetic")(500_000),
       },
       fft_2p18_roundtrip: {
-        warmup: () => wasm.benchFft(10, 1),
-        run: () => wasm.benchFft(18, 1),
+        warmup: () => kernel("%Fft")(10, 1),
+        run: () => kernel("%Fft")(18, 1),
       },
       g1_msm_2p17: {
-        warmup: () => wasm.benchG1Msm(10, 4),
-        run: () => wasm.benchG1Msm(17, 13),
+        warmup: () => kernel("%G1Msm")(10, 4),
+        run: () => kernel("%G1Msm")(17, 13),
       },
       g2_msm_2p16: {
-        warmup: () => wasm.benchG2Msm(10, 4),
-        run: () => wasm.benchG2Msm(16, 13),
+        warmup: () => kernel("%G2Msm")(10, 4),
+        run: () => kernel("%G2Msm")(16, 13),
       },
     };
     const selected = params.get("phase") || "sha256_64m";
@@ -69,6 +79,7 @@
       threaded,
       threadCount,
       hardwareConcurrency: navigator.hardwareConcurrency,
+      curve,
       phase: selected,
       measurement: measured(selected, benchmark.run),
       userAgent: navigator.userAgent,

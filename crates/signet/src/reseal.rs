@@ -18,7 +18,7 @@ use std::io::{Cursor, Read};
 
 use curvy_witness::wire;
 
-use crate::{Envelope, SignetError};
+use crate::{Envelope, Field, SignetError};
 
 const LEGACY_MAGIC: &[u8; 8] = b"CVYWIT01";
 const ZSTD_MAGIC: [u8; 4] = [0x28, 0xb5, 0x2f, 0xfd];
@@ -35,6 +35,7 @@ const MAXIMUM_WINDOW_BYTES: u64 = 8 * 1024 * 1024;
 pub struct ArtifactHeader {
     pub envelope: Envelope,
     pub version: u16,
+    pub field: Field,
 }
 
 /// Read the envelope and body version of a raw artifact.
@@ -48,14 +49,16 @@ pub fn describe(artifact: &[u8]) -> Result<ArtifactHeader, SignetError> {
         _ => return Err(SignetError::NotAnArtifact),
     };
     let version = u16::from_le_bytes([artifact[8], artifact[9]]);
-    let field = u16::from_le_bytes([artifact[10], artifact[11]]);
-    if field != wire::FIELD_BN254_FR {
-        return Err(SignetError::NotAnArtifact);
-    }
+    let field = Field::from_tag(u16::from_le_bytes([artifact[10], artifact[11]]))
+        .ok_or(SignetError::NotAnArtifact)?;
     if version != wire::FORMAT_VERSION_V1 && version != wire::FORMAT_VERSION_V2 {
         return Err(SignetError::NotAnArtifact);
     }
-    Ok(ArtifactHeader { envelope, version })
+    Ok(ArtifactHeader {
+        envelope,
+        version,
+        field,
+    })
 }
 
 /// Rewrite a raw artifact's envelope, leaving every other byte alone.

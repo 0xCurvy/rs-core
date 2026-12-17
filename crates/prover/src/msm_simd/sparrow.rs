@@ -1,5 +1,6 @@
 //! SPARROW's persistent query buckets in the SIMD kernel's representation
-//! (`wasm-simd-msm` with `sparrow`).
+//! (`wasm-simd-msm` with `sparrow`), for BN254 and, with `bls12-381`,
+//! BLS12-381.
 //!
 //! Each signed window is a [`kernel::AffineBuckets`] with the 4-lane batch
 //! application: the schedule of `msm::AffineBuckets` (signed windows,
@@ -9,24 +10,38 @@
 //! each point is decoded), and only the window sums return to arkworks
 //! (`simd_reduce`).
 
-use ark_bn254::{Fr, g1, g2};
 use ark_ec::short_weierstrass::{Affine, Projective, SWCurveConfig};
+use ark_ff::{BigInt, PrimeField};
 
-use super::fq2::Fq2Simd;
+use super::bn254::{Fq2Simd9, U29x9};
 use super::kernel::{self, Aff};
 use super::lanes::Lanes4;
 use super::simd_msm::SimdApply;
-use super::u29x9::U29x9;
 use crate::msm::WindowBuckets;
 
-/// A G1 query window: `U29x9` coordinates.
-pub(crate) type SparrowG1 = kernel::AffineBuckets<g1::Config, U29x9, SimdApply<U29x9>>;
-/// A G2 query window: `Fq2Simd` coordinates (pairs of `U29x9`).
-pub(crate) type SparrowG2 = kernel::AffineBuckets<g2::Config, Fq2Simd, SimdApply<Fq2Simd>>;
+/// A BN254 G1 query window: `U29x9` coordinates.
+pub type SparrowG1 = kernel::AffineBuckets<ark_bn254::g1::Config, U29x9, SimdApply<U29x9>>;
+/// A BN254 G2 query window: `Fq2Simd9` coordinates (pairs of `U29x9`).
+pub type SparrowG2 = kernel::AffineBuckets<ark_bn254::g2::Config, Fq2Simd9, SimdApply<Fq2Simd9>>;
+
+/// A BLS12-381 G1 query window: `U29x14` coordinates.
+#[cfg(feature = "bls12-381")]
+pub type SparrowBlsG1 = kernel::AffineBuckets<
+    ark_bls12_381::g1::Config,
+    super::bls12_381::U29x14,
+    SimdApply<super::bls12_381::U29x14>,
+>;
+/// A BLS12-381 G2 query window: `Fq2Simd14` coordinates.
+#[cfg(feature = "bls12-381")]
+pub type SparrowBlsG2 = kernel::AffineBuckets<
+    ark_bls12_381::g2::Config,
+    super::bls12_381::Fq2Simd14,
+    SimdApply<super::bls12_381::Fq2Simd14>,
+>;
 
 impl<C, F> WindowBuckets for kernel::AffineBuckets<C, F, SimdApply<F>>
 where
-    C: SWCurveConfig<BaseField = F::Ark, ScalarField = Fr>,
+    C: SWCurveConfig<BaseField = F::Ark, ScalarField: PrimeField<BigInt = BigInt<4>>>,
     F: Lanes4,
 {
     type Curve = C;

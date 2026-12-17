@@ -1,10 +1,16 @@
 #![doc = include_str!("../README.md")]
 #![forbid(unsafe_code)]
+// The BN254 exports are deprecated items that call each other and the core.
+// The `bls12_381` and `common` modules deny the lint in their own scope.
+#![allow(deprecated)]
 //!
 //! ## Boundary conventions
 //!
 //! Scalars use decimal strings; bulk Merkle values use packed canonical 32-byte
-//! fields. Field inputs reduce modulo BN254, while raw 256-bit inputs do not.
+//! fields. BN254 field inputs reduce modulo the field, while raw 256-bit inputs
+//! do not. The BLS12-381 exports (feature `bls12-381`) take canonical inputs
+//! only: a decimal with a sign or a leading zero, or at or above the modulus, is
+//! an error.
 
 use curvy_core::babyjubjub::{BabyJubPoint, BabyJubScalar};
 use curvy_core::cipher::{decrypt_amount_token, encrypt_amount_token};
@@ -13,27 +19,32 @@ use curvy_core::eddsa::{
     verify_scalar_compat,
 };
 use curvy_core::encoding::{try_dec_to_le_32, try_dec_to_u256};
-use curvy_core::field::{
-    Bn254Fr, Fr, fr_from_be_32_checked, fr_from_be_32_packed, fr_to_be_32, fr_to_be_32_packed,
-    fr_to_dec, try_fr_from_dec,
-};
+use curvy_core::field::{Bn254Fr, Fr, fr_to_be_32, fr_to_be_32_packed, fr_to_dec, try_fr_from_dec};
 use curvy_core::hash_utils::sha256_bigint as core_sha256_bigint;
 use curvy_core::imt::{
     CompletedShard, FrontierAppend, InclusionProof, IndexedMerkleTree,
     NotesFrontier as CoreNotesFrontier, OrderedMerkleTree, OwnedNoteWitness,
-    ShardedNotesTree as CoreShardedNotesTree, TreeError, verify_proof_at_depth,
+    ShardedNotesTree as CoreShardedNotesTree, verify_proof_at_depth,
 };
 use curvy_core::note;
 use curvy_core::poseidon::poseidon as core_poseidon;
+use curvy_core::protocol::tree::{
+    NOTES_SHARD_HEIGHT, NOTES_SHARD_SIZE, NOTES_TREE_DEPTH, NOTES_TREE_VERSION,
+};
 use curvy_core::stealth;
 use wasm_bindgen::prelude::*;
 use zeroize::Zeroizing;
 
 mod account_secret;
+#[cfg(feature = "bls12-381")]
+pub mod bls12_381;
 mod bound;
+mod common;
 mod hash_ownership;
 mod mlkem_delivery;
 mod signers;
+
+use common::{input_bytes, js_tree_error};
 
 pub use bound::{WasmBoundPendingCommitment, WasmCalldataBinding, bind_calldata};
 
@@ -53,6 +64,9 @@ fn raw_input(s: &str) -> Result<num_bigint::BigUint, JsError> {
 }
 
 /// Poseidon hash of `1..=16` decimal field elements.
+///
+/// @deprecated BN254 is removed in a future release; use `bls12381Poseidon`
+#[deprecated(note = "BN254 is removed in a future release; use `bls12381Poseidon`")]
 #[wasm_bindgen]
 pub fn poseidon(inputs: Vec<String>) -> Result<String, JsError> {
     if !(1..=16).contains(&inputs.len()) {
@@ -68,6 +82,9 @@ pub fn poseidon(inputs: Vec<String>) -> Result<String, JsError> {
 }
 
 /// `ownerHash = Poseidon([pub.x, pub.y, sharedSecret])`.
+///
+/// @deprecated BN254 is removed in a future release
+#[deprecated(note = "BN254 is removed in a future release")]
 #[wasm_bindgen(js_name = ownerHash)]
 pub fn owner_hash(pub_x: String, pub_y: String, shared_secret: String) -> Result<String, JsError> {
     let pub_x = Zeroizing::new(pub_x);
@@ -80,6 +97,9 @@ pub fn owner_hash(pub_x: String, pub_y: String, shared_secret: String) -> Result
 }
 
 /// `id = Poseidon([ownerHash, amount, token])`.
+///
+/// @deprecated BN254 is removed in a future release
+#[deprecated(note = "BN254 is removed in a future release")]
 #[wasm_bindgen(js_name = noteId)]
 pub fn note_id(owner_hash: String, amount: String, token: String) -> Result<String, JsError> {
     let owner_hash = Zeroizing::new(owner_hash);
@@ -93,6 +113,9 @@ pub fn note_id(owner_hash: String, amount: String, token: String) -> Result<Stri
 }
 
 /// `nullifier = Poseidon([sharedSecret, pub.x, pub.y])`.
+///
+/// @deprecated BN254 is removed in a future release
+#[deprecated(note = "BN254 is removed in a future release")]
 #[wasm_bindgen]
 pub fn nullifier(shared_secret: String, pub_x: String, pub_y: String) -> Result<String, JsError> {
     let shared_secret = Zeroizing::new(shared_secret);
@@ -105,6 +128,9 @@ pub fn nullifier(shared_secret: String, pub_x: String, pub_y: String) -> Result<
 }
 
 /// Returns a BabyJubJub public key or throws for malformed private-key hex.
+///
+/// @deprecated BN254 is removed in a future release
+#[deprecated(note = "BN254 is removed in a future release")]
 #[wasm_bindgen(js_name = pubFromPrivateKey)]
 pub fn pub_from_private_key(private_key_hex: String) -> Result<Vec<String>, JsError> {
     let private_key_hex = Zeroizing::new(private_key_hex);
@@ -114,6 +140,9 @@ pub fn pub_from_private_key(private_key_hex: String) -> Result<Vec<String>, JsEr
 }
 
 /// Ephemeral public key `R = scalar · Base8` as `[x, y]` (`ephemeralPubKey`).
+///
+/// @deprecated BN254 is removed in a future release
+#[deprecated(note = "BN254 is removed in a future release")]
 #[wasm_bindgen(js_name = ephemeralPubKey)]
 pub fn ephemeral_pub_key_wasm(scalar: String) -> Result<Vec<String>, JsError> {
     let scalar = Zeroizing::new(scalar);
@@ -123,6 +152,9 @@ pub fn ephemeral_pub_key_wasm(scalar: String) -> Result<Vec<String>, JsError> {
 }
 
 /// Returns an EdDSA-Poseidon signature or throws for malformed private-key hex.
+///
+/// @deprecated BN254 is removed in a future release
+#[deprecated(note = "BN254 is removed in a future release")]
 #[wasm_bindgen]
 pub fn sign(message: String, private_key_hex: String) -> Result<Vec<String>, JsError> {
     let message = Zeroizing::new(message);
@@ -138,6 +170,9 @@ pub fn sign(message: String, private_key_hex: String) -> Result<Vec<String>, JsE
 
 /// BabyJubJub public key `[x, y] = scalar * Base8` from a canonical subgroup
 /// scalar. This path performs no seed hashing, pruning, or clamping.
+///
+/// @deprecated BN254 is removed in a future release
+#[deprecated(note = "BN254 is removed in a future release")]
 #[wasm_bindgen(js_name = pubFromScalar)]
 pub fn pub_from_scalar(scalar: String) -> Result<Vec<String>, JsError> {
     let scalar = Zeroizing::new(scalar);
@@ -148,6 +183,9 @@ pub fn pub_from_scalar(scalar: String) -> Result<Vec<String>, JsError> {
 
 /// Curvy-compatible direct-scalar signature `[R8.x, R8.y, S]` from a canonical
 /// BabyJubjub subgroup scalar and canonical BN254 field message.
+///
+/// @deprecated BN254 is removed in a future release
+#[deprecated(note = "BN254 is removed in a future release")]
 #[wasm_bindgen(js_name = signWithScalar)]
 pub fn sign_with_scalar(message: String, scalar: String) -> Result<Vec<String>, JsError> {
     let message = Zeroizing::new(message);
@@ -166,6 +204,9 @@ pub fn sign_with_scalar(message: String, scalar: String) -> Result<Vec<String>, 
 
 /// Verify a scalar-native Curvy signature. Malformed or non-canonical boundary
 /// values throw; a well-formed but invalid signature returns `false`.
+///
+/// @deprecated BN254 is removed in a future release
+#[deprecated(note = "BN254 is removed in a future release")]
 #[wasm_bindgen(js_name = verifyScalarSignature)]
 pub fn verify_scalar_signature(
     message: String,
@@ -194,6 +235,9 @@ pub fn verify_scalar_signature(
 }
 
 /// Encrypt `(amount, token)` -> `[encryptedAmount, encryptedToken]`.
+///
+/// @deprecated BN254 is removed in a future release
+#[deprecated(note = "BN254 is removed in a future release")]
 #[wasm_bindgen(js_name = encryptAmountToken)]
 pub fn encrypt_amount_token_wasm(
     amount: String,
@@ -218,6 +262,9 @@ pub fn encrypt_amount_token_wasm(
 }
 
 /// Decrypt `(encryptedAmount, encryptedToken)` -> `[amount, token]`.
+///
+/// @deprecated BN254 is removed in a future release
+#[deprecated(note = "BN254 is removed in a future release")]
 #[wasm_bindgen(js_name = decryptAmountToken)]
 pub fn decrypt_amount_token_wasm(
     encrypted_amount: String,
@@ -256,6 +303,9 @@ pub fn sha256_bigint(inputs: Vec<String>) -> Result<String, JsError> {
 // Stateful notes trees
 
 /// Generic incremental Merkle tree with a reverse leaf index.
+///
+/// @deprecated BN254 is removed in a future release; use `Bls12381MerkleTree`
+#[deprecated(note = "BN254 is removed in a future release; use `Bls12381MerkleTree`")]
 #[wasm_bindgen(js_name = MerkleTree)]
 pub struct WasmMerkleTree {
     inner: IndexedMerkleTree,
@@ -350,6 +400,9 @@ impl WasmMerkleTree {
 }
 
 /// Position-addressed tree for public vectors whose values may repeat.
+///
+/// @deprecated BN254 is removed in a future release; use `Bls12381OrderedMerkleTree`
+#[deprecated(note = "BN254 is removed in a future release; use `Bls12381OrderedMerkleTree`")]
 #[wasm_bindgen(js_name = OrderedMerkleTree)]
 pub struct WasmOrderedMerkleTree {
     inner: OrderedMerkleTree,
@@ -424,6 +477,9 @@ impl WasmOrderedMerkleTree {
 /// the path from `leaf` at `index` reaches `root`. A proof for another depth,
 /// including a truncated proof whose `leaf` is an internal node, returns
 /// `false`. Throws for malformed field encodings.
+///
+/// @deprecated BN254 is removed in a future release; use `bls12381VerifyMerkleProof`
+#[deprecated(note = "BN254 is removed in a future release; use `bls12381VerifyMerkleProof`")]
 #[wasm_bindgen(js_name = verifyMerkleProof)]
 pub fn verify_merkle_proof(
     depth: u32,
@@ -443,6 +499,9 @@ pub fn verify_merkle_proof(
 
 /// Constant-space append frontier. It retains no
 /// leaves or witnesses and emits a shard descriptor only at an exact boundary.
+///
+/// @deprecated BN254 is removed in a future release; use `Bls12381NotesFrontier`
+#[deprecated(note = "BN254 is removed in a future release; use `Bls12381NotesFrontier`")]
 #[wasm_bindgen(js_name = NotesFrontier)]
 pub struct WasmNotesFrontier {
     inner: CoreNotesFrontier,
@@ -535,24 +594,26 @@ impl WasmNotesFrontier {
 /// from the core rather than hardcoding a second copy.
 #[wasm_bindgen(js_name = notesTreeDepth)]
 pub fn notes_tree_depth() -> u32 {
-    curvy_core::NOTES_TREE_DEPTH as u32
+    NOTES_TREE_DEPTH as u32
 }
 
 #[wasm_bindgen(js_name = notesShardHeight)]
 pub fn notes_shard_height() -> u32 {
-    curvy_core::NOTES_SHARD_HEIGHT as u32
+    NOTES_SHARD_HEIGHT as u32
 }
 
 #[wasm_bindgen(js_name = notesShardSize)]
 pub fn notes_shard_size() -> u32 {
-    curvy_core::NOTES_SHARD_SIZE as u32
+    NOTES_SHARD_SIZE as u32
 }
 
 #[wasm_bindgen(js_name = notesTreeVersion)]
 pub fn notes_tree_version() -> u32 {
-    curvy_core::NOTES_TREE_VERSION
+    NOTES_TREE_VERSION
 }
 
+/// @deprecated BN254 is removed in a future release; use `Bls12381NotesFrontierAppend`
+#[deprecated(note = "BN254 is removed in a future release; use `Bls12381NotesFrontierAppend`")]
 #[wasm_bindgen(js_name = NotesFrontierAppend)]
 pub struct WasmFrontierAppend(FrontierAppend);
 
@@ -586,6 +647,10 @@ impl WasmFrontierAppend {
     }
 }
 
+/// @deprecated BN254 is removed in a future release; use `Bls12381NotesFrontierCompletedShard`
+#[deprecated(
+    note = "BN254 is removed in a future release; use `Bls12381NotesFrontierCompletedShard`"
+)]
 #[wasm_bindgen(js_name = NotesFrontierCompletedShard)]
 pub struct WasmCompletedShard(CompletedShard);
 
@@ -605,6 +670,9 @@ impl WasmCompletedShard {
 /// Rust-owned sharded notes tree. Field elements cross this bulk boundary as
 /// canonical packed 32-byte big-endian values, avoiding one JS↔wasm call and one
 /// decimal-string allocation per Poseidon node.
+///
+/// @deprecated BN254 is removed in a future release; use `Bls12381ShardedNotesTree`
+#[deprecated(note = "BN254 is removed in a future release; use `Bls12381ShardedNotesTree`")]
 #[wasm_bindgen(js_name = ShardedNotesTree)]
 pub struct WasmShardedNotesTree {
     inner: CoreShardedNotesTree,
@@ -794,6 +862,8 @@ impl WasmShardedNotesTree {
     }
 }
 
+/// @deprecated BN254 is removed in a future release; use `Bls12381ShardedInclusionProof`
+#[deprecated(note = "BN254 is removed in a future release; use `Bls12381ShardedInclusionProof`")]
 #[wasm_bindgen(js_name = ShardedInclusionProof)]
 pub struct WasmInclusionProof(InclusionProof);
 
@@ -820,6 +890,8 @@ impl WasmInclusionProof {
     }
 }
 
+/// @deprecated BN254 is removed in a future release; use `Bls12381ShardedOwnedNoteWitness`
+#[deprecated(note = "BN254 is removed in a future release; use `Bls12381ShardedOwnedNoteWitness`")]
 #[wasm_bindgen(js_name = ShardedOwnedNoteWitness)]
 pub struct WasmOwnedNoteWitness(OwnedNoteWitness);
 
@@ -850,31 +922,12 @@ impl WasmOwnedNoteWitness {
     }
 }
 
-/// A byte input, which must be a `Uint8Array` (a Node `Buffer` is one). A
-/// `&[u8]` parameter would copy any array-like instead, converting each element
-/// to a byte: a string's characters, or an array's numbers wrapped modulo 256.
-fn input_bytes(input: &js_sys::Uint8Array, what: &str) -> Result<Vec<u8>, JsError> {
-    if !input.is_instance_of::<js_sys::Uint8Array>() {
-        return Err(JsError::new(&format!("{what} must be a Uint8Array")));
-    }
-    Ok(input.to_vec())
-}
-
 fn decode_field(input: &js_sys::Uint8Array, what: &str) -> Result<Fr, JsError> {
-    fr_from_be_32_checked(&input_bytes(input, what)?).ok_or_else(|| {
-        JsError::new(&format!(
-            "sharded tree: {what} must be one canonical 32-byte big-endian field element",
-        ))
-    })
+    common::decode_field(input, what)
 }
 
 fn decode_fields(input: &js_sys::Uint8Array, what: &str) -> Result<Vec<Fr>, JsError> {
-    fr_from_be_32_packed(&input_bytes(input, what)?)
-        .map_err(|error| JsError::new(&format!("sharded tree: {what}: {error}")))
-}
-
-fn js_tree_error(error: TreeError) -> JsError {
-    JsError::new(&error.to_string())
+    common::decode_fields(input, what)
 }
 
 // Stealth API. Points use "x.y"; view tags and private keys use hex.
@@ -885,6 +938,9 @@ pub fn version() -> String {
 }
 
 /// Fresh random meta-keys `[k, v, K, V]` = spend priv, view priv, spend pub, view pub.
+///
+/// @deprecated BN254 is removed in a future release
+#[deprecated(note = "BN254 is removed in a future release")]
 #[wasm_bindgen]
 pub fn new_meta() -> Result<Vec<String>, JsError> {
     let (k, v, big_k, big_v) = stealth::new_meta()?;
@@ -893,6 +949,9 @@ pub fn new_meta() -> Result<Vec<String>, JsError> {
 
 /// Public meta-keys `[k, v, K, V]` for the given private spend (`k`) / view (`v`) keys.
 /// Throws on degenerate keys (zero reduction).
+///
+/// @deprecated BN254 is removed in a future release
+#[deprecated(note = "BN254 is removed in a future release")]
 #[wasm_bindgen]
 pub fn get_meta(k: String, v: String) -> Result<Vec<String>, JsError> {
     let (big_k, big_v) = stealth::get_meta(&k, &v)?;
@@ -901,6 +960,9 @@ pub fn get_meta(k: String, v: String) -> Result<Vec<String>, JsError> {
 
 /// Announces a payment as `[r, R, viewTag, spendingPubKey]`.
 /// Throws for malformed or off-curve recipient keys.
+///
+/// @deprecated BN254 is removed in a future release
+#[deprecated(note = "BN254 is removed in a future release")]
 #[wasm_bindgen]
 pub fn send(big_k: String, big_v: String) -> Result<Vec<String>, JsError> {
     let big_k = Zeroizing::new(big_k);
@@ -913,6 +975,9 @@ pub fn send(big_k: String, big_v: String) -> Result<Vec<String>, JsError> {
 ///
 /// Matches are candidates because one-byte view tags admit false positives.
 /// Malformed announcements are skipped; invalid caller inputs throw.
+///
+/// @deprecated BN254 is removed in a future release
+#[deprecated(note = "BN254 is removed in a future release")]
 #[wasm_bindgen]
 pub fn scan(
     k: String,
@@ -924,12 +989,15 @@ pub fn scan(
     let v = Zeroizing::new(v);
     Ok(stealth::scan(&k, &v, &rs, &view_tags)?
         .into_iter()
-        .map(ScanMatch)
+        .map(|found| ScanMatch::new(found.index, found.spending_pub_key, found.spending_priv_key))
         .collect())
 }
 
 /// Viewer scan (view key `v` + recipient spend pub `K`, no spend key): the same
 /// sparse candidate list, spending PUBLIC keys only.
+///
+/// @deprecated BN254 is removed in a future release
+#[deprecated(note = "BN254 is removed in a future release")]
 #[wasm_bindgen(js_name = viewerScan)]
 pub fn viewer_scan(
     v: String,
@@ -941,46 +1009,76 @@ pub fn viewer_scan(
     let big_k = Zeroizing::new(big_k);
     Ok(stealth::viewer_scan(&v, &big_k, &rs, &view_tags)?
         .into_iter()
-        .map(ViewerMatch)
+        .map(|found| ViewerMatch::new(found.index, found.spending_pub_key))
         .collect())
 }
 
-/// One [`scan`] candidate: `index` into the input arrays + the derived keys.
+/// One scan candidate, from `scan` or `bls12381Scan`: `index` into the input
+/// arrays + the derived keys.
 #[wasm_bindgen]
-pub struct ScanMatch(stealth::ScanMatch);
+pub struct ScanMatch {
+    index: u32,
+    spending_pub_key: String,
+    spending_priv_key: Zeroizing<String>,
+}
+
+impl ScanMatch {
+    pub(crate) fn new(index: u32, spending_pub_key: String, spending_priv_key: String) -> Self {
+        Self {
+            index,
+            spending_pub_key,
+            spending_priv_key: Zeroizing::new(spending_priv_key),
+        }
+    }
+}
 
 #[wasm_bindgen]
 impl ScanMatch {
     #[wasm_bindgen(getter)]
     pub fn index(&self) -> u32 {
-        self.0.index
+        self.index
     }
     #[wasm_bindgen(getter, js_name = spendingPubKey)]
     pub fn spending_pub_key(&self) -> String {
-        self.0.spending_pub_key.clone()
+        self.spending_pub_key.clone()
     }
     #[wasm_bindgen(getter, js_name = spendingPrivKey)]
     pub fn spending_priv_key(&self) -> String {
-        self.0.spending_priv_key.clone()
+        String::clone(&self.spending_priv_key)
     }
 }
 
-/// One [`viewer_scan`] candidate: `index` + the derived spending PUBLIC key.
+/// One viewer-scan candidate, from `viewerScan` or `bls12381ViewerScan`:
+/// `index` + the derived spending PUBLIC key.
 #[wasm_bindgen]
-pub struct ViewerMatch(stealth::ViewerMatch);
+pub struct ViewerMatch {
+    index: u32,
+    spending_pub_key: String,
+}
+
+impl ViewerMatch {
+    pub(crate) fn new(index: u32, spending_pub_key: String) -> Self {
+        Self {
+            index,
+            spending_pub_key,
+        }
+    }
+}
 
 #[wasm_bindgen]
 impl ViewerMatch {
     #[wasm_bindgen(getter)]
     pub fn index(&self) -> u32 {
-        self.0.index
+        self.index
     }
     #[wasm_bindgen(getter, js_name = spendingPubKey)]
     pub fn spending_pub_key(&self) -> String {
-        self.0.spending_pub_key.clone()
+        self.spending_pub_key.clone()
     }
 }
 
+/// @deprecated BN254 is removed in a future release
+#[deprecated(note = "BN254 is removed in a future release")]
 #[wasm_bindgen(js_name = dbg_isValidBN254Point)]
 pub fn dbg_is_valid_bn254_point(point: String) -> bool {
     let point = Zeroizing::new(point);

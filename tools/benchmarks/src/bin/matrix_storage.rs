@@ -1,5 +1,6 @@
 //! Print retained constraint payload for the committed multiplier zkey.
 //! Run with and without `--features compact-matrix`.
+#![allow(deprecated)]
 
 use curvy_prover::Prover;
 use sha2::{Digest, Sha256};
