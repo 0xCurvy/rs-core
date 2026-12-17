@@ -1,34 +1,38 @@
-//! ML-KEM-1024 delivery: view key handles, payer functions and scans.
+//! ML-KEM-1024 delivery: view key and channel key handles, payer functions,
+//! scans, tagged outputs and re-keys.
 //!
 //! A view key lives behind a `u64` handle and is erased by
-//! [`curvy_mlkem1024_view_key_free`]. Byte outputs are [`CurvyBytes`] (free with
-//! `curvy_bytes_free`, which erases them); string outputs are JSON string
+//! [`curvy_mlkem1024_view_key_free`]; a channel key likewise by
+//! [`curvy_mlkem1024_channel_key_free`]. Byte outputs are [`CurvyBytes`] (free
+//! with `curvy_bytes_free`, which erases them); string outputs are JSON string
 //! arrays freed with `curvy_string_free`, which erases them. Amounts are
-//! decimal strings below 2^96; note secrets and portal owner blindings are 32
-//! bytes, written as 64 lowercase hex characters inside JSON.
+//! decimal strings below 2^96; note secrets, portal owner blindings and channel
+//! keys are 32 bytes, written as 64 lowercase hex characters inside JSON.
 //!
-//! Scan results are candidates: the host checks each output's note id on chain
-//! before treating it as a note, and lets nothing observable outside the device
-//! depend on an unconfirmed result.
+//! Scan results and opened tagged outputs and re-keys are candidates: the host
+//! checks each output's note id on chain before treating it as a note, and lets
+//! nothing observable outside the device depend on an unconfirmed result.
 
 use std::ffi::c_char;
 use std::fmt::Write as _;
 
 use curvy_core::account_secret::MLKEM_SEED_LEN;
 use curvy_core::mlkem_delivery::{
-    self, MAX_AMOUNT, MlKem1024ViewKey, MlKem1024ViewPublicKey, PORTAL_RECORD_LEN, PaymentOutput,
-    ReceivedPayment, ScanMode, SendError, VIEW_PUBLIC_KEY_LEN,
+    self, CHANNEL_KEY_LEN, ChannelKey, MAX_AMOUNT, MlKem1024ViewKey, MlKem1024ViewPublicKey,
+    PORTAL_RECORD_LEN, PaymentOutput, ReceivedOutput, ReceivedPayment, ScanMode, SendError,
+    TAGGED_OUTPUT_LEN, VIEW_PUBLIC_KEY_LEN,
 };
 use zeroize::Zeroizing;
 
 use crate::abi::{
     CurvyBytes, CurvyStatus, bytes_in, bytes_out, free_status, guard, null_output, set_last_error,
-    str_vec_in, str_vec_out,
+    str_in, str_vec_in, str_vec_out,
 };
 use crate::account_secret::{fixed_in, with_secret};
 use crate::registry::Registry;
 
 static VIEW_KEYS: Registry<Option<MlKem1024ViewKey>> = Registry::new();
+static CHANNEL_KEYS: Registry<Option<ChannelKey>> = Registry::new();
 
 fn unknown_handle() -> CurvyStatus {
     set_last_error("unknown or freed ML-KEM-1024 view key handle");
@@ -71,13 +75,66 @@ unsafe fn view_public_key_in(
     MlKem1024ViewPublicKey::from_bytes(&bytes).map_err(|error| invalid_argument(error.to_string()))
 }
 
+/// Appends `amount, tokenId, noteSecret` for one output.
+fn push_output(flat: &mut Vec<String>, output: &ReceivedOutput) {
+    flat.push(output.amount.to_string());
+    flat.push(output.token_id.to_string());
+    flat.push(std::mem::take(&mut *hex(&output.note_secret[..])));
+}
+
 /// Appends `amount, tokenId, noteSecret` for each output.
 fn push_outputs(flat: &mut Vec<String>, payment: &ReceivedPayment) {
     for output in &payment.outputs {
-        flat.push(output.amount.to_string());
-        flat.push(output.token_id.to_string());
-        flat.push(std::mem::take(&mut *hex(&output.note_secret[..])));
+        push_output(flat, output);
     }
+}
+
+/// Appends the channel key as 64 hex characters.
+fn push_channel_key(flat: &mut Vec<String>, key: &ChannelKey) {
+    flat.push(std::mem::take(&mut *hex(&key.to_bytes()[..])));
+}
+
+/// Reads one payment output per amount: `amounts` is a JSON array of decimal
+/// strings and `token_ids` holds one id per amount.
+///
+/// # Safety
+/// `amounts` is null or NUL-terminated UTF-8; `token_ids` is readable for
+/// `token_ids_len` values.
+unsafe fn outputs_in(
+    amounts: *const c_char,
+    token_ids: *const u32,
+    token_ids_len: usize,
+) -> Result<Vec<PaymentOutput>, CurvyStatus> {
+    let amounts = unsafe { str_vec_in(amounts) }?;
+    if amounts.len() != token_ids_len || (token_ids_len > 0 && token_ids.is_null()) {
+        return Err(invalid_argument("token_ids must hold one id per amount"));
+    }
+    let mut outputs = Vec::with_capacity(amounts.len());
+    for (output_index, amount) in amounts.iter().enumerate() {
+        let amount = amount_in(amount, output_index)?;
+        let token_id = unsafe { token_ids.add(output_index).read_unaligned() };
+        outputs.push(PaymentOutput { amount, token_id });
+    }
+    Ok(outputs)
+}
+
+/// The status of a payer function's error: `Error` for randomness, otherwise
+/// `InvalidArgument`.
+fn send_status(error: SendError) -> CurvyStatus {
+    set_last_error(error.to_string());
+    match error {
+        SendError::Randomness(_) => CurvyStatus::Error,
+        _ => CurvyStatus::InvalidArgument,
+    }
+}
+
+/// Concatenates 32-byte note secrets.
+fn concat_note_secrets(secrets: &[Zeroizing<[u8; 32]>]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(32 * secrets.len());
+    for secret in secrets {
+        out.extend_from_slice(&secret[..]);
+    }
+    out
 }
 
 /// Parses a decimal amount: ASCII digits only, at most `2^96 - 1`.
@@ -216,6 +273,22 @@ pub unsafe extern "C" fn curvy_mlkem1024_view_key_view_public_key(
     })
 }
 
+/// Writes the 32-byte key of the view key's self channel, for the account's
+/// own outputs. `curvy_bytes_free` erases the output.
+/// # Safety
+/// `out` points to writable `CurvyBytes`. Free output with `curvy_bytes_free`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn curvy_mlkem1024_view_key_self_channel_key(
+    handle: u64,
+    out: *mut CurvyBytes,
+) -> CurvyStatus {
+    guard(|| {
+        with_view_key(handle, |key| {
+            bytes_out(key.self_channel_key().to_bytes().to_vec(), out)
+        })
+    })
+}
+
 /// Writes SHA3-256 of the view public key (FIPS 203 `H(ek)`), 32 bytes.
 /// # Safety
 /// `out` points to writable `CurvyBytes`. Free output with `curvy_bytes_free`.
@@ -232,8 +305,9 @@ pub unsafe extern "C" fn curvy_mlkem1024_view_key_view_public_key_hash(
 }
 
 /// Scans one announcement. Writes `[]` when it is not addressed to this view
-/// key, else `[amount, tokenId, noteSecret, …]` with three strings per output.
-/// Returns `InvalidArgument` when its length is not `1576 + 16·n`, n ≥ 1.
+/// key, else `[channelKey, amount, tokenId, noteSecret, …]`: the key of the
+/// channel it opens, then three strings per output. Returns `InvalidArgument`
+/// when its length is not `1576 + 16·n`, n ≥ 1.
 /// # Safety
 /// `announcement` is readable for `len` bytes; `out` points to writable
 /// string-pointer storage. Free output with `curvy_string_free`.
@@ -253,6 +327,7 @@ pub unsafe extern "C" fn curvy_mlkem1024_view_key_scan_announcement(
             Ok(found) => {
                 let mut flat = Vec::new();
                 if let Some(payment) = found {
+                    push_channel_key(&mut flat, &payment.channel_key);
                     push_outputs(&mut flat, &payment);
                 }
                 str_vec_out(flat, out)
@@ -263,8 +338,8 @@ pub unsafe extern "C" fn curvy_mlkem1024_view_key_scan_announcement(
 }
 
 /// Scans a page of `count` announcements laid end to end in `data`, the
-/// length of each given in `lengths`. Writes `[index, outputCount, amount,
-/// tokenId, noteSecret, …]` for each match, in page order. Announcements with
+/// length of each given in `lengths`. Writes `[index, channelKey, outputCount,
+/// amount, tokenId, noteSecret, …]` for each match, in page order. Announcements with
 /// an invalid length are skipped; `lengths` must sum to `data_len`.
 /// # Safety
 /// `data` is readable for `data_len` bytes and `lengths` for `count` values;
@@ -304,6 +379,7 @@ pub unsafe extern "C" fn curvy_mlkem1024_view_key_scan_announcements(
             let mut flat = Vec::new();
             for (index, payment) in key.scan_announcements(&page) {
                 flat.push(index.to_string());
+                push_channel_key(&mut flat, &payment.channel_key);
                 flat.push(payment.outputs.len().to_string());
                 push_outputs(&mut flat, &payment);
             }
@@ -372,8 +448,9 @@ pub unsafe extern "C" fn curvy_mlkem1024_view_key_scan_portal_records(
 
 /// Encapsulates to a recipient's 1568-byte view public key and builds an
 /// announcement. `amounts` is a JSON array of decimal strings and `token_ids`
-/// holds one id per amount. Writes the announcement to `out_announcement` and
-/// the 32-byte note secret of each output, concatenated, to `out_note_secrets`.
+/// holds one id per amount. Writes the announcement to `out_announcement`, the
+/// 32-byte note secret of each output, concatenated, to `out_note_secrets`, and
+/// the 32-byte key of the channel it opens to `out_channel_key`.
 /// # Safety
 /// `view_public_key` is readable for `view_public_key_len` bytes; `amounts` is
 /// NUL-terminated UTF-8; `token_ids` is readable for `token_ids_len` values;
@@ -388,44 +465,29 @@ pub unsafe extern "C" fn curvy_mlkem1024_send_payment(
     token_ids_len: usize,
     out_announcement: *mut CurvyBytes,
     out_note_secrets: *mut CurvyBytes,
+    out_channel_key: *mut CurvyBytes,
 ) -> CurvyStatus {
     guard(|| {
-        if out_announcement.is_null() || out_note_secrets.is_null() {
+        if out_announcement.is_null() || out_note_secrets.is_null() || out_channel_key.is_null() {
             return null_output();
         }
         let recipient = match unsafe { view_public_key_in(view_public_key, view_public_key_len) } {
             Ok(recipient) => recipient,
             Err(status) => return status,
         };
-        let amounts = match unsafe { str_vec_in(amounts) } {
-            Ok(amounts) => amounts,
+        let outputs = match unsafe { outputs_in(amounts, token_ids, token_ids_len) } {
+            Ok(outputs) => outputs,
             Err(status) => return status,
         };
-        if amounts.len() != token_ids_len || (token_ids_len > 0 && token_ids.is_null()) {
-            return invalid_argument("token_ids must hold one id per amount");
-        }
-        let mut outputs = Vec::with_capacity(amounts.len());
-        for (output_index, amount) in amounts.iter().enumerate() {
-            let amount = match amount_in(amount, output_index) {
-                Ok(amount) => amount,
-                Err(status) => return status,
-            };
-            let token_id = unsafe { token_ids.add(output_index).read_unaligned() };
-            outputs.push(PaymentOutput { amount, token_id });
-        }
         let sent = match mlkem_delivery::send_payment(&recipient, &outputs) {
             Ok(sent) => sent,
-            Err(error @ SendError::Randomness(_)) => {
-                set_last_error(error.to_string());
-                return CurvyStatus::Error;
-            }
-            Err(error) => return invalid_argument(error.to_string()),
+            Err(error) => return send_status(error),
         };
-        let mut note_secrets = Vec::with_capacity(32 * sent.note_secrets.len());
-        for secret in &sent.note_secrets {
-            note_secrets.extend_from_slice(&secret[..]);
+        let status = bytes_out(sent.channel_key.to_bytes().to_vec(), out_channel_key);
+        if status != CurvyStatus::Ok {
+            return status;
         }
-        let status = bytes_out(note_secrets, out_note_secrets);
+        let status = bytes_out(concat_note_secrets(&sent.note_secrets), out_note_secrets);
         if status != CurvyStatus::Ok {
             return status;
         }
@@ -489,4 +551,257 @@ pub unsafe extern "C" fn curvy_mlkem1024_view_public_key_hash(
             Err(status) => status,
         },
     )
+}
+
+fn unknown_channel_key() -> CurvyStatus {
+    set_last_error("unknown or freed ML-KEM-1024 channel key handle");
+    CurvyStatus::InvalidHandle
+}
+
+fn with_channel_key(handle: u64, body: impl FnOnce(&ChannelKey) -> CurvyStatus) -> CurvyStatus {
+    CHANNEL_KEYS
+        .with(handle, |key| match key.as_ref() {
+            Some(key) => body(key),
+            None => unknown_channel_key(),
+        })
+        .unwrap_or_else(unknown_channel_key)
+}
+
+/// Imports a 32-byte channel key. The caller owns `bytes` and should erase
+/// them after return.
+/// # Safety
+/// `bytes` is readable for `len` bytes; `out` points to writable handle storage.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn curvy_mlkem1024_channel_key_from_bytes(
+    bytes: *const u8,
+    len: usize,
+    out: *mut u64,
+) -> CurvyStatus {
+    guard(|| {
+        if out.is_null() {
+            return null_output();
+        }
+        match unsafe { fixed_in::<CHANNEL_KEY_LEN>(bytes, len, "channel key") } {
+            Ok(bytes) => {
+                let handle = CHANNEL_KEYS.insert(Some(ChannelKey::from_bytes(&bytes)));
+                unsafe { std::ptr::write_unaligned(out, handle) };
+                CurvyStatus::Ok
+            }
+            Err(status) => status,
+        }
+    })
+}
+
+/// Erases and frees a channel key after its active operation completes.
+#[unsafe(no_mangle)]
+pub extern "C" fn curvy_mlkem1024_channel_key_free(handle: u64) -> CurvyStatus {
+    guard(|| free_status(CHANNEL_KEYS.remove_with(handle, |key| drop(key.take()))))
+}
+
+/// Writes the 32 key bytes, for storage. `curvy_bytes_free` erases the output.
+/// # Safety
+/// `out` points to writable `CurvyBytes`. Free output with `curvy_bytes_free`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn curvy_mlkem1024_channel_key_to_bytes(
+    handle: u64,
+    out: *mut CurvyBytes,
+) -> CurvyStatus {
+    guard(|| with_channel_key(handle, |key| bytes_out(key.to_bytes().to_vec(), out)))
+}
+
+/// Writes the 8-byte lookup tag of `payment_index`.
+/// # Safety
+/// `out` points to writable `CurvyBytes`. Free output with `curvy_bytes_free`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn curvy_mlkem1024_channel_key_lookup_tag(
+    handle: u64,
+    payment_index: u32,
+    out: *mut CurvyBytes,
+) -> CurvyStatus {
+    guard(|| {
+        with_channel_key(handle, |key| {
+            bytes_out(key.lookup_tag(payment_index).to_vec(), out)
+        })
+    })
+}
+
+/// Writes the 8-byte lookup tags of up to `count` payment indexes from
+/// `first_index`, concatenated in index order; the window stops at index
+/// `UINT32_MAX`.
+/// # Safety
+/// `out` points to writable `CurvyBytes`. Free output with `curvy_bytes_free`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn curvy_mlkem1024_channel_key_lookup_tags(
+    handle: u64,
+    first_index: u32,
+    count: u32,
+    out: *mut CurvyBytes,
+) -> CurvyStatus {
+    guard(|| {
+        with_channel_key(handle, |key| {
+            bytes_out(key.lookup_tags(first_index, count).concat(), out)
+        })
+    })
+}
+
+/// Builds the 24-byte tagged output at `payment_index` for a decimal `amount`
+/// below 2^96 and `token_id`. Writes it to `out_tagged_output` and its 32-byte
+/// note secret to `out_note_secret`.
+/// # Safety
+/// `amount` is NUL-terminated UTF-8; the outputs point to writable
+/// `CurvyBytes`. Free outputs with `curvy_bytes_free`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn curvy_mlkem1024_channel_key_send_tagged_output(
+    handle: u64,
+    payment_index: u32,
+    amount: *const c_char,
+    token_id: u32,
+    out_tagged_output: *mut CurvyBytes,
+    out_note_secret: *mut CurvyBytes,
+) -> CurvyStatus {
+    guard(|| {
+        if out_tagged_output.is_null() || out_note_secret.is_null() {
+            return null_output();
+        }
+        let amount = match unsafe { str_in(amount) }.and_then(|amount| amount_in(amount, 0)) {
+            Ok(amount) => amount,
+            Err(status) => return status,
+        };
+        with_channel_key(handle, |key| {
+            let sent =
+                match key.send_tagged_output(payment_index, &PaymentOutput { amount, token_id }) {
+                    Ok(sent) => sent,
+                    Err(error) => return send_status(error),
+                };
+            let status = bytes_out(sent.note_secret.to_vec(), out_note_secret);
+            if status != CurvyStatus::Ok {
+                return status;
+            }
+            bytes_out(sent.tagged_output.to_vec(), out_tagged_output)
+        })
+    })
+}
+
+/// Opens a 24-byte tagged output as the one at `payment_index`. Writes `[]`
+/// when its lookup tag is not that index's tag, else `[amount, tokenId,
+/// noteSecret]`.
+/// # Safety
+/// `tagged_output` is readable for `len` bytes; `out` points to writable
+/// string-pointer storage. Free output with `curvy_string_free`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn curvy_mlkem1024_channel_key_open_tagged_output(
+    handle: u64,
+    payment_index: u32,
+    tagged_output: *const u8,
+    len: usize,
+    out: *mut *mut c_char,
+) -> CurvyStatus {
+    guard(|| {
+        let tagged_output =
+            match unsafe { fixed_in::<TAGGED_OUTPUT_LEN>(tagged_output, len, "tagged output") } {
+                Ok(tagged_output) => tagged_output,
+                Err(status) => return status,
+            };
+        with_channel_key(handle, |key| {
+            let mut flat = Vec::new();
+            if let Some(output) = key.open_tagged_output(payment_index, &tagged_output) {
+                push_output(&mut flat, &output);
+            }
+            str_vec_out(flat, out)
+        })
+    })
+}
+
+/// Builds a re-key at `payment_index`: that index's lookup tag, then an
+/// announcement to the recipient's 1568-byte view public key. `amounts` is a
+/// JSON array of decimal strings and `token_ids` holds one id per amount.
+/// Writes the re-key to `out_rekey`, the 32-byte note secret of each output,
+/// concatenated, to `out_note_secrets`, and the 32-byte channel key that
+/// replaces this one to `out_channel_key`.
+/// # Safety
+/// `view_public_key` is readable for `view_public_key_len` bytes; `amounts` is
+/// NUL-terminated UTF-8; `token_ids` is readable for `token_ids_len` values;
+/// the outputs point to writable `CurvyBytes`. Free outputs with
+/// `curvy_bytes_free`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn curvy_mlkem1024_channel_key_send_rekey(
+    handle: u64,
+    payment_index: u32,
+    view_public_key: *const u8,
+    view_public_key_len: usize,
+    amounts: *const c_char,
+    token_ids: *const u32,
+    token_ids_len: usize,
+    out_rekey: *mut CurvyBytes,
+    out_note_secrets: *mut CurvyBytes,
+    out_channel_key: *mut CurvyBytes,
+) -> CurvyStatus {
+    guard(|| {
+        if out_rekey.is_null() || out_note_secrets.is_null() || out_channel_key.is_null() {
+            return null_output();
+        }
+        let recipient = match unsafe { view_public_key_in(view_public_key, view_public_key_len) } {
+            Ok(recipient) => recipient,
+            Err(status) => return status,
+        };
+        let outputs = match unsafe { outputs_in(amounts, token_ids, token_ids_len) } {
+            Ok(outputs) => outputs,
+            Err(status) => return status,
+        };
+        with_channel_key(handle, |key| {
+            let sent = match key.send_rekey(payment_index, &recipient, &outputs) {
+                Ok(sent) => sent,
+                Err(error) => return send_status(error),
+            };
+            let status = bytes_out(sent.channel_key.to_bytes().to_vec(), out_channel_key);
+            if status != CurvyStatus::Ok {
+                return status;
+            }
+            let status = bytes_out(concat_note_secrets(&sent.note_secrets), out_note_secrets);
+            if status != CurvyStatus::Ok {
+                return status;
+            }
+            bytes_out(sent.rekey, out_rekey)
+        })
+    })
+}
+
+/// Opens a re-key as the one at `payment_index` with the recipient's view key
+/// handle. Writes `[]` when its lookup tag is not that index's tag or it is not
+/// addressed to the view key, else `[channelKey, amount, tokenId, noteSecret,
+/// …]`: the channel key that replaces this one, then three strings per output.
+/// Returns `InvalidArgument` when its length is not `1584 + 16·n`, n ≥ 1.
+/// # Safety
+/// `rekey` is readable for `len` bytes; `out` points to writable string-pointer
+/// storage. Free output with `curvy_string_free`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn curvy_mlkem1024_channel_key_open_rekey(
+    handle: u64,
+    view_key: u64,
+    payment_index: u32,
+    rekey: *const u8,
+    len: usize,
+    out: *mut *mut c_char,
+) -> CurvyStatus {
+    guard(|| {
+        let rekey = match unsafe { bytes_in(rekey, len) } {
+            Ok(rekey) => rekey,
+            Err(status) => return status,
+        };
+        with_channel_key(handle, |key| {
+            with_view_key(view_key, |view_key| {
+                match key.open_rekey(view_key, payment_index, rekey) {
+                    Ok(found) => {
+                        let mut flat = Vec::new();
+                        if let Some(payment) = found {
+                            push_channel_key(&mut flat, &payment.channel_key);
+                            push_outputs(&mut flat, &payment);
+                        }
+                        str_vec_out(flat, out)
+                    }
+                    Err(error) => invalid_argument(error.to_string()),
+                }
+            })
+        })
+    })
 }

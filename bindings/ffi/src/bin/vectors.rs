@@ -593,7 +593,228 @@ fn main() {
         })
         .into(),
     );
+    report.insert(
+        "mlkem1024_self_channel_key_vector_key_0".into(),
+        hex(&take_bytes(|out| unsafe {
+            curvy_mlkem1024_view_key_self_channel_key(view_key, out)
+        }))
+        .into(),
+    );
+
+    // ML-KEM-1024 channels: the committed channel vectors.
+    let channel_vectors: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../crates/core/testdata/mlkem1024_channel_vectors.json"
+    ))
+    .expect("could not parse the channel vectors");
+    let channel_bytes = unhex(
+        channel_vectors["channels"][0]["channelKey"]
+            .as_str()
+            .unwrap(),
+    );
+    let channel = take_secret(&|out| unsafe {
+        curvy_mlkem1024_channel_key_from_bytes(channel_bytes.as_ptr(), channel_bytes.len(), out)
+    });
+    report.insert(
+        "mlkem1024_channel_lookup_tags_vector_channel_0_from_254".into(),
+        hex(&take_bytes(|out| unsafe {
+            curvy_mlkem1024_channel_key_lookup_tags(channel, 254, 3, out)
+        }))
+        .into(),
+    );
+    let mut tagged_report = Vec::new();
+    for vector in channel_vectors["taggedOutputs"].as_array().unwrap() {
+        if vector["channel"] != 0 {
+            continue;
+        }
+        let payment_index = vector["paymentIndex"].as_u64().unwrap() as u32;
+        let amount = c(vector["amount"].as_str().unwrap());
+        let mut tagged = CurvyBytes {
+            ptr: std::ptr::null_mut(),
+            len: 0,
+        };
+        let mut note_secret = CurvyBytes {
+            ptr: std::ptr::null_mut(),
+            len: 0,
+        };
+        assert_eq!(
+            unsafe {
+                curvy_mlkem1024_channel_key_send_tagged_output(
+                    channel,
+                    payment_index,
+                    amount.as_ptr(),
+                    vector["tokenId"].as_u64().unwrap() as u32,
+                    &mut tagged,
+                    &mut note_secret,
+                )
+            },
+            CurvyStatus::Ok,
+            "{}",
+            last_error()
+        );
+        let tagged_bytes = unsafe { std::slice::from_raw_parts(tagged.ptr, tagged.len) }.to_vec();
+        let note_secret_bytes =
+            unsafe { std::slice::from_raw_parts(note_secret.ptr, note_secret.len) }.to_vec();
+        unsafe {
+            curvy_bytes_free(tagged);
+            curvy_bytes_free(note_secret);
+        }
+        let opened: serde_json::Value = serde_json::from_str(&take_string(|out| unsafe {
+            curvy_mlkem1024_channel_key_open_tagged_output(
+                channel,
+                payment_index,
+                tagged_bytes.as_ptr(),
+                tagged_bytes.len(),
+                out,
+            )
+        }))
+        .expect("open output is JSON");
+        tagged_report.push(serde_json::json!([
+            hex(&tagged_bytes),
+            hex(&note_secret_bytes),
+            opened
+        ]));
+    }
+    report.insert(
+        "mlkem1024_channel_tagged_outputs_vector_channel_0".into(),
+        serde_json::to_string(&tagged_report)
+            .expect("encode tagged outputs")
+            .into(),
+    );
+    let view_key_0 = take_secret(&|out| unsafe {
+        curvy_mlkem1024_view_key_from_view_key_seed(seed.as_ptr(), seed.len(), out)
+    });
+    let mut rekeys = Vec::new();
+    for vector in channel_vectors["rekeys"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .chain(channel_vectors["rejectedRekeys"].as_array().unwrap())
+    {
+        let rekey = unhex(vector["rekey"].as_str().unwrap());
+        let opened: serde_json::Value = serde_json::from_str(&take_string(|out| unsafe {
+            curvy_mlkem1024_channel_key_open_rekey(
+                channel,
+                view_key_0,
+                vector["paymentIndex"].as_u64().unwrap() as u32,
+                rekey.as_ptr(),
+                rekey.len(),
+                out,
+            )
+        }))
+        .expect("open re-key is JSON");
+        rekeys.push(opened);
+    }
+    report.insert(
+        "mlkem1024_channel_open_rekeys_vector_channel_0_key_0".into(),
+        serde_json::to_string(&rekeys)
+            .expect("encode re-keys")
+            .into(),
+    );
+    curvy_mlkem1024_view_key_free(view_key_0);
+    curvy_mlkem1024_channel_key_free(channel);
     curvy_mlkem1024_view_key_free(view_key);
+
+    // Hash note ownership: the committed hash ownership vectors.
+    let ownership: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../crates/core/testdata/hash_ownership_vectors.json"
+    ))
+    .expect("could not parse the hash ownership vectors");
+    report.insert(
+        "hash_ownership_domain_tags".into(),
+        take_string(|out| unsafe { curvy_hash_ownership_domain_tags(out) }).into(),
+    );
+    let counting_secret = take_secret(&|out| unsafe {
+        curvy_account_secret_from_passkey_prf(counting.as_ptr(), counting.len(), out)
+    });
+    report.insert(
+        "account_secret_spend_secret_from_passkey_prf_0_to_31".into(),
+        hex(&take_bytes(|out| unsafe {
+            curvy_account_secret_spend_secret(counting_secret, out)
+        }))
+        .into(),
+    );
+    let spend_secret =
+        take_secret(&|out| unsafe { curvy_spend_secret_from_account_secret(counting_secret, out) });
+    report.insert(
+        "spend_secret_pk_hash_from_passkey_prf_0_to_31".into(),
+        take_string(|out| unsafe { curvy_spend_secret_pk_hash(spend_secret, out) }).into(),
+    );
+    let nullifier_key =
+        take_secret(&|out| unsafe { curvy_spend_secret_nullifier_key(spend_secret, out) });
+    report.insert(
+        "nullifier_key_from_passkey_prf_0_to_31".into(),
+        hex(&take_bytes(|out| unsafe {
+            curvy_nullifier_key_to_bytes(nullifier_key, out)
+        }))
+        .into(),
+    );
+    let note_id = c("42");
+    report.insert(
+        "nullifier_key_nullifier_from_passkey_prf_0_to_31_note_42".into(),
+        take_string(|out| unsafe {
+            curvy_nullifier_key_nullifier(nullifier_key, note_id.as_ptr(), out)
+        })
+        .into(),
+    );
+    curvy_nullifier_key_free(nullifier_key);
+    curvy_spend_secret_free(spend_secret);
+    curvy_account_secret_free(counting_secret);
+    let imported = unhex(
+        ownership["importedSpendSecrets"][2]["spendSecret"]
+            .as_str()
+            .unwrap(),
+    );
+    let imported_secret = take_secret(&|out| unsafe {
+        curvy_spend_secret_from_bytes(imported.as_ptr(), imported.len(), out)
+    });
+    report.insert(
+        "spend_secret_pk_hash_imported_vector_2".into(),
+        take_string(|out| unsafe { curvy_spend_secret_pk_hash(imported_secret, out) }).into(),
+    );
+    curvy_spend_secret_free(imported_secret);
+    let (one, two, three) = (c("1"), c("2"), c("3"));
+    report.insert(
+        "hash_ownership_owner_hash_1_2".into(),
+        take_string(|out| unsafe {
+            curvy_hash_ownership_owner_hash(one.as_ptr(), two.as_ptr(), out)
+        })
+        .into(),
+    );
+    report.insert(
+        "hash_ownership_note_id_1_2_3".into(),
+        take_string(|out| unsafe {
+            curvy_hash_ownership_note_id(one.as_ptr(), two.as_ptr(), three.as_ptr(), out)
+        })
+        .into(),
+    );
+    let delivered: Vec<serde_json::Value> = ownership["deliveredNotes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|note| {
+            let pk_hash = c(note["pkHash"].as_str().unwrap());
+            let note_secret = unhex(note["noteSecret"].as_str().unwrap());
+            let amount = c(note["amount"].as_str().unwrap());
+            let token = c(note["token"].as_str().unwrap());
+            serde_json::from_str(&take_string(|out| unsafe {
+                curvy_hash_ownership_delivered_note(
+                    pk_hash.as_ptr(),
+                    note_secret.as_ptr(),
+                    note_secret.len(),
+                    amount.as_ptr(),
+                    token.as_ptr(),
+                    out,
+                )
+            }))
+            .expect("delivered note is JSON")
+        })
+        .collect();
+    report.insert(
+        "hash_ownership_delivered_notes_vector".into(),
+        serde_json::to_string(&delivered)
+            .expect("encode delivered notes")
+            .into(),
+    );
 
     report.insert(
         "version".into(),

@@ -6,10 +6,12 @@
 
 mod abi;
 mod account_secret;
+mod hash_ownership;
 mod mlkem_delivery;
 mod registry;
 mod signers;
 pub use account_secret::*;
+pub use hash_ownership::*;
 pub use mlkem_delivery::*;
 pub use signers::*;
 

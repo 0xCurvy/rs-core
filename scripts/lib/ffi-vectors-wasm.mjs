@@ -139,9 +139,10 @@ report.account_secret_english_words_by_prefix_ab = JSON.stringify(core.englishWo
 report.account_secret_english_wordlist = JSON.stringify(core.englishWordlist());
 
 // ML-KEM-1024 delivery: view keys and scans of the committed vectors. The C ABI
-// returns scans as flat string arrays: [amount, tokenId, noteSecret, …] for one
-// announcement, [index, outputCount, amount, tokenId, noteSecret, …] for a page,
-// and [index, portalOwnerBlinding, …] for portal records.
+// returns scans as flat string arrays: [channelKey, amount, tokenId, noteSecret,
+// …] for one announcement, [index, channelKey, outputCount, amount, tokenId,
+// noteSecret, …] for a page, and [index, portalOwnerBlinding, …] for portal
+// records.
 const delivery = JSON.parse(
   readFileSync(new URL("../../crates/core/testdata/mlkem1024_delivery_vectors.json", import.meta.url), "utf8"),
 );
@@ -162,13 +163,18 @@ const announcements = delivery.payments.map((payment) => unhex(payment.announcem
 report.mlkem1024_scan_announcement_vector_payments_key_0 = JSON.stringify(
   announcements.map((announcement) => {
     const found = viewKey.scanAnnouncement(announcement);
-    return found === undefined ? [] : flatOutputs(found.outputs);
+    return found === undefined ? [] : [hex(found.channelKey), ...flatOutputs(found.outputs)];
   }),
 );
 report.mlkem1024_scan_announcements_vector_page_key_0 = JSON.stringify(
   viewKey
     .scanAnnouncements([...announcements, new Uint8Array(10)])
-    .flatMap((match) => [String(match.index), String(match.outputs.length), ...flatOutputs(match.outputs)]),
+    .flatMap((match) => [
+      String(match.index),
+      hex(match.channelKey),
+      String(match.outputs.length),
+      ...flatOutputs(match.outputs),
+    ]),
 );
 report.mlkem1024_scan_portal_records_vector_page_key_0 = JSON.stringify(
   viewKey
@@ -179,9 +185,78 @@ viewKey.setScanMode("fast");
 report.mlkem1024_scan_announcements_vector_page_key_0_fast = JSON.stringify(
   viewKey
     .scanAnnouncements([...announcements, new Uint8Array(10)])
-    .flatMap((match) => [String(match.index), String(match.outputs.length), ...flatOutputs(match.outputs)]),
+    .flatMap((match) => [
+      String(match.index),
+      hex(match.channelKey),
+      String(match.outputs.length),
+      ...flatOutputs(match.outputs),
+    ]),
 );
+report.mlkem1024_self_channel_key_vector_key_0 = hex(viewKey.selfChannelKey());
+
+// ML-KEM-1024 channels: the committed channel vectors. The C ABI returns an
+// opened tagged output as [amount, tokenId, noteSecret] and an opened re-key as
+// [channelKey, amount, tokenId, noteSecret, …], or [] for no match.
+const channelVectors = JSON.parse(
+  readFileSync(new URL("../../crates/core/testdata/mlkem1024_channel_vectors.json", import.meta.url), "utf8"),
+);
+const channel = core.MlKem1024ChannelKey.fromBytes(unhex(channelVectors.channels[0].channelKey));
+report.mlkem1024_channel_lookup_tags_vector_channel_0_from_254 = channel.lookupTags(254, 3).map(hex).join("");
+const flatOutput = (o) => [o.amount, String(o.tokenId), hex(o.noteSecret)];
+report.mlkem1024_channel_tagged_outputs_vector_channel_0 = JSON.stringify(
+  channelVectors.taggedOutputs
+    .filter((vector) => vector.channel === 0)
+    .map((vector) => {
+      const sent = channel.sendTaggedOutput(vector.paymentIndex, { amount: vector.amount, tokenId: vector.tokenId });
+      const opened = channel.openTaggedOutput(vector.paymentIndex, sent.taggedOutput);
+      return [hex(sent.taggedOutput), hex(sent.noteSecret), opened === undefined ? [] : flatOutput(opened)];
+    }),
+);
+const viewKey0 = core.MlKem1024ViewKey.fromViewKeySeed(unhex(delivery.viewKeys[0].viewKeySeed));
+report.mlkem1024_channel_open_rekeys_vector_channel_0_key_0 = JSON.stringify(
+  [...channelVectors.rekeys, ...channelVectors.rejectedRekeys].map((vector) => {
+    const opened = channel.openRekey(viewKey0, vector.paymentIndex, unhex(vector.rekey));
+    return opened === undefined ? [] : [hex(opened.channelKey), ...flatOutputs(opened.outputs)];
+  }),
+);
+viewKey0.free();
+channel.free();
 viewKey.free();
+
+// Hash note ownership: the committed hash ownership vectors. The C ABI returns
+// the domain tags and a delivered note as JSON string arrays.
+const ownership = JSON.parse(
+  readFileSync(new URL("../../crates/core/testdata/hash_ownership_vectors.json", import.meta.url), "utf8"),
+);
+const tags = core.hashOwnershipDomainTags();
+report.hash_ownership_domain_tags = JSON.stringify([
+  tags.spendSecret,
+  tags.nullifierKey,
+  tags.owner,
+  tags.noteId,
+  tags.nullifier,
+]);
+const ownerAccount = core.AccountSecret.fromPasskeyPrf(counting);
+report.account_secret_spend_secret_from_passkey_prf_0_to_31 = hex(ownerAccount.spendSecret());
+const spendSecret = core.SpendSecret.fromAccountSecret(ownerAccount);
+report.spend_secret_pk_hash_from_passkey_prf_0_to_31 = spendSecret.pkHash();
+const nullifierKey = spendSecret.nullifierKey();
+report.nullifier_key_from_passkey_prf_0_to_31 = hex(nullifierKey.toBytes());
+report.nullifier_key_nullifier_from_passkey_prf_0_to_31_note_42 = nullifierKey.nullifier("42");
+nullifierKey.free();
+spendSecret.free();
+ownerAccount.free();
+const importedSecret = core.SpendSecret.fromBytes(unhex(ownership.importedSpendSecrets[2].spendSecret));
+report.spend_secret_pk_hash_imported_vector_2 = importedSecret.pkHash();
+importedSecret.free();
+report.hash_ownership_owner_hash_1_2 = core.hashOwnershipOwnerHash("1", "2");
+report.hash_ownership_note_id_1_2_3 = core.hashOwnershipNoteId("1", "2", "3");
+report.hash_ownership_delivered_notes_vector = JSON.stringify(
+  ownership.deliveredNotes.map((note) => {
+    const delivered = core.hashOwnershipDeliveredNote(note.pkHash, unhex(note.noteSecret), note.amount, note.token);
+    return [delivered.sharedSecret, delivered.ownerHash, delivered.noteId];
+  }),
+);
 report.version = core.version();
 
 console.log(JSON.stringify(report));
