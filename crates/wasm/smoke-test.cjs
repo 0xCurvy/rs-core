@@ -651,6 +651,198 @@ console.log("Calldata binding and bound pending-commitment vectors passed");
   console.log(`ML-KEM-1024 delivery checks passed: ${deliveryChecks}`);
 }
 
+// Hash note ownership: committed vectors (WebCrypto and circomlibjs), round
+// trips and error codes.
+{
+  const v = require("../core/testdata/hash_ownership_vectors.json");
+  const hex = (bytes) => Buffer.from(bytes).toString("hex");
+  const bytes = (text) => new Uint8Array(Buffer.from(text, "hex"));
+  let ownershipChecks = 0;
+  const same = (a, b, msg) => {
+    assert.deepStrictEqual(a, b, msg);
+    ownershipChecks++;
+  };
+  const throwsCode = (invoke, code, fields, msg) => {
+    assert.throws(invoke, (error) => {
+      assert.ok(error instanceof Error, `${msg}: not an Error`);
+      assert.strictEqual(error.code, code, `${msg}: code`);
+      for (const [key, value] of Object.entries(fields)) assert.strictEqual(error[key], value, `${msg}: ${key}`);
+      return true;
+    });
+    ownershipChecks++;
+  };
+
+  same(wasm.hashOwnershipDomainTags(), v.domainTags, "domain tags");
+  for (const vector of v.spendSecrets) {
+    const account = wasm.AccountSecret.fromDeviceCopy(bytes(vector.accountSecret));
+    const raw = account.spendSecret();
+    same(hex(raw), vector.spendSecret, "AccountSecret.spendSecret");
+    raw.fill(0);
+    const spendSecret = wasm.SpendSecret.fromAccountSecret(account);
+    same(hex(spendSecret.toBytes()), vector.spendSecret, "SpendSecret.toBytes");
+    same(spendSecret.pkHash(), vector.pkHash, "pkHash");
+    const nullifierKey = spendSecret.nullifierKey();
+    same(hex(nullifierKey.toBytes()), vector.nullifierKey, "nullifierKey");
+    nullifierKey.free();
+    spendSecret.free();
+    account.free();
+  }
+  for (const vector of v.importedSpendSecrets) {
+    const spendSecret = wasm.SpendSecret.fromBytes(bytes(vector.spendSecret));
+    same(spendSecret.pkHash(), vector.pkHash, "imported pkHash");
+    const nullifierKey = spendSecret.nullifierKey();
+    same(hex(nullifierKey.toBytes()), vector.nullifierKey, "imported nullifierKey");
+    nullifierKey.free();
+    spendSecret.free();
+  }
+  for (const rejected of v.rejectedFieldElements) {
+    throwsCode(() => wasm.SpendSecret.fromBytes(bytes(rejected)), "invalid-field-element", { argument: "bytes" }, "spend secret");
+    throwsCode(() => wasm.NullifierKey.fromBytes(bytes(rejected)), "invalid-field-element", { argument: "bytes" }, "nullifier key");
+  }
+  for (const note of v.notes) {
+    const ownerHash = wasm.hashOwnershipOwnerHash(note.pkHash, note.sharedSecret);
+    same(ownerHash, note.ownerHash, "ownerHash");
+    same(wasm.hashOwnershipNoteId(ownerHash, note.amount, note.token), note.noteId, "noteId");
+  }
+  for (const vector of v.nullifiers) {
+    const nullifierKey = wasm.NullifierKey.fromBytes(bytes(vector.nullifierKey));
+    same(nullifierKey.nullifier(vector.noteId), vector.nullifier, "nullifier");
+    nullifierKey.free();
+  }
+  const owner = wasm.NullifierKey.fromBytes(bytes(v.spendSecrets[0].nullifierKey));
+  for (const note of v.deliveredNotes) {
+    const delivered = wasm.hashOwnershipDeliveredNote(note.pkHash, bytes(note.noteSecret), note.amount, note.token);
+    same(delivered, { sharedSecret: note.sharedSecret, ownerHash: note.ownerHash, noteId: note.noteId }, "deliveredNote");
+    same(owner.nullifier(delivered.noteId), note.nullifier, "delivered nullifier");
+  }
+  owner.free();
+
+  const modulus = "21888242871839275222246405745257275088548364400416034343698204186575808495617";
+  throwsCode(() => wasm.hashOwnershipOwnerHash(modulus, "1"), "invalid-field-element", { argument: "pkHash" }, "pkHash range");
+  throwsCode(() => wasm.hashOwnershipOwnerHash("1", "01"), "invalid-field-element", { argument: "sharedSecret" }, "leading zero");
+  throwsCode(() => wasm.hashOwnershipNoteId("1", "-1", "1"), "invalid-field-element", { argument: "amount" }, "negative amount");
+  const note = v.deliveredNotes[0];
+  throwsCode(() => wasm.hashOwnershipDeliveredNote(note.pkHash, new Uint8Array(32).fill(1), "1", "1"), "invalid-note-secret", {}, "note secret");
+  for (const amount of ["", "1.5", "-1", "340282366920938463463374607431768211456"]) {
+    throwsCode(() => wasm.hashOwnershipDeliveredNote(note.pkHash, bytes(note.noteSecret), amount, "1"), "invalid-amount", {}, `amount ${amount}`);
+  }
+  assert.throws(() => wasm.hashOwnershipDeliveredNote(note.pkHash, new Uint8Array(31), "1", "1"));
+  assert.throws(() => wasm.SpendSecret.fromBytes(new Uint8Array(33)));
+  ownershipChecks += 2;
+  console.log(`Hash ownership checks passed: ${ownershipChecks}`);
+}
+
+// ML-KEM-1024 channels: committed vectors, round trips and error codes.
+{
+  const v = require("../core/testdata/mlkem1024_channel_vectors.json");
+  const delivery = require("../core/testdata/mlkem1024_delivery_vectors.json");
+  const hex = (bytes) => Buffer.from(bytes).toString("hex");
+  const bytes = (text) => new Uint8Array(Buffer.from(text, "hex"));
+  let channelChecks = 0;
+  const same = (a, b, msg) => {
+    assert.deepStrictEqual(a, b, msg);
+    channelChecks++;
+  };
+  const throwsCode = (invoke, code, fields, msg) => {
+    assert.throws(invoke, (error) => {
+      assert.ok(error instanceof Error, `${msg}: not an Error`);
+      assert.strictEqual(error.code, code, `${msg}: code`);
+      for (const [key, value] of Object.entries(fields)) assert.strictEqual(error[key], value, `${msg}: ${key}`);
+      return true;
+    });
+    channelChecks++;
+  };
+  const opened = (output) => ({ amount: output.amount, tokenId: output.tokenId, noteSecret: hex(output.noteSecret) });
+  const expected = (output) => ({ amount: output.amount, tokenId: output.tokenId, noteSecret: output.noteSecret });
+
+  const viewKeys = delivery.viewKeys.map((key) => wasm.MlKem1024ViewKey.fromViewKeySeed(bytes(key.viewKeySeed)));
+  for (const channel of v.channels) {
+    const payment = delivery.payments[channel.payment];
+    same(hex(viewKeys[payment.recipient].scanAnnouncement(bytes(payment.announcement)).channelKey), channel.channelKey, "first contact channel key");
+  }
+  same(hex(viewKeys[0].scanAnnouncements([bytes(delivery.payments[0].announcement)])[0].channelKey), v.channels[0].channelKey, "page channel key");
+  for (const channel of v.selfChannels) {
+    same(hex(viewKeys[channel.viewKey].selfChannelKey()), channel.selfChannelKey, "self channel key");
+  }
+  const channelKey = (index) => wasm.MlKem1024ChannelKey.fromBytes(bytes(v.channels[index].channelKey));
+  for (const vector of v.lookupTags) {
+    const key = channelKey(vector.channel);
+    same(hex(key.lookupTag(vector.paymentIndex)), vector.lookupTag, "lookupTag");
+    key.free();
+  }
+  const tagged = [
+    ...v.taggedOutputs.map((vector) => [channelKey(vector.channel), vector]),
+    ...v.selfTaggedOutputs.map((vector) => [wasm.MlKem1024ChannelKey.fromBytes(viewKeys[vector.viewKey].selfChannelKey()), vector]),
+  ];
+  for (const [key, vector] of tagged) {
+    const sent = key.sendTaggedOutput(vector.paymentIndex, { amount: vector.amount, tokenId: vector.tokenId });
+    same(hex(sent.taggedOutput), vector.taggedOutput, "taggedOutput");
+    same(hex(sent.noteSecret), vector.noteSecret, "tagged note secret");
+    same(opened(key.openTaggedOutput(vector.paymentIndex, sent.taggedOutput)), expected(vector), "openTaggedOutput");
+    same(key.openTaggedOutput((vector.paymentIndex + 1) % 2 ** 32, sent.taggedOutput), undefined, "other index");
+    key.free();
+  }
+  for (const vector of v.rekeys) {
+    const key = channelKey(vector.channel);
+    const received = key.openRekey(viewKeys[vector.recipient], vector.paymentIndex, bytes(vector.rekey));
+    same(hex(received.channelKey), vector.newChannelKey, "re-keyed channel key");
+    same(received.outputs.map(opened), vector.outputs.map(expected), "re-key outputs");
+    key.free();
+  }
+  for (const c of v.rejectedRekeys) {
+    const key = channelKey(0);
+    same(key.openRekey(viewKeys[c.viewKey], c.paymentIndex, bytes(c.rekey)), undefined, c.case);
+    key.free();
+  }
+
+  // Round trip: first contact, tagged outputs, re-key, then the new key.
+  const secret = wasm.AccountSecret.fromDeviceCopy(new Uint8Array(32).fill(9));
+  const recipient = wasm.MlKem1024ViewKey.fromAccountSecret(secret, 0);
+  const first = wasm.mlkem1024SendPayment(recipient.viewPublicKey(), [{ amount: "5", tokenId: 1 }]);
+  const received = recipient.scanAnnouncement(first.announcement);
+  same(hex(received.channelKey), hex(first.channelKey), "payer and recipient channel keys");
+  const payer = wasm.MlKem1024ChannelKey.fromBytes(first.channelKey);
+  const payee = wasm.MlKem1024ChannelKey.fromBytes(received.channelKey);
+  same(hex(payee.toBytes()), hex(first.channelKey), "toBytes");
+  const window = payee.lookupTags(0, 4).map(hex);
+  same(window.length, 4, "window");
+  same(payee.lookupTags(2 ** 32 - 2, 5).length, 2, "window end");
+  const sent = payer.sendTaggedOutput(2, { amount: "79228162514264337593543950335", tokenId: 7 });
+  const found = window.indexOf(hex(sent.taggedOutput.slice(0, 8)));
+  same(found, 2, "lookup");
+  same(payee.openTaggedOutput(found, sent.taggedOutput).amount, "79228162514264337593543950335", "tagged amount");
+  const rekey = payer.sendRekey(3, recipient.viewPublicKey(), [{ amount: "40", tokenId: 1 }, { amount: "2", tokenId: 9 }]);
+  same(rekey.rekey.length, 1600 + 16, "re-key length");
+  const rekeyed = payee.openRekey(recipient, 3, rekey.rekey);
+  same(hex(rekeyed.channelKey), hex(rekey.channelKey), "re-keyed keys agree");
+  same(rekeyed.outputs.map((o) => hex(o.noteSecret)), rekey.noteSecrets.map(hex), "re-key note secrets");
+  same(payee.openRekey(recipient, 4, rekey.rekey), undefined, "re-key at another index");
+  recipient.setScanMode("fast");
+  same(hex(payee.openRekey(recipient, 3, rekey.rekey).channelKey), hex(rekey.channelKey), "fast mode re-key");
+
+  // Error codes and exact-length inputs.
+  for (const bad of [-1, 2 ** 32, 1.5, "0", undefined]) {
+    throwsCode(() => payee.lookupTag(bad), "invalid-payment-index", {}, `paymentIndex ${String(bad)}`);
+  }
+  throwsCode(() => payee.lookupTags(0, -1), "invalid-count", {}, "count");
+  throwsCode(() => payer.sendTaggedOutput(0, { amount: "79228162514264337593543950336", tokenId: 1 }), "amount-too-large", { outputIndex: 0 }, "tagged amount");
+  throwsCode(() => payer.sendTaggedOutput(0, { amount: "1", tokenId: -1 }), "invalid-token-id", { outputIndex: 0 }, "tagged token id");
+  throwsCode(() => payer.sendRekey(0, recipient.viewPublicKey(), []), "no-outputs", {}, "re-key outputs");
+  for (const length of [0, 8, 1592, 1599, 1601]) {
+    throwsCode(() => payee.openRekey(recipient, 0, new Uint8Array(length)), "rekey-length", { length }, `re-key length ${length}`);
+  }
+  for (const bad of [new Uint8Array(31), new Uint8Array(33), "00".repeat(32)]) {
+    assert.throws(() => wasm.MlKem1024ChannelKey.fromBytes(bad));
+    channelChecks++;
+  }
+  assert.throws(() => payee.openTaggedOutput(0, new Uint8Array(23)));
+  channelChecks++;
+
+  for (const key of [...viewKeys, recipient, payer, payee]) key.free();
+  secret.free();
+  console.log(`ML-KEM-1024 channel checks passed: ${channelChecks}`);
+}
+
 // ML-KEM-1024 view key seeds: committed vectors, keyVersion checks, and the
 // derived seed as a WebCrypto ML-KEM-1024 key (Node.js 24.7 or later).
 (async () => {

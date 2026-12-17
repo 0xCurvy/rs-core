@@ -31,6 +31,7 @@ use zeroize::Zeroizing;
 
 mod account_secret;
 mod bound;
+mod hash_ownership;
 mod mlkem_delivery;
 mod signers;
 
