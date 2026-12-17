@@ -13,8 +13,9 @@ candidates could break APIs from one candidate to the next.
   and prints `prime=`. A `bls12381` graph needs a `curvy-signet-ir-builder` with `--prime`
   (circom-witness-rs after 0.1.2), which `ir-builder.pin` does not name yet.
 - `curvy-core` feature `poseidon-bls12-381`: `poseidon_bls12_381::poseidon`, circomlib's Poseidon over
-  the BLS12-381 scalar field with the reference script's constants for that field, on the direct
-  schedule in fixed-width arithmetic. It matches curvy-monorepo's BLS12-381 circuits and
+  the BLS12-381 scalar field with the reference script's constants for that field, in fixed-width
+  arithmetic. The default `poseidon-optimized` feature uses folded constants and sparse partial-round
+  matrices; `default-features = false` keeps the direct schedule; outputs are identical. It matches curvy-monorepo's BLS12-381 circuits and
   `testdata/poseidon_bls12_381_vectors.json` comes from its `zk-circuits` package.
 - `curvy-prover` feature `bls12-381`: `bls12_381::Prover` proves snarkjs BLS12-381 zkeys from `.wtns`
   witnesses or assignments with the BN254 prover's batch-affine MSM and verifies each proof.
@@ -40,9 +41,115 @@ candidates could break APIs from one candidate to the next.
 - `curvy-core` feature `jubjub`: `jubjub::JubjubPoint`, `JubjubScalar` and `JubjubSecretScalar` with
   subgroup checks, the ZIP 216 point encoding and constant-time secret scalar multiplication.
 - The `jubjub_mul_secret` case of the `tools/leakage` timing and taint harnesses.
+- Prover WASM class `WasmBls12381StreamingProver`, with every method of `WasmStreamingProver`.
+- `@0xcurvy/rs-core-wasm` ships `WasmBls12381WitnessGraph`, `WasmBls12381Prover`,
+  `WasmBls12381ResidentProver`, `WasmBls12381StreamingProver` and SPARROW streaming in its `prover`
+  and `prover-threads` entries.
+- `wasm-simd-msm` and `wasm-simd-fft` cover BLS12-381 with `bls12-381`: G1/G2 MSM, SPARROW query
+  buckets and the witness-map FFT on snarkjs's roots of unity.
+- `wasm-simd-selftest` exports `simdSelfTestCurves` and `SimdFftBench`; `SimdMsmBench` takes curves 3
+  and 4 (BLS12-381 G1, G2); the other self-test, stress and bench exports cover BLS12-381.
+- `scripts/check.sh simd` options `--min-speedup-bls`, `--min-fft-speedup`, `--fft-bench-log` and
+  `--expect …,bls12-381`; `simd-codegen --expect …,bls12-381`; `gen_simd_u29.py` presets `bls_fq` and
+  `bls_fr` and `--constants PRESET`.
+- `bench` WASM exports `benchBls12381FieldArithmetic`, `benchBls12381Fft`, `benchBls12381G1Msm` and
+  `benchBls12381G2Msm`.
+- `loadOrCompileStreamingProver` takes `curve: "bn254" | "bls12-381"`; `STREAMING_PROVER_CLASSES`.
+- `derive_sage_cache` takes `bn254` or `bls12-381` as its fifth argument.
+- BLS12-381 fixtures `fixture.graph.v1.bin`, `fixture.graph.v2.bin`, `fixture.graph.v2.zst`,
+  `fixture.czkey` and `fixture.manifest`.
+- `tools/browser/proof-suite.mjs` proves with every WASM prover class on both curves and verifies each
+  proof with snarkjs; `scripts/check.sh wasm|browser` take `--sparrow` and `--bls12-381`.
+- The mobile harness and `sparrow-window` profiles take `curve: "bls12-381"`.
+- `scripts/check.sh` and `scripts/lib/build-npm.mjs` honour `CURVY_WASM_OUT_DIR`; `CURVY_NPM_OUT_DIR`
+  and `--pack-dir` set the package and tarball directories.
+- `curvy-core` feature `bls12-381` (`jubjub` and `poseidon-bls12-381`) and `curvy_core::bls12_381`: the
+  protocol over BLS12-381 Fr. `field` (`Bls12381Fr`), `note`, `imt` (`Imt`, `IndexedMerkleTree`,
+  `OrderedMerkleTree`, `NotesFrontier`, `ShardedNotesTree`), `calldata`, `eddsa` (EdDSA-Poseidon over
+  Jubjub, `SeedNoteSigner`, `ScalarSigningKey`), `stealth` (BLS12-381 pairing), `cipher` and `witness`
+  (pending-commitment, bound pending-commitment, withdrawal and aggregation builders).
+- `bls12_381::stealth::shared_secret`: a note's shared secret, the x of its one-time spending public key
+  modulo r. The owner hash, nullifier and `bls12_381::cipher` take this value.
+- `bls12_381::stealth::padding_announcement`: `R` and a view tag for a note that has no recipient,
+  distributed as `send`'s for a random recipient.
+- `bls12_381::stealth::{g1_point_from_dec, g1_point_to_dec}`: a validated G1 point from and to decimal
+  coordinates.
+- `curvy-wasm` feature `bls12-381` (`scripts/build.sh wasm-* --bls12-381`): `bls12381*` functions and
+  `Bls12381*` classes for the BN254 exports, and `bls12381SharedSecret`, `bls12381EncodeEphemeralKey`,
+  `bls12381DecodeEphemeralKey` and `bls12381PaddingAnnouncement`. The `core` and `core-threads` entries
+  of `@0xcurvy/rs-core-wasm` include them.
+- `@0xcurvy/rs-core-node`: `Bls12381ResidentProver`, `Bls12381IndexedMerkleTree`,
+  `Bls12381NotesFrontier`, `bls12381BindCalldata` and `bls12381BindCalldataPacked`.
+- C ABI: `curvy_bls12_381_*` functions for the BN254 functions, and `curvy_bls12_381_shared_secret`,
+  `curvy_bls12_381_encode_ephemeral_key`, `curvy_bls12_381_decode_ephemeral_key`,
+  `curvy_bls12_381_padding_announcement` and `curvy_bls12_381_prover_verifying_key_digest`.
+- The BLS12-381 exports of the WASM, Node.js and C bindings refuse decimals, points and scalars that
+  are not canonical; they reduce nothing.
+- The BLS12-381 WASM functions and classes throw an `Error` that names the parameter for an argument
+  that is not the declared `string`, `string[]` or 32-bit `number`.
+- `Bls12381IndexedMerkleTree` and `Bls12381NotesFrontier` of `@0xcurvy/rs-core-node` refuse a `depth` or
+  `shardHeight` that is not an integer from 0 to 4294967295.
+- `encoding::{from_hex_exact_into, try_dec_into_le_32, try_decimal_bytes_into_le_32}`: the hex and
+  decimal parsers, writing to the caller's array.
+- `scripts/check.sh wasm --bls12-381` searches WASM memory for keys, nonces and derived secrets after
+  each signing export.
+- `scripts/check.sh browser` runs the core module's bulk trees and scans, on its thread pool in
+  `threaded` mode.
+- `curvy_core::protocol`: the field, note, tree, calldata and witness implementations generic over the
+  sealed `ProtocolField` (BN254 and BLS12-381 scalar fields).
+- `bls12_381::witness::{encode_ephemeral_key, decode_ephemeral_key}`: a note's ephemeral key as two
+  24-byte limbs of the 48-byte compressed G1 point.
+- `generate_poseidon_optimized --field bn254|bls12-381`; CI's `poseidon-gate` checks the optimized
+  BLS12-381 Poseidon against the direct schedule on 160,000 cases.
+- Fuzz targets `bls12_381_compact_zkey`, `bls12_381_sage`, `bls12_381_input_json`,
+  `bls12_381_signet_parity` and `bls12_381_signet_transcode`; `bls12_381_formats` covers zkey
+  manifests and SPARROW streaming and framed proofs; `fuzz/examples/bls12_381_seeds.rs` writes the seeds.
+- A 4264-constraint BLS12-381 test circuit (`testdata/bls12-381/large.*`), proved natively and by the
+  WASM proof suite and verified with snarkjs.
 
 ### Changed
 
+- Deprecate the BN254 `curvy-core` modules `field`, `babyjubjub`, `poseidon`, `eddsa`, `note`,
+  `cipher`, `calldata`, `imt`, `witness` and `stealth`, and the root `Fr`, `poseidon` and `NOTES_*`
+  re-exports; removed in a future release.
+- Deprecate `curvy_witness::{WitnessGraph, WitnessWorkspace}`, `sage::SageGraph` and
+  `wire::FIELD_BN254_FR`; use the `bls12_381` types and `wire::FIELD_BLS12_381_FR`.
+- Deprecate `curvy_prover::{Prover, ResidentProver, StreamingProver, StreamingProofBuilder}`,
+  `ManifestProofStream`, `sparrow::prove_reader*`, `zkey::{read_zkey*, ZVerifyingKey,
+  deserialize_field2}`, `wtns::read_wtns`, `compact_zkey::MAGIC`, the `scratch` workspace API and the
+  BN254 benchmark helpers; use `curvy_prover::bls12_381`.
+- Deprecate `curvy_signet::{Field::Bn254, encode}`, `wtns::read` and `wtns::decimal`; use
+  `Field::Bls12_381`, `encode_for` and `wtns::read_reference`.
+- Mark the BN254 exports and prover classes of `@0xcurvy/rs-core-wasm` `@deprecated` in the TypeScript
+  declarations.
+- Mark the Node.js binding's `ResidentProver`, `IndexedMerkleTree`, `NotesFrontier`, `bindCalldata` and
+  `bindCalldataPacked` `@deprecated`.
+- Mark the BN254 C functions with `CURVY_DEPRECATED` in `curvy.h`.
+- The BN254 deprecation notes of proving, witness, Poseidon, Merkle tree and calldata-binding items
+  name the BLS12-381 replacement, if there is one; those of key, signature, note-commitment,
+  note-cipher and stealth items name none.
+- `scripts/check.sh ffi` needs a `--bls12-381` WASM build and compares both curves.
+- The BN254 `field`, `note`, `calldata`, `imt` and `witness` items are the `curvy_core::protocol` items
+  at the BN254 field, and `stealth` and `cipher` run on the shared generic code; their values are
+  unchanged. `Bn254Fr` is `CanonicalFr<ark_bn254::Fr>` and its `Debug` output reads `CanonicalFr(..)`.
+- `NotesFrontier` and `ShardedNotesTree` snapshots carry the field in a reserved header byte (0 for
+  BN254); a reader refuses another field's snapshot with `InvalidSnapshot("… is not a BN254 snapshot")`.
+- The `Bn254FrError::OutOfRange`, `PackedFieldsError::NonCanonical` and `TreeError::NonCanonicalField`
+  messages read "field modulus" and "field element"; `stealth::send_with_r` returns them for `r` at or
+  above the modulus.
+- The WASM proof checks of `--simd` BLS12-381 builds use `--compact-zkey` and prove the large circuit.
+- `signet` with the BN254 field, `curvy-native-prover` and `curvy-debug prove` print
+  `warning: BN254 is deprecated and is removed in a future release` to stderr.
+- The SIMD kernels are generic over limb count and field; `msm_simd/u29.rs` replaces `u29x9.rs`.
+- `scripts/build.sh npm-web` and `npm-web-threads` build with `--sparrow --compact-zkey --bls12-381`.
+- CI proves BLS12-381 in `wasm-portable`, `wasm-browser` and `npm-package`, verifies every proof with
+  snarkjs, and builds, self-tests and speed-gates the BLS12-381 SIMD kernels in `wasm-simd`.
+- The SIMD entries of `wasm-browser` build with `--bls12-381`: their self-tests, stress run and
+  proofs cover both curves, threaded and portable. `wasm-simd` also proves the BLS12-381 SIMD package
+  with `scripts/check.sh wasm --sparrow --bls12-381`, and its clippy loop covers the shipped `--simd`
+  feature sets without SPARROW.
+- `simd-codegen` checks each field's multiply and square kernels separately and refuses
+  `--expect bls12-381` without `msm` or `fft`.
 - `curvy_prover::Prover` is a type alias for `Groth16Prover<Bn254>`.
 - `zkey::validate_proving_key`, `zkey::validate_crs_consistency`, `proof_to_snarkjs_json` and
   `publics_to_json` take either curve's types.
@@ -54,6 +161,15 @@ candidates could break APIs from one candidate to the next.
 - `WitnessError::NonCanonicalConstant` and `SignetError::NonCanonicalConstant` messages no longer name
   BN254.
 - `curvy_signet::wtns::read` refuses a non-canonical reference witness instead of reducing it.
+- `WasmStreamingProver` throws an `Error` for a digest, input JSON, `window_bits` or `msm_chunk_points`
+  of the wrong type or out of range.
+
+### Fixed
+
+- The tree and signer exports of `@0xcurvy/rs-core-wasm` throw an `Error` for a `Uint8Array` whose buffer
+  is detached or out of bounds, and the tree stays usable.
+- `NotesFrontier.append` and the `IndexedMerkleTree` constructor of `@0xcurvy/rs-core-node` count a JSON
+  array against its limit while reading it.
 
 ## [0.1.5] - 2026-11-05
 

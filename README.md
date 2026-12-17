@@ -11,13 +11,38 @@ Rust cryptography, witness evaluation and Groth16 proving for the Curvy protocol
 
 | Crate | Use it for | API documentation |
 |---|---|---|
-| `curvy-core` | Poseidon, BabyJubjub, signing, note commitments, stealth addressing, Merkle trees, circuit-input builders; Jubjub with `jubjub` | [docs.rs/curvy-core](https://docs.rs/curvy-core) |
+| `curvy-core` | Poseidon, signing, note commitments, stealth addressing, Merkle trees and circuit-input builders over BN254 and, with `bls12-381`, BLS12-381 (Jubjub) | [docs.rs/curvy-core](https://docs.rs/curvy-core) |
 | `curvy-witness` | Authenticated `curvy-graph-v1` parsing and Circom witness evaluation | [docs.rs/curvy-witness](https://docs.rs/curvy-witness) |
 | `curvy-prover` | Witness evaluation plus snarkjs `.zkey` parsing and self-verified Groth16 proofs over BN254, and over BLS12-381 with `bls12-381`; the native prover executable and the prover WASM module | [docs.rs/curvy-prover](https://docs.rs/curvy-prover) |
 | `curvy-wasm` | JavaScript bindings for `curvy-core` | [docs.rs/curvy-wasm](https://docs.rs/curvy-wasm) |
 
 The crates share one version and pin each other exactly; depend on the same
 version of each.
+
+## Deprecated: BN254
+
+BN254 is deprecated and is removed in a future release.
+
+| Deprecated | BLS12-381 counterpart |
+|---|---|
+| `curvy-core` BabyJubjub, BN254 Poseidon and the protocol modules built on them (`field`, `babyjubjub`, `poseidon`, `eddsa`, `note`, `cipher`, `calldata`, `imt`, `witness`, `stealth`) | `jubjub`, `poseidon_bls12_381` and `curvy_core::bls12_381` (feature `bls12-381`) |
+| `curvy_witness::{WitnessGraph, WitnessWorkspace, sage::SageGraph}` | `curvy_witness::bls12_381` |
+| `curvy_prover::{Prover, ResidentProver, StreamingProver, StreamingProofBuilder}` and the other BN254 prover functions | `curvy_prover::bls12_381` |
+| `signet export --field bn254` (the default) | `signet export --field bls12-381` |
+| WASM `WasmWitnessGraph`, `WasmProver`, `WasmResidentProver`, `WasmStreamingProver` | `WasmBls12381WitnessGraph`, `WasmBls12381Prover`, `WasmBls12381ResidentProver`, `WasmBls12381StreamingProver` |
+| `curvy-wasm` `ownerHash`, `MerkleTree` and the other BN254 exports | `bls12381OwnerHash`, `Bls12381MerkleTree` and so on (feature `bls12-381`) |
+| Node.js `ResidentProver`, `IndexedMerkleTree`, `NotesFrontier`, `bindCalldata` | `Bls12381ResidentProver`, `Bls12381IndexedMerkleTree`, `Bls12381NotesFrontier`, `bls12381BindCalldata` |
+| C `curvy_owner_hash` and the other BN254 functions | `curvy_bls12_381_owner_hash` and so on |
+| `ephemeralPubKey`, `curvy_ephemeral_pub_key` | For a note with no recipient, `bls12381PaddingAnnouncement` and `curvy_bls12_381_padding_announcement` |
+
+Rust items carry `#[deprecated]`, the TypeScript declarations `@deprecated`,
+`curvy.h` `CURVY_DEPRECATED`, and `signet`, `curvy-native-prover` and
+`curvy-debug prove` print a warning to stderr when they handle BN254. The note of
+a proving, witness, Poseidon, Merkle tree or calldata-binding item names the
+BLS12-381 item to use, if there is one; the notes of the key, signature,
+note-commitment, note-cipher and stealth items name none. The generic types over
+BN254 (`Groth16Prover<Bn254>`, `FieldGraph<ark_bn254::Fr>` and the others) do not
+warn and are removed with it.
 
 | Document | Contents |
 |---|---|
@@ -244,8 +269,11 @@ repository. It has one entry per browser build (`core`, `core-threads`, `prover`
 | `curvy-prover/parallel` | Proving on the Rayon global pool |
 | `curvy-core/jubjub` | Jubjub points and scalars, with constant-time secret scalar multiplication (`curvy_core::jubjub`) |
 | `curvy-witness/bls12-381` | Witness graphs over BLS12-381's scalar field (`curvy_witness::bls12_381`) |
-| `curvy-prover/bls12-381` | BLS12-381 provers: zkeys, `.wtns` witnesses, witness graphs, SPARROW and compact zkeys (`curvy_prover::bls12_381`) |
+| `curvy-prover/bls12-381` | BLS12-381 provers: zkeys, `.wtns` witnesses, witness graphs, SPARROW, compact zkeys, the WASM classes and the WASM SIMD kernels (`curvy_prover::bls12_381`) |
+| `curvy-core/poseidon-bls12-381` | Poseidon over BLS12-381's scalar field (`curvy_core::poseidon_bls12_381`) |
+| `curvy-core/bls12-381` | The protocol over BLS12-381: fields, notes, trees, calldata binding, EdDSA over Jubjub, stealth, cipher and witness builders (`curvy_core::bls12_381`) |
 | `curvy-prover` `signet-v2`, `sparrow`, `wasm`, `wasm-threads`, `bench` | Opt-in; `sparrow` and `bench` enable SAGE (see the [crate README](crates/prover/README.md)) |
+| `curvy-wasm/bls12-381` | The BLS12-381 exports (`bls12381*`, `Bls12381*`); `scripts/build.sh wasm-* --bls12-381` enables it, and the npm package includes it |
 | `curvy-wasm/wasm-threads` | Rayon browser workers; needs a cross-origin-isolated page |
 
 ## Development
