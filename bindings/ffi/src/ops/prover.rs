@@ -1,89 +1,62 @@
-//! C ABI for witness evaluation and Groth16 proving.
+//! Witness evaluation and Groth16 proving bodies over a curve's pairing.
 //!
-//! Calls are synchronous; hosts should run expensive proving work off the UI
-//! thread. Constructors authenticate artifacts against the supplied SHA-256.
+//! Calls are synchronous; hosts run expensive proving work off the UI thread.
+//! Constructors authenticate artifacts against the supplied SHA-256.
 
 use std::ffi::c_char;
 
-use curvy_prover::{Prover, ResidentProver};
-use curvy_witness::{Limits, WitnessGraph, sage::SageGraph};
+use curvy_prover::{CircomCurve, Groth16Prover, ProofBundle, ResidentGroth16Prover};
+use curvy_witness::sage::FieldSageGraph;
+use curvy_witness::{FieldGraph, Limits};
 
+use super::handles::{construct, usize_out, with_handle};
 use crate::abi::{
-    CurvyBytes, CurvyStatus, Failure, bytes_in, bytes_out, failed, free_status, guard, invalid,
-    null_output, set_last_error, str_in, string_out,
+    CurvyBytes, CurvyStatus, bytes_in, bytes_out, failed, free_status, guard, invalid, str_in,
+    string_out,
 };
+use crate::curve::Curve;
 use crate::registry::Registry;
 
-static GRAPHS: Registry<WitnessGraph> = Registry::new();
-static PROVERS: Registry<Prover> = Registry::new();
-static RESIDENT_PROVERS: Registry<ResidentProver> = Registry::new();
+/// The handle registries of the witness graphs and provers of one pairing.
+pub struct ProverRegistries<E: CircomCurve> {
+    pub graphs: Registry<FieldGraph<E::ScalarField>>,
+    pub provers: Registry<Groth16Prover<E>>,
+    pub resident: Registry<ResidentGroth16Prover<E>>,
+}
 
-fn handle_out(handle: u64, out: *mut u64) -> CurvyStatus {
-    if out.is_null() {
-        return null_output();
+impl<E: CircomCurve> ProverRegistries<E> {
+    pub const fn new() -> Self {
+        Self {
+            graphs: Registry::new(),
+            provers: Registry::new(),
+            resident: Registry::new(),
+        }
     }
-    unsafe { std::ptr::write_unaligned(out, handle) };
-    CurvyStatus::Ok
 }
 
-fn usize_out(value: usize, out: *mut u32) -> CurvyStatus {
-    if out.is_null() {
-        return null_output();
+impl<E: CircomCurve> Default for ProverRegistries<E> {
+    fn default() -> Self {
+        Self::new()
     }
-    unsafe { std::ptr::write_unaligned(out, value as u32) };
-    CurvyStatus::Ok
 }
 
-/// Validates the out-pointer before allocating or registering a handle.
-fn construct<T>(
-    registry: &'static Registry<T>,
-    build: impl FnOnce() -> Result<T, Failure>,
-    out: *mut u64,
-) -> CurvyStatus {
-    guard(|| {
-        if out.is_null() {
-            return null_output();
-        }
-        match build() {
-            Ok(value) => handle_out(registry.insert(value), out),
-            Err(failure) => failure.report(),
-        }
-    })
-}
-
-fn with_handle<T, R>(
-    registry: &Registry<T>,
-    handle: u64,
-    body: impl FnOnce(&T) -> Result<R, Failure>,
-    finish: impl FnOnce(R) -> CurvyStatus,
-) -> CurvyStatus {
-    guard(|| match registry.with(handle, body) {
-        None => {
-            set_last_error(format!("unknown or freed handle {handle}"));
-            CurvyStatus::InvalidHandle
-        }
-        Some(Ok(value)) => finish(value),
-        Some(Err(failure)) => failure.report(),
-    })
-}
-
-/// Builds the snarkjs-compatible proof response.
-fn bundle_json(bundle: &curvy_prover::ProofBundle) -> String {
+/// The snarkjs-compatible proof response.
+fn bundle_json(bundle: &ProofBundle) -> String {
     format!(
         "{{\"proof\":{},\"publicSignals\":{}}}",
         bundle.proof_json, bundle.public_signals_json
     )
 }
 
-// WitnessGraph
+// FieldGraph
 
-/// Selects client limits when false and batch-prover limits when true.
+/// Selects client limits when `batch_profile` is false and batch-prover limits
+/// when true.
 ///
 /// # Safety
 /// `graph`/`len` must describe a readable region; `expected_sha256` must be a
 /// NUL-terminated 64-character hex string.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn curvy_witness_graph_new(
+pub(crate) unsafe fn witness_graph_new<C: Curve>(
     graph: *const u8,
     len: usize,
     expected_sha256: *const c_char,
@@ -91,51 +64,48 @@ pub unsafe extern "C" fn curvy_witness_graph_new(
     out: *mut u64,
 ) -> CurvyStatus {
     construct(
-        &GRAPHS,
+        &C::provers().graphs,
         || {
             let bytes =
                 unsafe { bytes_in(graph, len) }.map_err(|_| invalid("invalid graph buffer"))?;
             let expected = unsafe { str_in(expected_sha256) }
                 .map_err(|_| invalid("invalid expected graph sha256"))?;
             let limits = if batch_profile {
-                curvy_witness::Limits::batch_prover()
+                Limits::batch_prover()
             } else {
-                curvy_witness::Limits::client()
+                Limits::client()
             };
-            WitnessGraph::from_bytes_with_limits(bytes, expected, limits).map_err(failed)
+            FieldGraph::from_bytes_with_limits(bytes, expected, limits).map_err(failed)
         },
         out,
     )
 }
 
-#[unsafe(no_mangle)]
-pub extern "C" fn curvy_witness_graph_free(handle: u64) -> CurvyStatus {
-    guard(|| free_status(GRAPHS.remove(handle)))
+pub(crate) fn witness_graph_free<C: Curve>(handle: u64) -> CurvyStatus {
+    guard(|| free_status(C::provers().graphs.remove(handle)))
 }
 
-#[unsafe(no_mangle)]
-pub extern "C" fn curvy_witness_graph_assignment_size(handle: u64, out: *mut u32) -> CurvyStatus {
+pub(crate) fn witness_graph_assignment_size<C: Curve>(handle: u64, out: *mut u32) -> CurvyStatus {
     with_handle(
-        &GRAPHS,
+        &C::provers().graphs,
         handle,
         |graph| Ok(graph.assignment_size()),
         |value| usize_out(value, out),
     )
 }
 
-/// Evaluate the graph and return the assignment as a JSON array of decimal
+/// Evaluates the graph and returns the assignment as a JSON array of decimal
 /// strings.
 ///
 /// # Safety
 /// `input_json` must be a NUL-terminated UTF-8 JSON string.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn curvy_witness_graph_calculate(
+pub(crate) unsafe fn witness_graph_calculate<C: Curve>(
     handle: u64,
     input_json: *const c_char,
     out: *mut *mut c_char,
 ) -> CurvyStatus {
     with_handle(
-        &GRAPHS,
+        &C::provers().graphs,
         handle,
         |graph| {
             let input = unsafe { str_in(input_json) }.map_err(|_| invalid("invalid input json"))?;
@@ -146,19 +116,18 @@ pub unsafe extern "C" fn curvy_witness_graph_calculate(
     )
 }
 
-/// Evaluate the graph and return concatenated canonical 32-byte big-endian
+/// Evaluates the graph and returns concatenated canonical 32-byte big-endian
 /// assignment field elements.
 ///
 /// # Safety
 /// `input_json` must be a NUL-terminated UTF-8 JSON string.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn curvy_witness_graph_calculate_packed(
+pub(crate) unsafe fn witness_graph_calculate_packed<C: Curve>(
     handle: u64,
     input_json: *const c_char,
     out: *mut CurvyBytes,
 ) -> CurvyStatus {
     with_handle(
-        &GRAPHS,
+        &C::provers().graphs,
         handle,
         |graph| {
             let input = unsafe { str_in(input_json) }.map_err(|_| invalid("invalid input json"))?;
@@ -174,64 +143,71 @@ pub unsafe extern "C" fn curvy_witness_graph_calculate_packed(
 /// # Safety
 /// `zkey`/`len` must describe a readable region; `expected_sha256` must be a
 /// NUL-terminated 64-character hex string.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn curvy_prover_new(
+pub(crate) unsafe fn prover_new<C: Curve>(
     zkey: *const u8,
     len: usize,
     expected_sha256: *const c_char,
     out: *mut u64,
 ) -> CurvyStatus {
     construct(
-        &PROVERS,
+        &C::provers().provers,
         || {
             let bytes =
                 unsafe { bytes_in(zkey, len) }.map_err(|_| invalid("invalid zkey buffer"))?;
             let expected = unsafe { str_in(expected_sha256) }
                 .map_err(|_| invalid("invalid expected zkey sha256"))?;
-            Prover::from_zkey_bytes(bytes, expected).map_err(failed)
+            Groth16Prover::from_zkey_bytes(bytes, expected).map_err(failed)
         },
         out,
     )
 }
 
-#[unsafe(no_mangle)]
-pub extern "C" fn curvy_prover_free(handle: u64) -> CurvyStatus {
-    guard(|| free_status(PROVERS.remove(handle)))
+pub(crate) fn prover_free<C: Curve>(handle: u64) -> CurvyStatus {
+    guard(|| free_status(C::provers().provers.remove(handle)))
 }
 
-#[unsafe(no_mangle)]
-pub extern "C" fn curvy_prover_num_constraints(handle: u64, out: *mut u32) -> CurvyStatus {
+pub(crate) fn prover_num_constraints<C: Curve>(handle: u64, out: *mut u32) -> CurvyStatus {
     with_handle(
-        &PROVERS,
+        &C::provers().provers,
         handle,
         |prover| Ok(prover.num_constraints()),
         |value| usize_out(value, out),
     )
 }
 
-#[unsafe(no_mangle)]
-pub extern "C" fn curvy_prover_num_public(handle: u64, out: *mut u32) -> CurvyStatus {
+pub(crate) fn prover_num_public<C: Curve>(handle: u64, out: *mut u32) -> CurvyStatus {
     with_handle(
-        &PROVERS,
+        &C::provers().provers,
         handle,
         |prover| Ok(prover.num_public()),
         |value| usize_out(value, out),
     )
 }
 
-/// Prove from a serialised `.wtns` witness.
+pub(crate) unsafe fn prover_verifying_key_digest<C: Curve>(
+    handle: u64,
+    out: *mut *mut c_char,
+) -> CurvyStatus {
+    with_handle(
+        &C::provers().provers,
+        handle,
+        |prover| Ok(prover.verifying_key_digest()),
+        |digest| string_out(digest, out),
+    )
+}
+
+/// Proves from a serialised `.wtns` witness.
 ///
 /// # Safety
 /// `wtns`/`len` must describe a readable region.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn curvy_prover_prove(
+pub(crate) unsafe fn prover_prove<C: Curve>(
     handle: u64,
     wtns: *const u8,
     len: usize,
     out: *mut *mut c_char,
 ) -> CurvyStatus {
     with_handle(
-        &PROVERS,
+        &C::provers().provers,
         handle,
         |prover| {
             let bytes =
@@ -243,13 +219,12 @@ pub unsafe extern "C" fn curvy_prover_prove(
     )
 }
 
-// ResidentProver
+// ResidentGroth16Prover
 
 /// # Safety
 /// Both buffer pointers must describe readable regions; both sha256 pointers
 /// must be NUL-terminated 64-character hex strings.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn curvy_resident_prover_new(
+pub(crate) unsafe fn resident_prover_new<C: Curve>(
     zkey: *const u8,
     zkey_len: usize,
     expected_zkey_sha256: *const c_char,
@@ -259,7 +234,7 @@ pub unsafe extern "C" fn curvy_resident_prover_new(
     out: *mut u64,
 ) -> CurvyStatus {
     construct(
-        &RESIDENT_PROVERS,
+        &C::provers().resident,
         || {
             let zkey_bytes =
                 unsafe { bytes_in(zkey, zkey_len) }.map_err(|_| invalid("invalid zkey buffer"))?;
@@ -269,25 +244,23 @@ pub unsafe extern "C" fn curvy_resident_prover_new(
                 .map_err(|_| invalid("invalid expected zkey sha256"))?;
             let graph_hash = unsafe { str_in(expected_graph_sha256) }
                 .map_err(|_| invalid("invalid expected graph sha256"))?;
-            ResidentProver::from_artifacts(zkey_bytes, zkey_hash, graph_bytes, graph_hash)
+            ResidentGroth16Prover::from_artifacts(zkey_bytes, zkey_hash, graph_bytes, graph_hash)
                 .map_err(failed)
         },
         out,
     )
 }
 
-#[unsafe(no_mangle)]
-pub extern "C" fn curvy_resident_prover_free(handle: u64) -> CurvyStatus {
-    guard(|| free_status(RESIDENT_PROVERS.remove(handle)))
+pub(crate) fn resident_prover_free<C: Curve>(handle: u64) -> CurvyStatus {
+    guard(|| free_status(C::provers().resident.remove(handle)))
 }
 
-/// Compile an authenticated witness graph to SAGE for resident proving.
+/// Compiles an authenticated witness graph to SAGE for resident proving.
 ///
 /// # Safety
 /// Buffer pointers must describe readable regions; hashes must be NUL-terminated
 /// hex strings. `out` must be writable. Client artifact limits apply.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn curvy_resident_prover_new_sage(
+pub(crate) unsafe fn resident_prover_new_sage<C: Curve>(
     zkey: *const u8,
     zkey_len: usize,
     expected_zkey_sha256: *const c_char,
@@ -297,7 +270,7 @@ pub unsafe extern "C" fn curvy_resident_prover_new_sage(
     out: *mut u64,
 ) -> CurvyStatus {
     construct(
-        &RESIDENT_PROVERS,
+        &C::provers().resident,
         || {
             let zkey =
                 unsafe { bytes_in(zkey, zkey_len) }.map_err(|_| invalid("invalid zkey buffer"))?;
@@ -307,22 +280,23 @@ pub unsafe extern "C" fn curvy_resident_prover_new_sage(
                 .map_err(|_| invalid("invalid expected zkey sha256"))?;
             let graph_hash = unsafe { str_in(expected_graph_sha256) }
                 .map_err(|_| invalid("invalid expected graph sha256"))?;
-            let prover = Prover::from_zkey_bytes(zkey, zkey_hash).map_err(failed)?;
-            let sage = SageGraph::from_bytes(graph, graph_hash).map_err(failed)?;
-            ResidentProver::with_sage(prover, sage).map_err(failed)
+            let prover = Groth16Prover::from_zkey_bytes(zkey, zkey_hash).map_err(failed)?;
+            let sage = FieldSageGraph::from_bytes(graph, graph_hash).map_err(failed)?;
+            ResidentGroth16Prover::with_sage(prover, sage).map_err(failed)
         },
         out,
     )
 }
 
-/// Load a compiled SAGE cache pinned independently from its source graph.
-/// The original graph file is unnecessary, but its trusted digest is required.
+/// Loads a compiled SAGE cache pinned independently from its source graph. The
+/// original graph file is unnecessary, but its trusted digest is required.
 ///
 /// # Safety
 /// Buffer pointers must describe readable regions; all three hashes must be
 /// NUL-terminated hex strings. `out` must be writable. Client limits apply.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn curvy_resident_prover_new_compiled_sage(
+// The parameters are those of the C signature.
+#[allow(clippy::too_many_arguments)]
+pub(crate) unsafe fn resident_prover_new_compiled_sage<C: Curve>(
     zkey: *const u8,
     zkey_len: usize,
     expected_zkey_sha256: *const c_char,
@@ -333,7 +307,7 @@ pub unsafe extern "C" fn curvy_resident_prover_new_compiled_sage(
     out: *mut u64,
 ) -> CurvyStatus {
     construct(
-        &RESIDENT_PROVERS,
+        &C::provers().resident,
         || {
             let zkey =
                 unsafe { bytes_in(zkey, zkey_len) }.map_err(|_| invalid("invalid zkey buffer"))?;
@@ -345,8 +319,8 @@ pub unsafe extern "C" fn curvy_resident_prover_new_compiled_sage(
                 .map_err(|_| invalid("invalid expected program sha256"))?;
             let graph_hash = unsafe { str_in(expected_graph_sha256) }
                 .map_err(|_| invalid("invalid expected graph sha256"))?;
-            let prover = Prover::from_zkey_bytes(zkey, zkey_hash).map_err(failed)?;
-            ResidentProver::from_compiled_sage(
+            let prover = Groth16Prover::from_zkey_bytes(zkey, zkey_hash).map_err(failed)?;
+            ResidentGroth16Prover::from_compiled_sage(
                 prover,
                 program,
                 program_hash,
@@ -359,94 +333,74 @@ pub unsafe extern "C" fn curvy_resident_prover_new_compiled_sage(
     )
 }
 
-#[unsafe(no_mangle)]
-pub extern "C" fn curvy_resident_prover_num_constraints(handle: u64, out: *mut u32) -> CurvyStatus {
+pub(crate) fn resident_prover_num_constraints<C: Curve>(handle: u64, out: *mut u32) -> CurvyStatus {
     with_handle(
-        &RESIDENT_PROVERS,
+        &C::provers().resident,
         handle,
         |prover| Ok(prover.num_constraints()),
         |value| usize_out(value, out),
     )
 }
 
-#[unsafe(no_mangle)]
-pub extern "C" fn curvy_resident_prover_num_public(handle: u64, out: *mut u32) -> CurvyStatus {
+pub(crate) fn resident_prover_num_public<C: Curve>(handle: u64, out: *mut u32) -> CurvyStatus {
     with_handle(
-        &RESIDENT_PROVERS,
+        &C::provers().resident,
         handle,
         |prover| Ok(prover.num_public()),
         |value| usize_out(value, out),
     )
 }
 
-/// Returns the stable developer-facing mode string (`resident`).
-///
-/// # Safety
-/// `out` must be writable and the returned string must be released with
-/// `curvy_string_free`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn curvy_resident_prover_mode(
+/// The stable developer-facing mode string (`resident`).
+pub(crate) unsafe fn resident_prover_mode<C: Curve>(
     handle: u64,
     out: *mut *mut c_char,
 ) -> CurvyStatus {
     with_handle(
-        &RESIDENT_PROVERS,
+        &C::provers().resident,
         handle,
         |prover| Ok(prover.mode().as_str().to_owned()),
         |mode| string_out(mode, out),
     )
 }
 
-/// Returns the architecture profile string (`HAWK`).
-///
-/// # Safety
-/// `out` must be writable and the returned string must be released with
-/// `curvy_string_free`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn curvy_resident_prover_profile(
+/// The architecture profile string (`HAWK`).
+pub(crate) unsafe fn resident_prover_profile<C: Curve>(
     handle: u64,
     out: *mut *mut c_char,
 ) -> CurvyStatus {
     with_handle(
-        &RESIDENT_PROVERS,
+        &C::provers().resident,
         handle,
         |prover| Ok(prover.profile().to_owned()),
         |profile| string_out(profile, out),
     )
 }
 
-/// Returns the SHA-256 of the loaded key's verifying key as 64 lowercase hex
-/// characters. Compare it against the deployed verifier before submitting
-/// proofs; the zkey digest pins the artifact, this pins the verifier.
-///
-/// # Safety
-/// `out` must be writable and the returned string must be released with
-/// `curvy_string_free`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn curvy_resident_prover_verifying_key_digest(
+/// The SHA-256 of the loaded key's verifying key as 64 lowercase hex characters.
+pub(crate) unsafe fn resident_prover_verifying_key_digest<C: Curve>(
     handle: u64,
     out: *mut *mut c_char,
 ) -> CurvyStatus {
     with_handle(
-        &RESIDENT_PROVERS,
+        &C::provers().resident,
         handle,
         |prover| Ok(prover.verifying_key_digest()),
         |digest| string_out(digest, out),
     )
 }
 
-/// Calculates, proves, and self-verifies without exporting the witness.
+/// Calculates, proves and self-verifies without exporting the witness.
 ///
 /// # Safety
 /// `input_json` must be a NUL-terminated UTF-8 JSON string.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn curvy_resident_prover_prove(
+pub(crate) unsafe fn resident_prover_prove<C: Curve>(
     handle: u64,
     input_json: *const c_char,
     out: *mut *mut c_char,
 ) -> CurvyStatus {
     with_handle(
-        &RESIDENT_PROVERS,
+        &C::provers().resident,
         handle,
         |prover| {
             let input = unsafe { str_in(input_json) }.map_err(|_| invalid("invalid input json"))?;
