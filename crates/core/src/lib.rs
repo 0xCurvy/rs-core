@@ -39,6 +39,7 @@
 //! | [`stealth`] | **Domain A** stealth addressing (pairing) | Go `curvy-core` |
 //! | [`account_secret`] | 32-byte account secret: passkey PRF, recovery phrase, passkey wrap, ML-KEM-1024 view key seed | - |
 //! | [`mlkem_delivery`] | ML-KEM-1024 view keys, payment announcements, portal records and scanning | - |
+//! | [`hash_ownership`] | spend secret, `pkHash`, nullifier key, owner hash, note id and nullifier of hash-owned notes | - |
 //!
 //! ## The boundary: how values cross in and out
 //!
@@ -135,6 +136,9 @@ pub mod account_secret;
 
 // ── ML-KEM-1024 note delivery: view keys, announcements and portal records ─────
 pub mod mlkem_delivery;
+
+// ── Hash note ownership: spend secret, pkHash, nullifier key, note ids ──────────
+pub mod hash_ownership;
 
 // Convenience re-exports for the two most-used items.
 pub use field::Fr;

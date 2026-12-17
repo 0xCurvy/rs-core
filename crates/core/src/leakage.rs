@@ -1,7 +1,8 @@
 //! Development-only operations for timing and secret-taint assessment.
 
 use crate::{
-    babyjubjub, blake512, eddsa, encoding, field, mlkem_delivery, poseidon, secret_arithmetic,
+    account_secret, babyjubjub, blake512, eddsa, encoding, field, hash_ownership, mlkem_delivery,
+    poseidon, secret_arithmetic,
 };
 use num_bigint::BigUint;
 use std::hint::black_box;
@@ -84,6 +85,9 @@ pub const CASES: &[&str] = &[
     "poseidon_vartime",
     "mlkem_fast_filter",
     "mlkem_fast_filter_secret",
+    "spend_secret",
+    "nullifier",
+    "delivered_note",
 ];
 
 /// A view key in fast scan mode and 16 portal records: entries 0 and 2 are
@@ -216,6 +220,31 @@ pub fn run(case: usize, input: &[u8; 96]) -> [u8; 96] {
         }
         13 => {
             output[0] = u8::from(mlkem_delivery::leakage_fast_filter_from_seed(scalar));
+            None
+        }
+        14 => {
+            let account_secret = account_secret::AccountSecret::from_device_copy(scalar);
+            let spend_secret = hash_ownership::SpendSecret::from_account_secret(&account_secret);
+            output[..32].copy_from_slice(&field::fr_to_be_32(&spend_secret.pk_hash()));
+            output[32..64].copy_from_slice(&spend_secret.nullifier_key().to_bytes()[..]);
+            None
+        }
+        15 => {
+            let nullifier_key = hash_ownership::NullifierKey::from_bytes(scalar).unwrap();
+            let nullifier = nullifier_key.nullifier(field::Fr::from(42_u8));
+            output[..32].copy_from_slice(&field::fr_to_be_32(&nullifier));
+            None
+        }
+        16 => {
+            let amount = u128::from_be_bytes(input[32..48].try_into().unwrap());
+            let note = hash_ownership::delivered_note(
+                field::Fr::from(7_u8),
+                scalar,
+                amount,
+                field::Fr::from(1_u8),
+            )
+            .unwrap();
+            output[..32].copy_from_slice(&field::fr_to_be_32(&note.note_id));
             None
         }
         _ => panic!("unknown leakage case"),
