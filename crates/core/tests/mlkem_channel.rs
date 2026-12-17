@@ -1,5 +1,6 @@
-//! ML-KEM-1024 channels: channel keys from first contacts, lookup tags, tagged
-//! outputs, re-keys and self channels.
+//! ML-KEM-1024 channels against `testdata/mlkem1024_channel_vectors.json`
+//! (WebCrypto and node:crypto values), plus channel keys from first contacts,
+//! lookup tags, tagged outputs, re-keys and self channels.
 
 use curvy_core::account_secret::AccountSecret;
 use curvy_core::mlkem_delivery::{
@@ -7,6 +8,192 @@ use curvy_core::mlkem_delivery::{
     MIN_REKEY_LEN, MlKem1024ViewKey, OUTPUT_LEN, PaymentOutput, ReceivedOutput, SendError,
     TAGGED_OUTPUT_LEN, send_payment,
 };
+
+fn vectors() -> serde_json::Value {
+    serde_json::from_str(include_str!("../testdata/mlkem1024_channel_vectors.json")).unwrap()
+}
+
+fn delivery_vectors() -> serde_json::Value {
+    serde_json::from_str(include_str!("../testdata/mlkem1024_delivery_vectors.json")).unwrap()
+}
+
+fn unhex(text: &str) -> Vec<u8> {
+    (0..text.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
+        .collect()
+}
+
+fn array<const N: usize>(text: &str) -> [u8; N] {
+    unhex(text).try_into().unwrap()
+}
+
+fn text<'a>(value: &'a serde_json::Value, key: &str) -> &'a str {
+    value[key]
+        .as_str()
+        .unwrap_or_else(|| panic!("missing {key}"))
+}
+
+fn number(value: &serde_json::Value, key: &str) -> u64 {
+    value[key].as_u64().unwrap()
+}
+
+fn vector_output(value: &serde_json::Value) -> PaymentOutput {
+    output(
+        text(value, "amount").parse().unwrap(),
+        number(value, "tokenId") as u32,
+    )
+}
+
+fn vector_view_key(delivery: &serde_json::Value, index: u64) -> MlKem1024ViewKey {
+    MlKem1024ViewKey::from_view_key_seed(&array(text(
+        &delivery["viewKeys"][index as usize],
+        "viewKeySeed",
+    )))
+}
+
+#[test]
+fn first_contacts_open_the_vector_channels() {
+    let v = vectors();
+    let delivery = delivery_vectors();
+    for channel in v["channels"].as_array().unwrap() {
+        let payment = &delivery["payments"][number(channel, "payment") as usize];
+        let view_key = vector_view_key(&delivery, number(payment, "recipient"));
+        let received = view_key
+            .scan_announcement(&unhex(text(payment, "announcement")))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            *received.channel_key.to_bytes(),
+            array::<32>(text(channel, "channelKey"))
+        );
+    }
+    for channel in v["selfChannels"].as_array().unwrap() {
+        let view_key = vector_view_key(&delivery, number(channel, "viewKey"));
+        assert_eq!(
+            *view_key.self_channel_key().to_bytes(),
+            array::<32>(text(channel, "selfChannelKey"))
+        );
+    }
+}
+
+#[test]
+fn lookup_tags_and_tagged_outputs_match_the_vectors() {
+    let v = vectors();
+    let channels = v["channels"].as_array().unwrap();
+    let key = |channel: &serde_json::Value| {
+        ChannelKey::from_bytes(&array(text(
+            &channels[number(channel, "channel") as usize],
+            "channelKey",
+        )))
+    };
+    for vector in v["lookupTags"].as_array().unwrap() {
+        let payment_index = number(vector, "paymentIndex") as u32;
+        assert_eq!(
+            key(vector).lookup_tag(payment_index),
+            array::<LOOKUP_TAG_LEN>(text(vector, "lookupTag"))
+        );
+    }
+    let delivery = delivery_vectors();
+    let self_channels = v["selfChannels"].as_array().unwrap();
+    let tagged = v["taggedOutputs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|vector| (key(vector), vector));
+    let self_tagged = v["selfTaggedOutputs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|vector| {
+            let view_key = vector_view_key(&delivery, number(vector, "viewKey"));
+            assert_eq!(
+                *view_key.self_channel_key().to_bytes(),
+                array::<32>(text(
+                    &self_channels[number(vector, "viewKey") as usize],
+                    "selfChannelKey"
+                ))
+            );
+            (view_key.self_channel_key().clone(), vector)
+        });
+    for (key, vector) in tagged.chain(self_tagged) {
+        let payment_index = number(vector, "paymentIndex") as u32;
+        let sent_output = vector_output(vector);
+        let sent = key.send_tagged_output(payment_index, &sent_output).unwrap();
+        assert_eq!(
+            sent.tagged_output,
+            array::<TAGGED_OUTPUT_LEN>(text(vector, "taggedOutput"))
+        );
+        assert_eq!(*sent.note_secret, array::<32>(text(vector, "noteSecret")));
+        let opened = key
+            .open_tagged_output(payment_index, &sent.tagged_output)
+            .unwrap();
+        assert_output(&opened, &sent_output, &sent.note_secret);
+    }
+}
+
+#[test]
+fn rekeys_match_the_vectors() {
+    let v = vectors();
+    let delivery = delivery_vectors();
+    let channels = v["channels"].as_array().unwrap();
+    for vector in v["rekeys"].as_array().unwrap() {
+        let key = ChannelKey::from_bytes(&array(text(
+            &channels[number(vector, "channel") as usize],
+            "channelKey",
+        )));
+        let view_key = vector_view_key(&delivery, number(vector, "recipient"));
+        let payment_index = number(vector, "paymentIndex") as u32;
+        let opened = key
+            .open_rekey(&view_key, payment_index, &unhex(text(vector, "rekey")))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            *opened.channel_key.to_bytes(),
+            array::<32>(text(vector, "newChannelKey"))
+        );
+        let outputs = vector["outputs"].as_array().unwrap();
+        assert_eq!(opened.outputs.len(), outputs.len());
+        for (received, expected) in opened.outputs.iter().zip(outputs) {
+            assert_output(
+                received,
+                &vector_output(expected),
+                &array(text(expected, "noteSecret")),
+            );
+        }
+        let inner = view_key
+            .scan_announcement(&unhex(text(vector, "rekey"))[LOOKUP_TAG_LEN..])
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            *inner.channel_key.to_bytes(),
+            array::<32>(text(vector, "firstContactChannelKey"))
+        );
+        let next = &vector["nextTaggedOutput"];
+        let sent = opened
+            .channel_key
+            .send_tagged_output(0, &vector_output(next))
+            .unwrap();
+        assert_eq!(
+            sent.tagged_output,
+            array::<TAGGED_OUTPUT_LEN>(text(next, "taggedOutput"))
+        );
+    }
+    for vector in v["rejectedRekeys"].as_array().unwrap() {
+        let key = ChannelKey::from_bytes(&array(text(&channels[0], "channelKey")));
+        let view_key = vector_view_key(&delivery, number(vector, "viewKey"));
+        assert_eq!(
+            key.open_rekey(
+                &view_key,
+                number(vector, "paymentIndex") as u32,
+                &unhex(text(vector, "rekey"))
+            ),
+            Ok(None),
+            "{}",
+            text(vector, "case")
+        );
+    }
+}
 
 fn output(amount: u128, token_id: u32) -> PaymentOutput {
     PaymentOutput { amount, token_id }
