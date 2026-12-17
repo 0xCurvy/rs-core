@@ -3,15 +3,15 @@
 //!
 //! | Parameter | Value |
 //! |---|---|
-//! | `q` (base field) | `52435875175126190479447740508185965837690552500527637822603658699938581184513` |
-//! | `r` (subgroup order) | `6554484396890773809930967563523245729705921265872317281365359162392183254199` |
+//! | `r` (base field) | `52435875175126190479447740508185965837690552500527637822603658699938581184513` |
+//! | `l` (subgroup order) | `6554484396890773809930967563523245729705921265872317281365359162392183254199` |
 //! | Cofactor | 8 |
 //! | Generator | [`JubjubPoint::generator`] |
 //!
-//! - [`JubjubPoint`]: an affine point of the order-`r` subgroup. Parsing
+//! - [`JubjubPoint`]: an affine point of the order-`l` subgroup. Parsing
 //!   checks the curve equation and subgroup membership.
-//! - [`JubjubScalar`]: a public scalar in `[0, r)`.
-//! - [`JubjubSecretScalar`]: a secret scalar in `[1, r)`, zeroized on drop.
+//! - [`JubjubScalar`]: a public scalar in `[0, l)`.
+//! - [`JubjubSecretScalar`]: a secret scalar in `[1, l)`, zeroized on drop.
 //!
 //! [`JubjubSecretScalar::public_key`] and [`JubjubPoint::mul_secret`] use
 //! fixed-width constant-time field arithmetic and a schedule that does not
@@ -24,7 +24,7 @@
 //! [`JubjubPoint::to_bytes`] and [`JubjubPoint::from_bytes`] use the Zcash
 //! encoding with the ZIP 216 rule: 32 bytes holding `y` little-endian, with
 //! the low bit of `x` in bit 255. [`JubjubPoint::from_bytes`] refuses
-//! `y ≥ q`, a `y` with no curve point, `x = 0` with bit 255 set, and points
+//! `y ≥ r`, a `y` with no curve point, `x = 0` with bit 255 set, and points
 //! outside the subgroup.
 //!
 //! ```
@@ -46,22 +46,22 @@ use ark_ec::{AffineRepr, CurveGroup, twisted_edwards::TECurveConfig};
 use ark_ed_on_bls12_381::{EdwardsAffine, JubjubConfig};
 use ark_ff::{AdditiveGroup, BigInt, BigInteger, Field, PrimeField};
 use num_bigint::BigUint;
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 /// The Jubjub base field: the BLS12-381 scalar field.
 pub use ark_ed_on_bls12_381::Fq;
 
 pub(crate) mod secret;
 
-/// Decimal string of the base field modulus `q`.
+/// Decimal string of the base field modulus `r`.
 pub const BASE_FIELD_MODULUS_DEC: &str =
     "52435875175126190479447740508185965837690552500527637822603658699938581184513";
 
-/// Decimal string of the prime subgroup order `r`.
+/// Decimal string of the prime subgroup order `l`.
 pub const SUBGROUP_ORDER_DEC: &str =
     "6554484396890773809930967563523245729705921265872317281365359162392183254199";
 
-/// The prime subgroup order `r`.
+/// The prime subgroup order `l`.
 pub static SUBGROUP_ORDER: LazyLock<BigUint> =
     LazyLock::new(|| BigUint::parse_bytes(SUBGROUP_ORDER_DEC.as_bytes(), 10).unwrap());
 
@@ -155,7 +155,7 @@ fn parse_scalar_decimal(s: &str) -> Result<BigUint, JubjubError> {
     BigUint::parse_bytes(s.as_bytes(), 10).ok_or(JubjubError::InvalidScalarDecimal)
 }
 
-/// A canonical public scalar in `[0, r)`.
+/// A canonical public scalar in `[0, l)`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct JubjubScalar(BigUint);
 
@@ -168,13 +168,13 @@ impl JubjubScalar {
         Ok(Self(value))
     }
 
-    /// Parse a canonical unsigned decimal in `[0, r)`: ASCII digits only and
+    /// Parse a canonical unsigned decimal in `[0, l)`: ASCII digits only and
     /// no leading zero.
     pub fn try_from_dec(s: &str) -> Result<Self, JubjubError> {
         Self::try_from_biguint(parse_scalar_decimal(s)?)
     }
 
-    /// Parse a little-endian integer in `[0, r)`.
+    /// Parse a little-endian integer in `[0, l)`.
     pub fn try_from_le_bytes(bytes: [u8; 32]) -> Result<Self, JubjubError> {
         Self::try_from_biguint(BigUint::from_bytes_le(&bytes))
     }
@@ -196,15 +196,26 @@ impl JubjubScalar {
     }
 }
 
-/// A canonical non-zero secret scalar in `[1, r)`, stored as fixed-width
-/// little-endian bytes and cleared on drop.
+/// A canonical non-zero secret scalar in `[1, l)`, stored as fixed-width
+/// little-endian bytes in its own heap allocation and cleared on drop. Moving
+/// the value moves the allocation, not the bytes.
 ///
 /// [`Self::public_key`] and [`JubjubPoint::mul_secret`] run in constant time.
 /// [`Self::try_from_le_bytes`] and [`Self::try_from_dec`] check the range in
 /// constant time; whether the input is valid, and the length of a decimal
 /// input, remain observable. [`Self::try_from_biguint`] and [`Self::to_dec`]
 /// are variable-time. Copies returned by [`Self::to_le_32`] are not cleared.
-pub struct JubjubSecretScalar([u8; 32]);
+pub struct JubjubSecretScalar(Box<[u8; 32]>);
+
+/// A heap allocation that holds a copy of `bytes`, written in place.
+pub(crate) fn secret_box(bytes: &[u8; 32]) -> Box<[u8; 32]> {
+    let mut boxed: Box<[u8; 32]> = vec![0_u8; 32]
+        .into_boxed_slice()
+        .try_into()
+        .expect("32 bytes");
+    boxed.copy_from_slice(bytes);
+    boxed
+}
 
 impl JubjubSecretScalar {
     pub fn try_from_biguint(value: BigUint) -> Result<Self, JubjubError> {
@@ -212,14 +223,15 @@ impl JubjubSecretScalar {
         if scalar.0 == BigUint::from(0u8) {
             return Err(JubjubError::ZeroSecretScalar);
         }
-        Ok(Self(scalar.to_le_32()))
+        Ok(Self(secret_box(&Zeroizing::new(scalar.to_le_32()))))
     }
 
-    /// Parse a canonical unsigned decimal in `[1, r)`: ASCII digits only and
+    /// Parse a canonical unsigned decimal in `[1, l)`: ASCII digits only and
     /// no leading zero.
     pub fn try_from_dec(s: &str) -> Result<Self, JubjubError> {
-        use crate::encoding::{DecimalU256Error, try_dec_to_le_32};
-        let bytes = try_dec_to_le_32(s).map_err(|error| match error {
+        use crate::encoding::{DecimalU256Error, try_dec_into_le_32};
+        let mut bytes = Zeroizing::new([0_u8; 32]);
+        try_dec_into_le_32(s, &mut bytes).map_err(|error| match error {
             DecimalU256Error::InvalidDecimal => JubjubError::InvalidScalarDecimal,
             DecimalU256Error::OutOfRange => JubjubError::ScalarOutOfRange,
         })?;
@@ -233,33 +245,40 @@ impl JubjubSecretScalar {
                 JubjubError::ScalarOutOfRange
             });
         }
-        Ok(Self(*bytes))
+        Ok(Self(secret_box(&bytes)))
     }
 
-    /// Parse a little-endian integer in `[1, r)`. The input is cleared when
-    /// it is refused.
-    pub fn try_from_le_bytes(mut bytes: [u8; 32]) -> Result<Self, JubjubError> {
-        if !secret::valid_secret(&bytes) {
+    /// Parse a little-endian integer in `[1, l)`. The scalar keeps its own
+    /// copy; the caller's array is not changed, so the caller clears it.
+    pub fn try_from_le_bytes(bytes: &[u8; 32]) -> Result<Self, JubjubError> {
+        if !secret::valid_secret(bytes) {
             let zero = bytes.iter().fold(0u8, |acc, byte| acc | byte) == 0;
             #[cfg(feature = "leakage")]
             let zero = crate::leakage::public_flag(zero);
-            bytes.zeroize();
             return Err(if zero {
                 JubjubError::ZeroSecretScalar
             } else {
                 JubjubError::ScalarOutOfRange
             });
         }
-        Ok(Self(bytes))
+        Ok(Self(secret_box(bytes)))
     }
 
+    /// A copy of the scalar's bytes. The copy is not cleared.
     #[inline]
     pub fn to_le_32(&self) -> [u8; 32] {
-        self.0
+        *self.0
+    }
+
+    /// The scalar's bytes, in place.
+    #[cfg(feature = "bls12-381")]
+    #[inline]
+    pub(crate) fn as_le_bytes(&self) -> &[u8; 32] {
+        &self.0
     }
 
     pub fn to_dec(&self) -> String {
-        BigUint::from_bytes_le(&self.0).to_str_radix(10)
+        BigUint::from_bytes_le(&self.0[..]).to_str_radix(10)
     }
 
     /// `self · G` for the generator [`JubjubPoint::generator`], in constant
@@ -310,7 +329,7 @@ impl JubjubPoint {
     }
 
     /// Parse canonical decimal coordinates (ASCII digits, no leading zero,
-    /// below `q`), then check the curve, the subgroup and that the point is
+    /// below `r`), then check the curve, the subgroup and that the point is
     /// not the identity.
     pub fn try_from_dec(x: &str, y: &str) -> Result<Self, JubjubError> {
         let x = fq_from_dec(x)?;
@@ -318,7 +337,7 @@ impl JubjubPoint {
         Self::try_from_xy_non_identity(x, y)
     }
 
-    /// Parse little-endian coordinates below `q`, then check the curve, the
+    /// Parse little-endian coordinates below `r`, then check the curve, the
     /// subgroup and that the point is not the identity.
     pub fn try_from_le_bytes(x: [u8; 32], y: [u8; 32]) -> Result<Self, JubjubError> {
         let x = fq_from_le_bytes(&x).ok_or(JubjubError::CoordinateOutOfRange)?;
@@ -327,7 +346,7 @@ impl JubjubPoint {
     }
 
     /// Decode the 32-byte Zcash/ZIP 216 encoding: `y` little-endian in bits
-    /// 0..255 and the low bit of `x` in bit 255. Refuses `y ≥ q`, a `y` with
+    /// 0..255 and the low bit of `x` in bit 255. Refuses `y ≥ r`, a `y` with
     /// no curve point, `x = 0` with bit 255 set, and points outside the
     /// subgroup. The identity is accepted.
     pub fn from_bytes(bytes: [u8; 32]) -> Result<Self, JubjubError> {

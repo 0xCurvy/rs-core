@@ -23,16 +23,16 @@ const_monty_params!(
 );
 type F = ConstMontyForm<BaseModulus, { U256::LIMBS }>;
 
-/// The prime subgroup order `r`.
+/// The prime subgroup order `l`.
 const ORDER: U256 =
     U256::from_be_hex("0e7db4ea6533afa906673b0101343b00a6682093ccc81082d0970e5ed6f72cb7");
 
-/// `d = -(10240/10241) mod q`.
+/// `d = -(10240/10241) mod r`.
 const COEFF_D: F = F::new(&U256::from_be_hex(
     "2a9318e74bfa2b48f5fd9207e6bd7fd4292d7f6d37579d2601065fd6d6343eb1",
 ));
 
-/// Whether 32 little-endian bytes encode an integer in `[1, r)`.
+/// Whether 32 little-endian bytes encode an integer in `[1, l)`.
 pub(super) fn valid_secret(bytes: &[u8; 32]) -> bool {
     let n = Zeroizing::new(U256::from_le_slice(bytes));
     let valid = bool::from(n.ct_lt(&ORDER) & !n.ct_eq(&U256::ZERO));

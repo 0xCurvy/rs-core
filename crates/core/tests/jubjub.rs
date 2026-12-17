@@ -213,7 +213,7 @@ fn secret(s: &BigUint) -> JubjubSecretScalar {
     JubjubSecretScalar::try_from_biguint(s.clone()).unwrap()
 }
 
-/// Deterministic scalars in `[1, r)` from SHA-256.
+/// Deterministic scalars in `[1, l)` from SHA-256.
 fn hashed_scalars(label: &str, count: u32) -> Vec<BigUint> {
     (0..count)
         .map(|i| {
@@ -540,7 +540,7 @@ fn scalar_parsing_matches_vectors() {
         match &c.secret {
             None => {
                 assert_eq!(
-                    JubjubSecretScalar::try_from_le_bytes(bytes)
+                    JubjubSecretScalar::try_from_le_bytes(&bytes)
                         .unwrap()
                         .to_le_32(),
                     bytes
@@ -554,7 +554,7 @@ fn scalar_parsing_matches_vectors() {
             }
             Some(reason) => {
                 assert_eq!(
-                    JubjubSecretScalar::try_from_le_bytes(bytes).err(),
+                    JubjubSecretScalar::try_from_le_bytes(&bytes).err(),
                     Some(scalar_error(reason))
                 );
                 assert_eq!(
@@ -621,7 +621,7 @@ fn secret_scalar_boundaries() {
     let order = SUBGROUP_ORDER.clone();
     let one = BigUint::from(1_u8);
     assert_eq!(
-        JubjubSecretScalar::try_from_le_bytes([0; 32]).err(),
+        JubjubSecretScalar::try_from_le_bytes(&[0; 32]).err(),
         Some(JubjubError::ZeroSecretScalar)
     );
     assert_eq!(
@@ -629,14 +629,14 @@ fn secret_scalar_boundaries() {
         Some(JubjubError::ZeroSecretScalar)
     );
     assert_eq!(
-        JubjubSecretScalar::try_from_le_bytes(le32(&order)).err(),
+        JubjubSecretScalar::try_from_le_bytes(&le32(&order)).err(),
         Some(JubjubError::ScalarOutOfRange)
     );
     assert_eq!(
         JubjubSecretScalar::try_from_dec(&order.to_string()).err(),
         Some(JubjubError::ScalarOutOfRange)
     );
-    let largest = JubjubSecretScalar::try_from_le_bytes(le32(&(&order - &one))).unwrap();
+    let largest = JubjubSecretScalar::try_from_le_bytes(&le32(&(&order - &one))).unwrap();
     assert_eq!(largest.to_dec(), (&order - &one).to_string());
     assert_eq!(
         JubjubSecretScalar::try_from_dec("1").unwrap().public_key(),
@@ -644,6 +644,17 @@ fn secret_scalar_boundaries() {
     );
     fn zeroize_on_drop<T: zeroize::ZeroizeOnDrop>() {}
     zeroize_on_drop::<JubjubSecretScalar>();
+
+    // Parsing borrows the caller's array.
+    let bytes = le32(&BigUint::from(123_456_789_u64));
+    let key = JubjubSecretScalar::try_from_le_bytes(&bytes).unwrap();
+    assert_eq!(bytes, le32(&BigUint::from(123_456_789_u64)));
+    assert_eq!(key.to_le_32(), bytes);
+    for refused in [[0_u8; 32], [0xff_u8; 32], le32(&order)] {
+        let copy = refused;
+        assert!(JubjubSecretScalar::try_from_le_bytes(&refused).is_err());
+        assert_eq!(refused, copy);
+    }
 }
 
 #[test]

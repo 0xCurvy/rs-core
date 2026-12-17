@@ -1,5 +1,8 @@
 #![doc = include_str!("../README.md")]
 #![forbid(unsafe_code)]
+// The test harness names every test function of a deprecated module from the
+// crate root, where only a crate-level allow reaches it.
+#![cfg_attr(test, allow(deprecated))]
 //!
 //! ## Implementation notes
 //!
@@ -38,6 +41,19 @@
 //! | [`imt`] | indexed IMT + stateful bounded sharded tree | `@zk-kit/imt` / `shardedNotesTree.ts` |
 //! | [`witness`] | aggregation / withdrawal / pending-commit witness builders, SHA-256 and calldata-bound | `witnessFromNotes.ts` |
 //! | [`stealth`] | **Domain A** stealth addressing (pairing) | Go `curvy-core` |
+//! | [`protocol`] | the field, note, tree, calldata and pending-notes items of the modules above, generic over a BN254 or BLS12-381 scalar field | - |
+//! | `poseidon_bls12_381` (feature `poseidon-bls12-381`) | Poseidon over the BLS12-381 scalar field | `zk-circuits` BLS12-381 circuits |
+//! | `bls12_381` (feature `poseidon-bls12-381`) | the protocol over BLS12-381: `field`, `note`, `imt`, `calldata`, `witness` (pending-notes builders and ephemeral-key encoding), `stealth`, `cipher` | `zk-circuits` BLS12-381 circuits |
+//! | `bls12_381::eddsa`, `bls12_381::witness` builders (feature `bls12-381`) | EdDSA-Poseidon over Jubjub; the withdrawal and aggregation witness builders | `zk-circuits` BLS12-381 circuits |
+//!
+//! Every module except [`encoding`], [`blake512`], [`hash_utils`], [`protocol`],
+//! `jubjub`, `poseidon_bls12_381` and `bls12_381` is BN254-specific and
+//! deprecated; see "Deprecated: BN254" above. [`field`], [`note`], [`calldata`],
+//! [`imt`] and the pending-commitment items of [`witness`] are the BN254
+//! instances of [`protocol`]; the BLS12-381 counterparts of [`eddsa`],
+//! [`cipher`], [`stealth`] and the aggregation and withdrawal builders of
+//! [`witness`] are `bls12_381::eddsa`, `bls12_381::cipher`,
+//! `bls12_381::stealth` and the builders of `bls12_381::witness`.
 //!
 //! ## The boundary: how values cross in and out
 //!
@@ -74,7 +90,8 @@
 //! [`witness::SeedNoteSigner`] for established seed-derived accounts and
 //! [`eddsa::ScalarSigningKey`] when the account stores a canonical BabyJubjub
 //! subgroup scalar. Both implement [`witness::NoteSigner`] and produce the same
-//! Curvy circuit-input shapes; neither profile is deprecated.
+//! Curvy circuit-input shapes. `bls12_381::eddsa` has the same two profiles over
+//! Jubjub.
 //!
 //! ## Verification
 //!
@@ -85,6 +102,7 @@
 //! ## Example
 //!
 //! ```
+//! # #![allow(deprecated)]
 //! use curvy_core::field::{fr_from_dec, fr_to_dec};
 //! use curvy_core::poseidon::poseidon;
 //!
@@ -104,22 +122,42 @@ macro_rules! leakage_phase {
     }};
 }
 
-// ── Shared: the boundary (field arithmetic + byte encodings) ────────────────────
+// Every module below marked `#[deprecated]` is BN254-specific: BabyJubjub,
+// Poseidon over BN254 Fr, or a protocol layer built on them. `allow(deprecated)`
+// silences the crate's own uses of one deprecated module from another.
+
+// ── Shared: byte encodings ──────────────────────────────────────────────────────
 pub mod encoding;
+// ── BN254 scalar field (the boundary) ───────────────────────────────────────────
+#[deprecated(note = "BN254 is removed in a future release; use `curvy_core::bls12_381::field`")]
+#[allow(deprecated)]
 pub mod field;
 
 // ── Domain B: circuit/commitment layer (BabyJubjub + Poseidon over BN254 Fr) ────
+#[deprecated(note = "BN254 is removed in a future release")]
+#[allow(deprecated)]
 pub mod babyjubjub;
 pub mod blake512;
+#[deprecated(note = "BN254 is removed in a future release; use `curvy_core::bls12_381::calldata`")]
+#[allow(deprecated)]
 pub mod calldata;
+#[deprecated(note = "BN254 is removed in a future release")]
+#[allow(deprecated)]
 pub mod cipher;
+#[deprecated(note = "BN254 is removed in a future release")]
+#[allow(deprecated)]
 pub mod eddsa;
 pub mod hash_utils;
 #[cfg(feature = "leakage")]
 #[doc(hidden)]
+#[allow(deprecated)]
 pub mod leakage;
 
+#[deprecated(note = "BN254 is removed in a future release")]
+#[allow(deprecated)]
 pub mod note;
+#[deprecated(note = "BN254 is removed in a future release; use `curvy_core::poseidon_bls12_381`")]
+#[allow(deprecated)]
 pub mod poseidon;
 
 // ── Jubjub (twisted Edwards over BLS12-381 Fr), feature `jubjub` ────────────────
@@ -130,17 +168,43 @@ pub mod jubjub;
 #[cfg(feature = "poseidon-bls12-381")]
 pub mod poseidon_bls12_381;
 
+// ── EdDSA-Poseidon over Jubjub, published as `bls12_381::eddsa` ─────────────────
+#[cfg(feature = "bls12-381")]
+mod eddsa_jubjub;
+
+// ── Field-generic protocol layer (BN254 and, with `poseidon-bls12-381`, BLS12-381) ─
+pub mod protocol;
+
+// ── The protocol over BLS12-381: `poseidon-bls12-381`, and `bls12-381` for EdDSA ─
+#[cfg(feature = "poseidon-bls12-381")]
+pub mod bls12_381;
+
 // ── Trees & witness builders (consumed by the v2 zk-circuits) ───────────────────
+#[deprecated(note = "BN254 is removed in a future release; use `curvy_core::bls12_381::imt`")]
+#[allow(deprecated)]
 pub mod imt;
+#[deprecated(note = "BN254 is removed in a future release; use `curvy_core::bls12_381::witness`")]
+#[allow(deprecated)]
 pub mod witness;
 
 // ── Domain A: stealth addressing core (secp256k1 + BN254 pairing) ───────────────
+#[deprecated(note = "BN254 is removed in a future release")]
+#[allow(deprecated)]
 pub mod stealth;
+// ── Domain A over BLS12-381; its generic core also serves `stealth` and `cipher` ─
+mod stealth_bls12_381;
 
-// Convenience re-exports for the two most-used items.
+// Re-exports of the deprecated BN254 items keep the deprecation of their module.
+#[allow(deprecated)]
 pub use field::Fr;
+#[allow(deprecated)]
 pub use imt::{NOTES_SHARD_HEIGHT, NOTES_SHARD_SIZE, NOTES_TREE_DEPTH, NOTES_TREE_VERSION};
+#[allow(deprecated)]
 pub use poseidon::poseidon;
 
+#[allow(deprecated)]
 mod secret_arithmetic;
+#[allow(deprecated)]
 mod secret_field;
+#[cfg(feature = "poseidon-bls12-381")]
+mod secret_field_bls12_381;
