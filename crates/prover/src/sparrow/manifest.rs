@@ -40,6 +40,9 @@ pub struct ManifestGroth16ProofStream<E: CircomCurve> {
 }
 
 /// The BN254 manifest stream.
+#[deprecated(
+    note = "BN254 is removed in a future release; use `curvy_prover::bls12_381::ManifestProofStream`"
+)]
 pub type ManifestProofStream = ManifestGroth16ProofStream<Bn254>;
 
 impl<E: CircomCurve> ManifestGroth16ProofStream<E> {
@@ -380,6 +383,7 @@ impl<E: CircomCurve> ZkeyFramer<E> {
 }
 
 /// Prove a BN254 zkey read once through a pinned manifest.
+#[deprecated(note = "BN254 is removed in a future release")]
 pub fn prove_reader_with_manifest_owned<R: Read>(
     reader: &mut R,
     assignment: Vec<Fr>,

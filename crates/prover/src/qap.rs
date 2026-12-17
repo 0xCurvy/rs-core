@@ -490,6 +490,7 @@ pub(crate) fn finish_evaluations<F: PrimeField, D: EvaluationDomain<F>>(
 }
 
 #[cfg(feature = "scratch")]
+#[allow(deprecated)]
 pub(crate) fn witness_map_with_workspace(
     matrices: &[CompactMatrix<ark_bn254::Fr>; 2],
     num_inputs: usize,

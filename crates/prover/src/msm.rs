@@ -187,7 +187,7 @@ fn split_trivial_scalars<V: ScalarMsm>(bases: &[V::MulBase], scalars: &[BigInt<4
     not(all(feature = "parallel", feature = "bls12-381")),
     allow(clippy::extra_unused_type_parameters)
 )]
-fn resident_window_bits<F: PrimeField>(scalars: &[BigInt<4>]) -> usize {
+pub(crate) fn resident_window_bits<F: PrimeField>(scalars: &[BigInt<4>]) -> usize {
     let points = scalars.len();
     #[cfg(feature = "parallel")]
     {

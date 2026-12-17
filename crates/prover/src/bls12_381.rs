@@ -25,8 +25,11 @@
 //! `zkey-single-pass`, zkey manifests and `CVYZKB01` compact zkeys), `.wtns`
 //! witnesses, direct assignments, witness graphs over
 //! `curvy_witness::bls12_381` ([`ResidentProver`]) and, with `sparrow`,
-//! `StreamingProver`. The WASM streaming prover, the Node.js and C bindings
-//! and the WASM SIMD kernels are BN254 only.
+//! `StreamingProver`, which the WASM module exports as
+//! `WasmBls12381StreamingProver`. The Node.js binding proves with
+//! `Bls12381ResidentProver` and the C ABI with `curvy_bls12_381_prover_*` and
+//! `curvy_bls12_381_resident_prover_*`. The opt-in WASM SIMD kernels
+//! (`wasm-simd-msm`, `wasm-simd-fft`) serve both curves.
 
 use std::io::{Read, Seek};
 

@@ -104,6 +104,9 @@ struct Section {
 /// the artifact must already be trusted: either digest-pinned by
 /// [`crate::Prover::from_zkey_bytes`] / [`crate::Prover::from_zkey_reader`],
 /// or handed to [`validate_proving_key`] before its key material is used.
+#[deprecated(
+    note = "BN254 is removed in a future release; use `curvy_prover::bls12_381::read_zkey`"
+)]
 pub fn read_zkey<R: Read + Seek>(
     reader: &mut R,
 ) -> IoResult<(ProvingKey<Bn254>, ZkeyMatrices<Fr>)> {
@@ -820,6 +823,7 @@ fn g2_query<E: CircomCurve, R: Read>(
 /// computed, and the caller must compare it against the pin before using the
 /// key. [`crate::Prover::from_zkey_reader`] does exactly that.
 #[cfg(any(feature = "zkey-single-pass", feature = "zkey-manifest"))]
+#[deprecated(note = "BN254 is removed in a future release")]
 pub fn read_zkey_sequential<R: Read + Seek>(
     reader: &mut R,
 ) -> IoResult<(ProvingKey<Bn254>, ZkeyMatrices<Fr>, [u8; 32])> {
@@ -992,6 +996,7 @@ fn parse_section_four<E: CircomCurve, R: Read>(
 }
 
 /// The six Groth16 anchor points of a BN254 zkey's header, in file order.
+#[deprecated(note = "BN254 is removed in a future release")]
 #[derive(Default, Clone, Debug, CanonicalDeserialize)]
 pub struct ZVerifyingKey {
     alpha_g1: G1Affine,
@@ -1108,6 +1113,7 @@ fn deserialize_base<E: CircomCurve, R: Read>(reader: &mut R) -> IoResult<E::Base
     Ok(E::base_from_montgomery(bigint))
 }
 
+#[deprecated(note = "BN254 is removed in a future release")]
 pub fn deserialize_field2<R: Read>(reader: &mut R) -> IoResult<Fq2> {
     deserialize_g2_coordinate::<Bn254, _>(reader)
 }

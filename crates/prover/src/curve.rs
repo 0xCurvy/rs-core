@@ -156,9 +156,39 @@ impl CircomCurve for ark_bls12_381::Bls12_381 {
     type G1Config = ark_bls12_381::g1::Config;
     type G2Config = ark_bls12_381::g2::Config;
     type QapDomain = crate::qap::SnarkjsDomain<ark_bls12_381::Fr>;
-    #[cfg(feature = "sparrow")]
+    // The SIMD kernel's buckets on wasm32 with simd128 under `wasm-simd-msm`,
+    // arkworks' batch-affine buckets everywhere else.
+    #[cfg(all(
+        feature = "sparrow",
+        feature = "wasm-simd-msm",
+        target_arch = "wasm32",
+        target_feature = "simd128"
+    ))]
+    type SparrowG1 = crate::msm_simd::SparrowBlsG1;
+    #[cfg(all(
+        feature = "sparrow",
+        feature = "wasm-simd-msm",
+        target_arch = "wasm32",
+        target_feature = "simd128"
+    ))]
+    type SparrowG2 = crate::msm_simd::SparrowBlsG2;
+    #[cfg(all(
+        feature = "sparrow",
+        not(all(
+            feature = "wasm-simd-msm",
+            target_arch = "wasm32",
+            target_feature = "simd128"
+        ))
+    ))]
     type SparrowG1 = crate::msm::AffineBuckets<ark_bls12_381::g1::Config>;
-    #[cfg(feature = "sparrow")]
+    #[cfg(all(
+        feature = "sparrow",
+        not(all(
+            feature = "wasm-simd-msm",
+            target_arch = "wasm32",
+            target_feature = "simd128"
+        ))
+    ))]
     type SparrowG2 = crate::msm::AffineBuckets<ark_bls12_381::g2::Config>;
 
     const FQ_BYTES: usize = 48;

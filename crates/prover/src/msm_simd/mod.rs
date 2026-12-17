@@ -1,17 +1,23 @@
 //! Opt-in (`wasm-simd-msm`) batch-affine MSM for portable WASM builds with
-//! simd128. The representation and its bounds are documented in `u29x9`.
+//! simd128. The representation and its bounds are documented in `u29`.
 //!
-//! BN254 Fq uses nine unsaturated 29-bit limbs; four independent bucket
-//! additions run in simd128 lanes (`i64x2.extmul_{low,high}_i32x4_u`), so
-//! each batch keeps four Montgomery-trick chains that share one inversion.
-//! G2 uses Fq2 over the same base (three 4-lane products per four Fq2
-//! products). Scheduling (distinct buckets per batch, deferral, XYZZ overflow
-//! for hot buckets) is the same algorithm as `msm::AffineBuckets`, and the
-//! running-sum reduction runs four bucket segments in lanes. Bases are
-//! converted from arkworks per call; scalars and results stay arkworks types.
-//! Under `sparrow`, SPARROW's persistent query buckets use the same kernel
-//! (`sparrow.rs`): they stay in this representation across chunks, and each
-//! base is converted once, as it is decoded.
+//! BN254 Fq uses nine unsaturated 29-bit limbs and BLS12-381 Fq (with the
+//! `bls12-381` feature) fourteen; four independent bucket additions run in
+//! simd128 lanes (`i64x2.extmul_{low,high}_i32x4_u`), so each batch keeps four
+//! Montgomery-trick chains that share one inversion. G2 uses Fq2 over the same
+//! base (three 4-lane products per four Fq2 products). Scheduling (distinct
+//! buckets per batch, deferral, XYZZ overflow for hot buckets) is the same
+//! algorithm as `msm::AffineBuckets`, and the running-sum reduction runs four
+//! bucket segments in lanes. Bases are converted from arkworks per call;
+//! scalars and results stay arkworks types. Under `sparrow`, SPARROW's
+//! persistent query buckets use the same kernel (`sparrow.rs`): they stay in
+//! this representation across chunks, and each base is converted once, as it
+//! is decoded.
+//!
+//! The kernel code (`kernel`, `simd_msm`, `simd_reduce`, `lanes`, `fq2`,
+//! `simd`, `u29`) is generic over the limb count and the field; `bn254` and
+//! `bls12_381` hold each field's constants and arkworks conversions, and
+//! `gen_u29` / `gen_u29_bls` its generated Montgomery kernels.
 //!
 //! Only compiled for `wasm32` with `simd128`; every other build uses `msm.rs`
 //! unchanged. Under `parallel` (threaded WASM) windows run on the host's
@@ -22,35 +28,44 @@
 
 use std::any::{Any, TypeId};
 
-use ark_bn254::{G1Affine, G1Projective, G2Affine, G2Projective, g1, g2};
 use ark_ec::VariableBaseMSM;
+use ark_ec::short_weierstrass::{Affine, Projective, SWCurveConfig};
 use ark_ff::BigInt;
 
+#[cfg(feature = "bls12-381")]
+mod bls12_381;
+mod bn254;
 mod field;
 mod fq2;
 #[rustfmt::skip]
 mod gen_u29;
+#[cfg(feature = "bls12-381")]
+#[rustfmt::skip]
+mod gen_u29_bls;
 mod kernel;
 mod lanes;
 mod simd;
 mod simd_msm;
 mod simd_reduce;
-mod u29x9;
+mod u29;
 
 #[cfg(feature = "wasm-simd-selftest")]
 pub(crate) mod self_test;
 #[cfg(feature = "sparrow")]
 mod sparrow;
 
-use fq2::Fq2Simd;
+use bn254::{Fq2Simd9, U29x9};
 use kernel::Stats;
+use lanes::Lanes4;
 use simd_msm::SimdApply;
-use u29x9::U29x9;
 
+#[cfg(all(feature = "sparrow", feature = "bls12-381"))]
+pub(crate) use sparrow::{SparrowBlsG1, SparrowBlsG2};
 #[cfg(feature = "sparrow")]
 pub(crate) use sparrow::{SparrowG1, SparrowG2};
 
-/// Run the SIMD kernel when `V` is BN254 G1 or G2; `None` otherwise.
+/// Run the SIMD kernel when `V` is a G1 or G2 group of BN254 or (with
+/// `bls12-381`) BLS12-381; `None` otherwise.
 pub(crate) fn try_msm<V>(
     bases: &[V::MulBase],
     scalars: &[BigInt<4>],
@@ -62,35 +77,48 @@ where
 {
     let size = bases.len().min(scalars.len());
     let (bases, scalars) = (&bases[..size], &scalars[..size]);
-    if TypeId::of::<V>() == TypeId::of::<G1Projective>() {
-        let converted: Vec<kernel::Aff<U29x9>> = bases
-            .iter()
-            .map(|b| kernel::Aff::from_ark(downcast::<_, G1Affine>(b)))
-            .collect();
-        let sum = kernel::msm::<g1::Config, U29x9, SimdApply<U29x9>>(
-            &converted,
-            scalars,
-            width,
-            batch,
-            &mut Stats::default(),
-        );
-        return Some(*downcast::<_, V>(&sum));
+    if TypeId::of::<V>() == TypeId::of::<Projective<ark_bn254::g1::Config>>() {
+        return Some(msm_with::<V, ark_bn254::g1::Config, U29x9>(
+            bases, scalars, width, batch,
+        ));
     }
-    if TypeId::of::<V>() == TypeId::of::<G2Projective>() {
-        let converted: Vec<kernel::Aff<Fq2Simd>> = bases
-            .iter()
-            .map(|b| kernel::Aff::from_ark(downcast::<_, G2Affine>(b)))
-            .collect();
-        let sum = kernel::msm::<g2::Config, Fq2Simd, SimdApply<Fq2Simd>>(
-            &converted,
-            scalars,
-            width,
-            batch,
-            &mut Stats::default(),
-        );
-        return Some(*downcast::<_, V>(&sum));
+    if TypeId::of::<V>() == TypeId::of::<Projective<ark_bn254::g2::Config>>() {
+        return Some(msm_with::<V, ark_bn254::g2::Config, Fq2Simd9>(
+            bases, scalars, width, batch,
+        ));
+    }
+    #[cfg(feature = "bls12-381")]
+    {
+        if TypeId::of::<V>() == TypeId::of::<Projective<ark_bls12_381::g1::Config>>() {
+            return Some(msm_with::<V, ark_bls12_381::g1::Config, bls12_381::U29x14>(
+                bases, scalars, width, batch,
+            ));
+        }
+        if TypeId::of::<V>() == TypeId::of::<Projective<ark_bls12_381::g2::Config>>() {
+            return Some(
+                msm_with::<V, ark_bls12_381::g2::Config, bls12_381::Fq2Simd14>(
+                    bases, scalars, width, batch,
+                ),
+            );
+        }
     }
     None
+}
+
+/// The kernel MSM of `V = Projective<C>` over base-field representation `F`.
+fn msm_with<V, C, F>(bases: &[V::MulBase], scalars: &[BigInt<4>], width: usize, batch: usize) -> V
+where
+    V: VariableBaseMSM,
+    C: SWCurveConfig<BaseField = F::Ark>,
+    F: Lanes4,
+{
+    let converted: Vec<kernel::Aff<F>> = bases
+        .iter()
+        .map(|b| kernel::Aff::from_ark(downcast::<_, Affine<C>>(b)))
+        .collect();
+    let sum =
+        kernel::msm::<C, F, SimdApply<F>>(&converted, scalars, width, batch, &mut Stats::default());
+    *downcast::<_, V>(&sum)
 }
 
 /// Bucket count and batch size of [`try_sum`]'s window: round-robin digits
@@ -101,35 +129,58 @@ const SUM_BATCH: usize = 128;
 #[cfg(feature = "parallel")]
 const SUM_TASK_POINTS: usize = 16_384;
 
-/// Sum of the bases whose scalar is one, when `V` is BN254 G1 or G2;
-/// `None` otherwise. The bases are converted as they are read and spread
-/// round-robin over one window's buckets, so the additions are
-/// batch-affine with one inversion per batch (instead of all landing in
-/// one hot bucket), and the buckets are then added up.
+/// Sum of the bases whose scalar is one, when `V` is a G1 or G2 group of
+/// BN254 or (with `bls12-381`) BLS12-381; `None` otherwise. The bases are
+/// converted as they are read and spread round-robin over one window's
+/// buckets, so the additions are batch-affine with one inversion per batch
+/// (instead of all landing in one hot bucket), and the buckets are then added
+/// up.
 pub(crate) fn try_sum<V>(bases: &[V::MulBase], scalars: &[BigInt<4>]) -> Option<V>
 where
     V: VariableBaseMSM,
 {
-    if TypeId::of::<V>() == TypeId::of::<G1Projective>() {
-        let sum = sum_ones::<g1::Config, U29x9, _>(bases, scalars, |b| downcast::<_, G1Affine>(b));
-        return Some(*downcast::<_, V>(&sum));
+    if TypeId::of::<V>() == TypeId::of::<Projective<ark_bn254::g1::Config>>() {
+        return Some(sum_with::<V, ark_bn254::g1::Config, U29x9>(bases, scalars));
     }
-    if TypeId::of::<V>() == TypeId::of::<G2Projective>() {
-        let sum =
-            sum_ones::<g2::Config, Fq2Simd, _>(bases, scalars, |b| downcast::<_, G2Affine>(b));
-        return Some(*downcast::<_, V>(&sum));
+    if TypeId::of::<V>() == TypeId::of::<Projective<ark_bn254::g2::Config>>() {
+        return Some(sum_with::<V, ark_bn254::g2::Config, Fq2Simd9>(
+            bases, scalars,
+        ));
+    }
+    #[cfg(feature = "bls12-381")]
+    {
+        if TypeId::of::<V>() == TypeId::of::<Projective<ark_bls12_381::g1::Config>>() {
+            return Some(sum_with::<V, ark_bls12_381::g1::Config, bls12_381::U29x14>(
+                bases, scalars,
+            ));
+        }
+        if TypeId::of::<V>() == TypeId::of::<Projective<ark_bls12_381::g2::Config>>() {
+            return Some(
+                sum_with::<V, ark_bls12_381::g2::Config, bls12_381::Fq2Simd14>(bases, scalars),
+            );
+        }
     }
     None
+}
+
+fn sum_with<V, C, F>(bases: &[V::MulBase], scalars: &[BigInt<4>]) -> V
+where
+    V: VariableBaseMSM,
+    C: SWCurveConfig<BaseField = F::Ark>,
+    F: Lanes4,
+{
+    let sum = sum_ones::<C, F, _>(bases, scalars, |b| downcast::<_, Affine<C>>(b));
+    *downcast::<_, V>(&sum)
 }
 
 fn sum_ones<C, F, B>(
     bases: &[B],
     scalars: &[BigInt<4>],
-    affine: impl Fn(&B) -> &ark_ec::short_weierstrass::Affine<C> + Sync,
-) -> ark_ec::short_weierstrass::Projective<C>
+    affine: impl Fn(&B) -> &Affine<C> + Sync,
+) -> Projective<C>
 where
-    C: ark_ec::short_weierstrass::SWCurveConfig<BaseField = F::Ark>,
-    F: lanes::Lanes4,
+    C: SWCurveConfig<BaseField = F::Ark>,
+    F: Lanes4,
     B: Sync,
 {
     const ONE: BigInt<4> = BigInt([1, 0, 0, 0]);
@@ -157,10 +208,7 @@ where
             .par_chunks(SUM_TASK_POINTS)
             .zip(scalars.par_chunks(SUM_TASK_POINTS))
             .map(|(bases, scalars)| part(bases, scalars))
-            .reduce(
-                ark_ec::short_weierstrass::Projective::<C>::default,
-                |a, b| a + b,
-            )
+            .reduce(Projective::<C>::default, |a, b| a + b)
     }
     #[cfg(not(feature = "parallel"))]
     part(bases, scalars)

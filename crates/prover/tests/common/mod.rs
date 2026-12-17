@@ -1,5 +1,9 @@
 use sha2::{Digest, Sha256};
 
+#[cfg(feature = "bls12-381")]
+pub mod snarkjs_bls12_381;
+
+#[allow(dead_code)]
 pub fn multiplier_graph() -> Vec<u8> {
     let mut graph = Vec::new();
 

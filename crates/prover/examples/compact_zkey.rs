@@ -26,6 +26,7 @@
 //!
 //! `encode`, `decode`, `inspect` and `verify` take BN254 and, built with
 //! `bls12-381`, BLS12-381 zkeys; `bench` takes BN254 keys.
+#![allow(deprecated)]
 
 use std::{env, fs, process::ExitCode, time::Instant};
 

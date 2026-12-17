@@ -39,6 +39,9 @@ pub enum WtnsError {
 
 /// Decode a complete snarkjs BN254 witness assignment, including the leading
 /// constant signal at index zero.
+#[deprecated(
+    note = "BN254 is removed in a future release; use `curvy_prover::bls12_381::read_wtns`"
+)]
 pub fn read_wtns(bytes: &[u8]) -> Result<Vec<Fr>, WtnsError> {
     read_wtns_for::<Fr>(bytes)
 }

@@ -252,6 +252,9 @@ pub struct StreamingGroth16Prover<E: CircomCurve> {
 }
 
 /// SPARROW streaming BN254 prover.
+#[deprecated(
+    note = "BN254 is removed in a future release; use `curvy_prover::bls12_381::StreamingProver`"
+)]
 pub type StreamingProver = StreamingGroth16Prover<Bn254>;
 
 impl<E: CircomCurve> StreamingGroth16Prover<E> {
@@ -416,6 +419,9 @@ pub struct StreamingGroth16ProofBuilder<E: CircomCurve> {
 }
 
 /// SPARROW's BN254 proof builder.
+#[deprecated(
+    note = "BN254 is removed in a future release; use `curvy_prover::bls12_381::StreamingProofBuilder`"
+)]
 pub type StreamingProofBuilder = StreamingGroth16ProofBuilder<Bn254>;
 
 impl<E: CircomCurve> StreamingGroth16ProofBuilder<E> {
@@ -1376,6 +1382,7 @@ impl<W: WindowBuckets> QueryAccumulator<W> {
 /// does. Benchmark support only.
 #[cfg(feature = "bench")]
 #[doc(hidden)]
+#[deprecated(note = "BN254 is removed in a future release")]
 pub fn bench_query_msm_g1(
     section: &[u8],
     scalars: Arc<[Fr]>,
@@ -1398,6 +1405,7 @@ pub fn bench_query_msm_g1(
 /// G2 counterpart of [`bench_query_msm_g1`].
 #[cfg(feature = "bench")]
 #[doc(hidden)]
+#[deprecated(note = "BN254 is removed in a future release")]
 pub fn bench_query_msm_g2(
     section: &[u8],
     scalars: Arc<[Fr]>,
@@ -1585,16 +1593,18 @@ fn invalid<T>(message: impl Into<String>) -> Result<T, StreamingError> {
 /// Authenticate the whole BN254 zkey and each subsequently exposed chunk before
 /// parsing. Non-seekable sources must use the independently pinned manifest
 /// adapter.
+#[deprecated(note = "BN254 is removed in a future release")]
 pub fn prove_reader<R: Read + Seek>(
     reader: &mut R,
     assignment: &[Fr],
     expected_sha256: &str,
     config: StreamingConfig,
 ) -> Result<ProofBundle, StreamingError> {
-    prove_reader_owned(reader, assignment.to_vec(), expected_sha256, config)
+    prove_reader_owned_for::<Bn254, R>(reader, assignment.to_vec(), expected_sha256, config)
 }
 
 /// Owned-assignment variant that avoids retaining and copying a large witness.
+#[deprecated(note = "BN254 is removed in a future release")]
 pub fn prove_reader_owned<R: Read + Seek>(
     reader: &mut R,
     assignment: Vec<Fr>,

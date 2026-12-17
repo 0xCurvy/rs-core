@@ -106,8 +106,13 @@ use crate::zkey::{deserialize_g1_for, deserialize_g2_for};
 mod roots;
 use roots::RootField;
 
+const BN254_MAGIC: &[u8; 8] = b"CVYZKC01";
+
 /// The first eight bytes of a compact BN254 zkey file.
-pub const MAGIC: &[u8; 8] = b"CVYZKC01";
+#[deprecated(
+    note = "BN254 is removed in a future release; use `curvy_prover::compact_zkey::BLS12_381_MAGIC`"
+)]
+pub const MAGIC: &[u8; 8] = BN254_MAGIC;
 
 /// The first eight bytes of a compact BLS12-381 zkey file.
 pub const BLS12_381_MAGIC: &[u8; 8] = b"CVYZKB01";
@@ -117,7 +122,7 @@ pub const BLS12_381_MAGIC: &[u8; 8] = b"CVYZKB01";
 /// zkey starts with `zkey`. This reads nothing else and proves nothing: the pin
 /// is still checked first.
 pub fn is_compact(file: &[u8]) -> bool {
-    file.starts_with(MAGIC) || file.starts_with(BLS12_381_MAGIC)
+    file.starts_with(BN254_MAGIC) || file.starts_with(BLS12_381_MAGIC)
 }
 
 /// A curve whose zkeys have a compact encoding: its magic and point decoders.
@@ -131,7 +136,7 @@ trait CompactCurve: CircomCurve {
 }
 
 impl CompactCurve for Bn254 {
-    const MAGIC: [u8; 8] = *MAGIC;
+    const MAGIC: [u8; 8] = *BN254_MAGIC;
     const NAME: &'static str = "bn254";
 
     fn decode_g1(compact: &[u8], raw: &mut [u8]) -> bool {
@@ -278,7 +283,7 @@ enum Curve {
 
 impl Curve {
     fn from_magic(magic: &[u8]) -> Option<Self> {
-        if magic == MAGIC {
+        if magic == BN254_MAGIC {
             return Some(Self::Bn254);
         }
         #[cfg(feature = "bls12-381")]
@@ -1082,7 +1087,7 @@ mod tests {
             ZKEY
         );
         // The header is readable without zstd.
-        assert_eq!(&file[..8], MAGIC);
+        assert_eq!(&file[..8], BN254_MAGIC);
         assert_eq!(file[8..40], sha256(ZKEY));
         assert_eq!(u64_at(&file, 40), ZKEY.len() as u64);
         // The same body in a stored frame decodes the same.

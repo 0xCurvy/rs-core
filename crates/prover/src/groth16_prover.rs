@@ -206,8 +206,9 @@ fn into_bigints<F: PrimeField<BigInt = BigInt<4>>>(scalars: Vec<F>) -> WipeOnDro
 }
 
 #[cfg(feature = "scratch")]
+#[allow(deprecated)]
 pub(crate) fn create_proof_with_workspace(
-    prover: &crate::Prover,
+    prover: &crate::Groth16Prover<Bn254>,
     r: Fr,
     s: Fr,
     full_assignment: &[Fr],

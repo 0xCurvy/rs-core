@@ -1,5 +1,7 @@
 #![doc = include_str!("../README.md")]
 #![forbid(unsafe_code)]
+// Unit tests exercise the deprecated BN254 API.
+#![cfg_attr(test, allow(deprecated))]
 //!
 //! ## Security model
 //!
@@ -74,6 +76,8 @@ pub use curve::CircomCurve;
 #[doc(hidden)]
 pub mod phase_timing;
 #[cfg(all(feature = "bench", feature = "parallel"))]
+#[deprecated(note = "BN254 is removed in a future release")]
+#[allow(deprecated)]
 pub mod proof_bench;
 pub mod qap;
 #[cfg(all(
@@ -83,16 +87,21 @@ pub mod qap;
 ))]
 mod simd_fft;
 #[cfg(feature = "scratch")]
+#[allow(deprecated)]
 mod workspace;
 #[cfg(feature = "scratch")]
+#[allow(deprecated)]
 pub use workspace::ProofWorkspace;
 #[cfg(feature = "sparrow")]
 pub mod sparrow;
 #[cfg(feature = "sparrow")]
-pub use sparrow::{
-    StreamingAuthenticator, StreamingConfig, StreamingError, StreamingProofBuilder, StreamingProver,
-};
+pub use sparrow::{StreamingAuthenticator, StreamingConfig, StreamingError};
+#[cfg(feature = "sparrow")]
+#[allow(deprecated)]
+pub use sparrow::{StreamingProofBuilder, StreamingProver};
 pub mod wtns;
+// The derive of the deprecated `ZVerifyingKey` expands outside the struct.
+#[allow(deprecated)]
 pub mod zkey;
 
 mod authenticated_reader;
@@ -205,6 +214,7 @@ pub struct Groth16Prover<E: CircomCurve> {
 }
 
 /// The BN254 prover for one circuit.
+#[deprecated(note = "BN254 is removed in a future release; use `curvy_prover::bls12_381::Prover`")]
 pub type Prover = Groth16Prover<Bn254>;
 
 impl<E: CircomCurve> Groth16Prover<E> {
@@ -484,9 +494,11 @@ impl<E: CircomCurve> Groth16Prover<E> {
 }
 
 /// Buffers only the BN254 prover has.
-impl Prover {
+impl Groth16Prover<Bn254> {
     /// Experimental buffer reuse. A mutable workspace cannot serve concurrent proofs.
     #[cfg(feature = "scratch")]
+    #[deprecated(note = "BN254 is removed in a future release")]
+    #[allow(deprecated)]
     pub fn prove_with_workspace(
         &self,
         full_assignment: &[Fr],
@@ -518,6 +530,9 @@ pub struct ResidentGroth16Prover<E: CircomCurve> {
 }
 
 /// HAWK resident BN254 prover.
+#[deprecated(
+    note = "BN254 is removed in a future release; use `curvy_prover::bls12_381::ResidentProver`"
+)]
 pub type ResidentProver = ResidentGroth16Prover<Bn254>;
 
 enum ResidentWitness<F: curvy_witness::GraphField> {
@@ -772,9 +787,11 @@ impl<E: CircomCurve> ResidentGroth16Prover<E> {
 }
 
 /// Buffers only the BN254 resident prover has.
-impl ResidentProver {
+impl ResidentGroth16Prover<Bn254> {
     /// Optional bounded witness, FFT, and MSM-scalar reuse, with self-verification.
     #[cfg(feature = "scratch")]
+    #[deprecated(note = "BN254 is removed in a future release")]
+    #[allow(deprecated)]
     pub fn prove_json_with_workspace(
         &self,
         input_json: &str,
@@ -975,6 +992,7 @@ pub fn assignment_to_packed_be<F: PrimeField<BigInt = ark_ff::BigInt<4>>>(
 pub use wasm_bindgen_rayon::init_thread_pool;
 
 #[cfg(feature = "wasm")]
+#[allow(deprecated)]
 mod wasm_api;
 
 #[cfg(test)]

@@ -2,9 +2,11 @@
 //! BN254 classes' behaviour over BLS12-381 keys and witness graphs.
 
 use wasm_bindgen::prelude::*;
-use zeroize::Zeroizing;
 
+use super::args::{StringParam, strings};
 use super::bundle_json;
+#[cfg(feature = "sparrow")]
+use super::streaming::streaming_class;
 use crate::bls12_381;
 
 /// A BLS12-381 witness graph, as `WasmWitnessGraph` for BN254.
@@ -17,9 +19,10 @@ impl WasmBls12381WitnessGraph {
     #[wasm_bindgen(constructor)]
     pub fn new(
         witness_graph: &[u8],
-        expected_graph_sha256: &str,
+        expected_graph_sha256: &StringParam,
         batch_profile: bool,
     ) -> Result<WasmBls12381WitnessGraph, JsError> {
+        strings!(expected_graph_sha256);
         let limits = if batch_profile {
             curvy_witness::Limits::batch_prover()
         } else {
@@ -27,7 +30,7 @@ impl WasmBls12381WitnessGraph {
         };
         curvy_witness::bls12_381::WitnessGraph::from_bytes_with_limits(
             witness_graph,
-            expected_graph_sha256,
+            &expected_graph_sha256,
             limits,
         )
         .map(WasmBls12381WitnessGraph)
@@ -40,8 +43,8 @@ impl WasmBls12381WitnessGraph {
     }
 
     /// Return the complete assignment as decimal strings.
-    pub fn calculate(&self, input_json: String) -> Result<String, JsError> {
-        let input_json = Zeroizing::new(input_json);
+    pub fn calculate(&self, input_json: &StringParam) -> Result<String, JsError> {
+        strings!(input_json);
         self.0
             .calculate_json(&input_json)
             .map(|assignment| crate::publics_to_json(&assignment))
@@ -51,8 +54,8 @@ impl WasmBls12381WitnessGraph {
     /// Return the complete assignment as concatenated canonical 32-byte
     /// big-endian field elements.
     #[wasm_bindgen(js_name = calculatePacked)]
-    pub fn calculate_packed(&self, input_json: String) -> Result<Vec<u8>, JsError> {
-        let input_json = Zeroizing::new(input_json);
+    pub fn calculate_packed(&self, input_json: &StringParam) -> Result<Vec<u8>, JsError> {
+        strings!(input_json);
         self.0
             .calculate_json(&input_json)
             .map(|assignment| crate::assignment_to_packed_be(&assignment))
@@ -72,26 +75,27 @@ impl WasmBls12381ResidentProver {
     #[wasm_bindgen(constructor)]
     pub fn new(
         zkey: &[u8],
-        expected_zkey_sha256: &str,
+        expected_zkey_sha256: &StringParam,
         witness_graph: &[u8],
-        expected_graph_sha256: &str,
+        expected_graph_sha256: &StringParam,
     ) -> Result<WasmBls12381ResidentProver, JsError> {
+        strings!(expected_zkey_sha256, expected_graph_sha256);
         #[cfg(feature = "compact-zkey")]
         if crate::compact_zkey::is_compact(zkey) {
             return bls12_381::ResidentProver::from_compact_artifacts(
                 zkey,
-                expected_zkey_sha256,
+                &expected_zkey_sha256,
                 witness_graph,
-                expected_graph_sha256,
+                &expected_graph_sha256,
             )
             .map(WasmBls12381ResidentProver)
             .map_err(|error| JsError::new(&error.to_string()));
         }
         bls12_381::ResidentProver::from_artifacts(
             zkey,
-            expected_zkey_sha256,
+            &expected_zkey_sha256,
             witness_graph,
-            expected_graph_sha256,
+            &expected_graph_sha256,
         )
         .map(WasmBls12381ResidentProver)
         .map_err(|error| JsError::new(&error.to_string()))
@@ -124,8 +128,8 @@ impl WasmBls12381ResidentProver {
     }
 
     /// Calculate, prove, and self-verify directly from circuit input JSON.
-    pub fn prove(&self, input_json: String) -> Result<String, JsError> {
-        let input_json = Zeroizing::new(input_json);
+    pub fn prove(&self, input_json: &StringParam) -> Result<String, JsError> {
+        strings!(input_json);
         self.0
             .prove_json(&input_json)
             .map(bundle_json)
@@ -140,8 +144,9 @@ pub struct WasmBls12381Prover(bls12_381::Prover);
 #[wasm_bindgen]
 impl WasmBls12381Prover {
     #[wasm_bindgen(constructor)]
-    pub fn new(zkey: &[u8], expected_sha256: &str) -> Result<WasmBls12381Prover, JsError> {
-        bls12_381::Prover::from_zkey_bytes(zkey, expected_sha256)
+    pub fn new(zkey: &[u8], expected_sha256: &StringParam) -> Result<WasmBls12381Prover, JsError> {
+        strings!(expected_sha256);
+        bls12_381::Prover::from_zkey_bytes(zkey, &expected_sha256)
             .map(WasmBls12381Prover)
             .map_err(|error| JsError::new(&error.to_string()))
     }
@@ -169,4 +174,41 @@ impl WasmBls12381Prover {
             .map(bundle_json)
             .map_err(|error| JsError::new(&error.to_string()))
     }
+}
+
+// With `sparrow`: `WasmBls12381StreamingProver`, with every method and getter
+// of `WasmStreamingProver`, over BLS12-381 keys and witness graphs.
+#[cfg(feature = "sparrow")]
+streaming_class! {
+    "The BLS12-381 SPARROW streaming prover, as `WasmStreamingProver` for BN254."
+    pub struct WasmBls12381StreamingProver(ark_bls12_381::Bls12_381);
+}
+
+// Development-only phase kernels (feature `bench`), over BLS12-381, as
+// `benchFieldArithmetic`, `benchFft`, `benchG1Msm` and `benchG2Msm` for BN254.
+#[cfg(feature = "bench")]
+#[wasm_bindgen(js_name = benchBls12381FieldArithmetic)]
+pub fn bench_bls12_381_field_arithmetic(iterations: u32) -> Result<u32, JsError> {
+    crate::sparrow::phase_bench::bls12_381::field_multiplication(iterations as usize)
+        .map_err(super::js_error)
+}
+
+#[cfg(feature = "bench")]
+#[wasm_bindgen(js_name = benchBls12381Fft)]
+pub fn bench_bls12_381_fft(log_size: u32, rounds: u32) -> Result<u32, JsError> {
+    crate::sparrow::phase_bench::bls12_381::fft(log_size, rounds as usize).map_err(super::js_error)
+}
+
+#[cfg(feature = "bench")]
+#[wasm_bindgen(js_name = benchBls12381G1Msm)]
+pub fn bench_bls12_381_g1_msm(log_size: u32, window_bits: u32) -> Result<u32, JsError> {
+    crate::sparrow::phase_bench::bls12_381::g1_msm(log_size, window_bits as usize)
+        .map_err(super::js_error)
+}
+
+#[cfg(feature = "bench")]
+#[wasm_bindgen(js_name = benchBls12381G2Msm)]
+pub fn bench_bls12_381_g2_msm(log_size: u32, window_bits: u32) -> Result<u32, JsError> {
+    crate::sparrow::phase_bench::bls12_381::g2_msm(log_size, window_bits as usize)
+        .map_err(super::js_error)
 }

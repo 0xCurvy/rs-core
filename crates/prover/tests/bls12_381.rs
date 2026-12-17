@@ -1,16 +1,16 @@
 //! BLS12-381 proving against snarkjs 0.7.6 artifacts: the zkey, witness,
 //! verification key and proof in `testdata/bls12-381`.
 #![cfg(feature = "bls12-381")]
+#![allow(deprecated)]
 
 use std::io::Cursor;
-use std::str::FromStr;
 
-use ark_bls12_381::{Bls12_381, Fq, Fq2, Fr, G1Affine, G2Affine};
-use ark_groth16::{Groth16, Proof, VerifyingKey, prepare_verifying_key};
+use ark_bls12_381::{Bls12_381, Fr};
+use ark_groth16::{Groth16, VerifyingKey, prepare_verifying_key};
 use curvy_prover::{ProverError, bls12_381, wtns::WtnsError};
-use serde_json::Value;
 
 mod common;
+use common::snarkjs_bls12_381::{json, proof, publics, verifying_key};
 
 const ZKEY: &[u8] = include_bytes!("../testdata/bls12-381/fixture.zkey");
 const ZKEY_SHA256: &str = "d68b16b09429c080600b98c00227476021b6fc1f6fa33d0c16baa1709dd51503";
@@ -22,55 +22,8 @@ const SNARKJS_PUBLIC: &str = include_str!("../testdata/bls12-381/snarkjs-public.
 const BN254_ZKEY: &[u8] = include_bytes!("../testdata/multiplier.zkey");
 const BN254_ZKEY_SHA256: &str = "320819c1761ecd5edc2d0f6978889457ea402e28d984c42b29153d0f7e81b21f";
 
-fn json(text: &str) -> Value {
-    serde_json::from_str(text).expect("fixture JSON")
-}
-
-fn fq(value: &Value) -> Fq {
-    Fq::from_str(value.as_str().expect("decimal string")).expect("canonical Fq")
-}
-
-fn fr(value: &Value) -> Fr {
-    Fr::from_str(value.as_str().expect("decimal string")).expect("canonical Fr")
-}
-
-/// A projective snarkjs G1 point with `z = 1`, checked on the curve and in the
-/// subgroup.
-fn g1(value: &Value) -> G1Affine {
-    assert_eq!(value[2], "1");
-    G1Affine::new(fq(&value[0]), fq(&value[1]))
-}
-
-fn g2(value: &Value) -> G2Affine {
-    assert_eq!(value[2], serde_json::json!(["1", "0"]));
-    let coordinate = |pair: &Value| Fq2::new(fq(&pair[0]), fq(&pair[1]));
-    G2Affine::new(coordinate(&value[0]), coordinate(&value[1]))
-}
-
 fn snarkjs_vk() -> VerifyingKey<Bls12_381> {
-    let vk = json(VK_JSON);
-    assert_eq!(vk["curve"], "bls12381");
-    VerifyingKey {
-        alpha_g1: g1(&vk["vk_alpha_1"]),
-        beta_g2: g2(&vk["vk_beta_2"]),
-        gamma_g2: g2(&vk["vk_gamma_2"]),
-        delta_g2: g2(&vk["vk_delta_2"]),
-        gamma_abc_g1: vk["IC"].as_array().expect("IC").iter().map(g1).collect(),
-    }
-}
-
-fn proof(value: &Value) -> Proof<Bls12_381> {
-    assert_eq!(value["protocol"], "groth16");
-    assert_eq!(value["curve"], "bls12381");
-    Proof {
-        a: g1(&value["pi_a"]),
-        b: g2(&value["pi_b"]),
-        c: g1(&value["pi_c"]),
-    }
-}
-
-fn publics(value: &Value) -> Vec<Fr> {
-    value.as_array().expect("signals").iter().map(fr).collect()
+    verifying_key(VK_JSON)
 }
 
 fn prover() -> bls12_381::Prover {
