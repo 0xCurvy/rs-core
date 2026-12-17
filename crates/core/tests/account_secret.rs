@@ -372,3 +372,17 @@ fn mlkem1024_view_key_seeds_differ_by_version_and_secret_and_survive_the_phrase(
     let (other, _) = AccountSecret::generate().unwrap();
     assert_ne!(*other.mlkem1024_view_key_seed(0), seeds[0]);
 }
+
+#[test]
+fn spend_secret_is_240_bits_differs_per_secret_and_survives_the_phrase() {
+    let (secret, _) = AccountSecret::generate().unwrap();
+    let spend_secret = secret.spend_secret();
+    assert_eq!(spend_secret[..2], [0, 0]);
+    assert_ne!(spend_secret[2..], [0; 30]);
+    let restored = AccountSecret::from_phrase(&secret.phrase()).unwrap();
+    assert_eq!(*restored.spend_secret(), *spend_secret);
+    let (other, _) = AccountSecret::generate().unwrap();
+    assert_ne!(*other.spend_secret(), *spend_secret);
+    assert_ne!(spend_secret[2..], secret.mlkem1024_view_key_seed(0)[..30]);
+    assert_ne!(spend_secret[2..], secret.account_check_id()[..30]);
+}
