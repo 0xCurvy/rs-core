@@ -155,6 +155,51 @@ ML-KEM-1024 view key and finds them again with the view key.
   except the payment secret, an SP 800-56C one-step SHA3-256 derivation. See the
   `mlkem_delivery` module docs for every construction.
 
+### Channels
+
+An announcement opens a channel; later payments to the same recipient are
+24-byte tagged outputs it finds by lookup tag instead of scanning.
+
+| Step | Rust | JavaScript | C |
+|---|---|---|---|
+| Get the channel key | `SentPayment::channel_key`, `ReceivedPayment::channel_key` | `channelKey` of `mlkem1024SendPayment` and scans | `out_channel_key`, first entry of a scan match |
+| Hold a channel key | `ChannelKey::from_bytes` | `MlKem1024ChannelKey.fromBytes` | `curvy_mlkem1024_channel_key_from_bytes` |
+| Expected lookup tags | `lookup_tag`, `lookup_tags` | `lookupTag`, `lookupTags` | `curvy_mlkem1024_channel_key_lookup_tag(s)` |
+| Pay on a channel | `send_tagged_output` | `sendTaggedOutput` | `curvy_mlkem1024_channel_key_send_tagged_output` |
+| Open a tagged output | `open_tagged_output` | `openTaggedOutput` | `curvy_mlkem1024_channel_key_open_tagged_output` |
+| Re-key | `send_rekey`, `open_rekey` | `sendRekey`, `openRekey` | `curvy_mlkem1024_channel_key_send_rekey`, `_open_rekey` |
+| Self channel | `MlKem1024ViewKey::self_channel_key` | `selfChannelKey` | `curvy_mlkem1024_view_key_self_channel_key` |
+
+- Each tagged output takes one payment index, counted from 0, and the payer uses
+  each index once. A re-key replaces the channel key on both sides; the next
+  tagged output uses index 0 of the new key. The caller decides when to re-key.
+- Opened tagged outputs and re-keys are candidates: confirm the note id on chain.
+
+## Hash note ownership
+
+`curvy_core::hash_ownership` owns notes by a Poseidon hash of the account's
+spend secret, over BN254.
+
+| Value | Rust | JavaScript | C |
+|---|---|---|---|
+| spend secret `sk` | `AccountSecret::spend_secret`, `SpendSecret` | `AccountSecret.spendSecret`, `SpendSecret` | `curvy_account_secret_spend_secret`, `curvy_spend_secret_*` |
+| `pkHash = Poseidon(SK_DOMAIN, sk)` | `SpendSecret::pk_hash` | `pkHash` | `curvy_spend_secret_pk_hash` |
+| `nk = Poseidon(NK_DOMAIN, sk)` | `SpendSecret::nullifier_key`, `NullifierKey` | `nullifierKey`, `NullifierKey` | `curvy_spend_secret_nullifier_key`, `curvy_nullifier_key_*` |
+| `ownerHash = Poseidon(OWNER_DOMAIN, pkHash, sharedSecret)` | `owner_hash` | `hashOwnershipOwnerHash` | `curvy_hash_ownership_owner_hash` |
+| `noteId = Poseidon(NOTE_ID_DOMAIN, ownerHash, amount, token)` | `note_id` | `hashOwnershipNoteId` | `curvy_hash_ownership_note_id` |
+| `nullifier = Poseidon(NULLIFIER_DOMAIN, nk, noteId)` | `NullifierKey::nullifier` | `nullifier` | `curvy_nullifier_key_nullifier` |
+| a delivered output's `sharedSecret`, `ownerHash`, `noteId` | `delivered_note` | `hashOwnershipDeliveredNote` | `curvy_hash_ownership_delivered_note` |
+
+- `sk` is `HKDF(account_secret, "spend-secret")`, 240 bits, with the salt
+  `curvy/account/v1`; the recovery phrase restores it.
+- Domain tags are `SHA-256(label) mod r` of `curvy.owner.sk.v1`,
+  `curvy.owner.nk.v1`, `curvy.note.owner.v1`, `curvy.note.id.v1` and
+  `curvy.note.nullifier.v1`.
+- `sharedSecret` is a delivery's 240-bit note secret read as an integer. The
+  `token` field element is the caller's.
+- `sk` and `nk` are erased on drop. `nk` recognizes the account's spent notes
+  and cannot spend.
+
 ## Witness evaluation and proving
 
 `curvy-witness` evaluates a deployment's `curvy-graph-v1` artifact. `curvy-prover`

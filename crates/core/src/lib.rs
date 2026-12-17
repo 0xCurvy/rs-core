@@ -38,7 +38,7 @@
 //! | [`witness`] | aggregation / withdrawal / pending-commit witness builders, SHA-256 and calldata-bound | `witnessFromNotes.ts` |
 //! | [`stealth`] | **Domain A** stealth addressing (pairing) | Go `curvy-core` |
 //! | [`account_secret`] | 32-byte account secret: passkey PRF, recovery phrase, passkey wrap, ML-KEM-1024 view key seed | - |
-//! | [`mlkem_delivery`] | ML-KEM-1024 view keys, payment announcements, portal records and scanning | - |
+//! | [`mlkem_delivery`] | ML-KEM-1024 view keys, payment announcements, portal records, scanning and channels | - |
 //! | [`hash_ownership`] | spend secret, `pkHash`, nullifier key, owner hash, note id and nullifier of hash-owned notes | - |
 //!
 //! ## The boundary: how values cross in and out

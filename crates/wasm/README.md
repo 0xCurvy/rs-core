@@ -103,8 +103,8 @@ profile mapping, storage and worker ownership, cleanup and integration checks.
 | `fromDeviceCopy(bytes)` | the secret from 32 bytes `exportForDeviceCopy()` returned |
 
 Instances have `phrase()`, `wrapForPasskey(prf)` (40-byte blob),
-`accountCheckId()` (public, 32 bytes), `mlkem1024ViewKeySeed(keyVersion)` and
-`exportForDeviceCopy()`.
+`accountCheckId()` (public, 32 bytes), `mlkem1024ViewKeySeed(keyVersion)`,
+`spendSecret()` and `exportForDeviceCopy()`.
 
 - The phrase is the BIP-39 English encoding of the secret bytes only. Input is
   trimmed, lowercased and split on any whitespace.
@@ -120,6 +120,9 @@ Instances have `phrase()`, `wrapForPasskey(prf)` (40-byte blob),
   `2 ** 32 - 1`; other values throw. Import it with WebCrypto
   `importKey("raw-seed", seed, "ML-KEM-1024", …)` or any FIPS 203 library that
   takes the 64-byte seed, then erase it.
+- `spendSecret()` returns the account's 32-byte spend secret (big-endian, the
+  first two bytes zero). It spends every note the account owns; erase it after
+  use, or keep it in WebAssembly memory with `SpendSecret.fromAccountSecret`.
 - `englishWordlist()` and `englishWordsByPrefix(prefix)` serve phrase entry.
 
 ## ML-KEM-1024 note delivery
@@ -131,12 +134,13 @@ Instances have `phrase()`, `wrapForPasskey(prf)` (40-byte blob),
 | `MlKem1024ViewKey.fromViewKeySeed(seed)` | the view key of a 64-byte seed `d ‖ z` |
 | `MlKem1024ViewKey.fromAccountSecret(secret, keyVersion)` | the view key of an `AccountSecret` for a key version |
 | `viewPublicKey()` / `viewPublicKeyHash()` | the 1568-byte key payers send to / its SHA3-256 |
-| `scanAnnouncement(announcement)` | `{ outputs }` when addressed to this key, else `undefined` |
-| `scanAnnouncements(page)` | `[{ index, outputs }]` for the matches in an array of announcements |
+| `scanAnnouncement(announcement)` | `{ outputs, channelKey }` when addressed to this key, else `undefined` |
+| `scanAnnouncements(page)` | `[{ index, outputs, channelKey }]` for the matches in an array of announcements |
 | `scanPortalRecord(record)` | the 32-byte portal owner blinding, else `undefined` |
 | `scanPortalRecords(page)` | `[{ index, portalOwnerBlinding }]` |
 | `setScanMode("conformant" \| "fast")` / `scanMode()` | sets / reads the scan mode |
-| `mlkem1024SendPayment(viewPublicKey, outputs)` | `{ announcement, noteSecrets }` |
+| `selfChannelKey()` | the 32-byte key of this view key's self channel |
+| `mlkem1024SendPayment(viewPublicKey, outputs)` | `{ announcement, noteSecrets, channelKey }` |
 | `mlkem1024SendPortalRecord(viewPublicKey)` | `{ portalRecord, portalOwnerBlinding }` |
 | `mlkem1024ViewPublicKeyHash(viewPublicKey)` | SHA3-256 of a checked view public key |
 
@@ -155,5 +159,65 @@ Instances have `phrase()`, `wrapForPasskey(prf)` (40-byte blob),
   K-PKE.Decrypt and `G`; both modes accept the same announcements. Fast mode is
   not a FIPS 203 algorithm.
 - Errors carry a `code`: `"invalid-view-public-key"`, `"announcement-length"`
-  (with `length`), `"no-outputs"`, `"amount-too-large"`, `"invalid-amount"` and
-  `"invalid-token-id"` (each with `outputIndex`), or `"randomness"`.
+  or `"rekey-length"` (with `length`), `"no-outputs"`, `"amount-too-large"`,
+  `"invalid-amount"` and `"invalid-token-id"` (each with `outputIndex`),
+  `"invalid-payment-index"`, `"invalid-count"`, or `"randomness"`.
+
+## ML-KEM-1024 channels
+
+An announcement opens a channel: `mlkem1024SendPayment` and the scans return
+its 32-byte `channelKey`. `MlKem1024ChannelKey.fromBytes(channelKey)` holds a
+channel key; `free()` erases it.
+
+| Call | Returns |
+|---|---|
+| `toBytes()` | the 32 key bytes, for storage |
+| `lookupTag(paymentIndex)` | the 8-byte lookup tag of a payment index |
+| `lookupTags(firstIndex, count)` | the tags of up to `count` indexes from `firstIndex`, in index order |
+| `sendTaggedOutput(paymentIndex, output)` | `{ taggedOutput, noteSecret }`: 24 bytes, lookup tag then encrypted output |
+| `openTaggedOutput(paymentIndex, taggedOutput)` | `{ amount, tokenId, noteSecret }`, or `undefined` when the tag is not that index's tag |
+| `sendRekey(paymentIndex, viewPublicKey, outputs)` | `{ rekey, noteSecrets, channelKey }`: the index's lookup tag, then an announcement |
+| `openRekey(viewKey, paymentIndex, rekey)` | `{ outputs, channelKey }`, or `undefined` |
+
+- Each tagged output takes one payment index, counted from 0; the payer uses
+  each index once. The recipient keeps a table of each channel's next lookup
+  tags and opens the tagged output whose tag it finds at that index.
+- A re-key at a payment index replaces the channel key with the returned
+  `channelKey` on both sides; the next tagged output uses index 0 of the new
+  key. The caller decides when to re-key. A re-key is `1584 + 16·n` bytes for
+  `n` outputs.
+- `MlKem1024ViewKey.selfChannelKey()` is a channel for the account's own
+  outputs, such as change, derived from the view key seed of that key version.
+- Payment indexes are integers from 0 to `2 ** 32 - 1`. Channel keys are
+  secret: erase the arrays (`fill(0)`) once stored.
+- Opened outputs are candidates, like scan results: check the note id on chain.
+
+## Hash note ownership
+
+A note's owner is `pkHash`, a Poseidon hash of the account's spend secret.
+
+| Call | Returns |
+|---|---|
+| `SpendSecret.fromAccountSecret(secret)` / `SpendSecret.fromBytes(bytes)` | the spend secret `sk`; `free()` erases it |
+| `spendSecret.toBytes()` | `sk` as 32 big-endian bytes, the private witness of a spend proof |
+| `spendSecret.pkHash()` | `pkHash = Poseidon(SK_DOMAIN, sk)` |
+| `spendSecret.nullifierKey()` | the `NullifierKey` `nk = Poseidon(NK_DOMAIN, sk)` |
+| `NullifierKey.fromBytes(bytes)` / `toBytes()` | imports / exports `nk`; `free()` erases it |
+| `nullifierKey.nullifier(noteId)` | `Poseidon(NULLIFIER_DOMAIN, nk, noteId)` |
+| `hashOwnershipOwnerHash(pkHash, sharedSecret)` | `Poseidon(OWNER_DOMAIN, pkHash, sharedSecret)` |
+| `hashOwnershipNoteId(ownerHash, amount, token)` | `Poseidon(NOTE_ID_DOMAIN, ownerHash, amount, token)` |
+| `hashOwnershipDeliveredNote(pkHash, noteSecret, amount, token)` | `{ sharedSecret, ownerHash, noteId }` of a delivered output |
+| `hashOwnershipDomainTags()` | `{ spendSecret, nullifierKey, owner, noteId, nullifier }` |
+
+- Field elements are canonical decimal strings below the BN254 order; key bytes
+  are canonical 32-byte big-endian field elements. Domain tags are
+  `SHA-256(label) mod r` of `curvy.owner.sk.v1`, `curvy.owner.nk.v1`,
+  `curvy.note.owner.v1`, `curvy.note.id.v1` and `curvy.note.nullifier.v1`.
+- `hashOwnershipDeliveredNote` reads `sharedSecret` from a delivery's 32-byte
+  note secret (the first two bytes zero) and takes `amount` as a decimal below
+  `2 ** 128` and `token` as the token's field element. A received output is a
+  note only when its `noteId` equals the note id on chain.
+- `nk` is viewing-key material: it recognizes the account's spent notes and
+  cannot spend. `sk` spends; keep it to the prover.
+- Errors carry a `code`: `"invalid-field-element"` (with `argument`),
+  `"invalid-note-secret"` or `"invalid-amount"`.

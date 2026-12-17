@@ -133,6 +133,9 @@ inputs and write a handle; `curvy_account_secret_free` erases the secret.
 - `curvy_account_secret_mlkem1024_view_key_seed` returns the 64-byte ML-KEM-1024
   seed `d ‖ z` (FIPS 203) of the view key for a `uint32_t` key version. It is
   secret; `curvy_bytes_free` erases it.
+- `curvy_account_secret_spend_secret` returns the account's 32-byte spend secret
+  (big-endian, the first two bytes zero). It spends every note the account owns;
+  `curvy_bytes_free` erases it.
 - `curvy_account_secret_english_wordlist` and
   `curvy_account_secret_english_words_by_prefix` return JSON string arrays.
 
@@ -147,12 +150,13 @@ the key.
 | Function | Output |
 |---|---|
 | `curvy_mlkem1024_view_key_view_public_key` / `_view_public_key_hash` | `CurvyBytes`: 1568-byte key / 32-byte SHA3-256 |
-| `curvy_mlkem1024_view_key_scan_announcement` | JSON `[amount, tokenId, noteSecretHex, …]`, `[]` when not addressed |
-| `curvy_mlkem1024_view_key_scan_announcements` | JSON `[index, outputCount, amount, tokenId, noteSecretHex, …]` per match |
+| `curvy_mlkem1024_view_key_scan_announcement` | JSON `[channelKeyHex, amount, tokenId, noteSecretHex, …]`, `[]` when not addressed |
+| `curvy_mlkem1024_view_key_scan_announcements` | JSON `[index, channelKeyHex, outputCount, amount, tokenId, noteSecretHex, …]` per match |
 | `curvy_mlkem1024_view_key_scan_portal_record` | `CurvyBytes`: 32-byte portal owner blinding, or empty |
 | `curvy_mlkem1024_view_key_scan_portal_records` | JSON `[index, portalOwnerBlindingHex, …]` per match |
 | `curvy_mlkem1024_view_key_set_scan_mode` / `_scan_mode` | sets / writes `CurvyMlKem1024ScanMode` |
-| `curvy_mlkem1024_send_payment` | `CurvyBytes`: announcement, and 32-byte note secrets concatenated |
+| `curvy_mlkem1024_view_key_self_channel_key` | `CurvyBytes`: 32-byte self channel key |
+| `curvy_mlkem1024_send_payment` | `CurvyBytes`: announcement, 32-byte note secrets concatenated, and the 32-byte channel key |
 | `curvy_mlkem1024_send_portal_record` | `CurvyBytes`: 1576-byte portal record and 32-byte portal owner blinding |
 | `curvy_mlkem1024_view_public_key_hash` | `CurvyBytes`: SHA3-256 of a checked view public key |
 
@@ -167,3 +171,52 @@ the key.
 - `CurvyMlKem1024ScanMode_Fast` decapsulates only announcements whose scan tag
   matches after K-PKE.Decrypt and `G`; `Conformant`, the starting mode,
   decapsulates every one (FIPS 203). Fast mode is not a FIPS 203 algorithm.
+
+## ML-KEM-1024 channel key handles
+
+`curvy_mlkem1024_channel_key_*` mirrors the WASM `MlKem1024ChannelKey`.
+`curvy_mlkem1024_channel_key_from_bytes` takes a 32-byte channel key from a
+payment, a scan, a re-key or `curvy_mlkem1024_view_key_self_channel_key` and
+writes a handle; `curvy_mlkem1024_channel_key_free` erases the key.
+
+| Function | Output |
+|---|---|
+| `curvy_mlkem1024_channel_key_to_bytes` | `CurvyBytes`: the 32 key bytes |
+| `curvy_mlkem1024_channel_key_lookup_tag` | `CurvyBytes`: 8-byte lookup tag of a `uint32_t` payment index |
+| `curvy_mlkem1024_channel_key_lookup_tags` | `CurvyBytes`: up to `count` lookup tags from `first_index`, concatenated |
+| `curvy_mlkem1024_channel_key_send_tagged_output` | `CurvyBytes`: 24-byte tagged output and its 32-byte note secret |
+| `curvy_mlkem1024_channel_key_open_tagged_output` | JSON `[amount, tokenId, noteSecretHex]`, `[]` when the tag is not that index's |
+| `curvy_mlkem1024_channel_key_send_rekey` | `CurvyBytes`: re-key, 32-byte note secrets concatenated, and the new channel key |
+| `curvy_mlkem1024_channel_key_open_rekey` | JSON `[channelKeyHex, amount, tokenId, noteSecretHex, …]`, `[]` when not addressed |
+
+- Each tagged output takes one payment index, counted from 0; the payer uses
+  each index once. A re-key replaces the channel key on both sides, and the next
+  tagged output uses index 0 of the new key.
+- `curvy_mlkem1024_channel_key_open_rekey` takes the recipient's view key handle
+  and returns `InvalidArgument` when the re-key is not `1584 + 16·n` bytes.
+- Opened outputs are candidates: recompute the note id and compare it with the
+  note id on chain.
+
+## Hash note ownership
+
+| Function | Output |
+|---|---|
+| `curvy_spend_secret_from_account_secret` / `_from_bytes` | spend secret handle; `curvy_spend_secret_free` erases it |
+| `curvy_spend_secret_to_bytes` | `CurvyBytes`: `sk`, 32 bytes big-endian |
+| `curvy_spend_secret_pk_hash` | decimal `pkHash = Poseidon(SK_DOMAIN, sk)` |
+| `curvy_spend_secret_nullifier_key` | nullifier key handle for `nk = Poseidon(NK_DOMAIN, sk)` |
+| `curvy_nullifier_key_from_bytes` / `_to_bytes` | imports / exports `nk`; `curvy_nullifier_key_free` erases it |
+| `curvy_nullifier_key_nullifier` | decimal `Poseidon(NULLIFIER_DOMAIN, nk, noteId)` |
+| `curvy_hash_ownership_owner_hash` | decimal `Poseidon(OWNER_DOMAIN, pkHash, sharedSecret)` |
+| `curvy_hash_ownership_note_id` | decimal `Poseidon(NOTE_ID_DOMAIN, ownerHash, amount, token)` |
+| `curvy_hash_ownership_delivered_note` | JSON `[sharedSecret, ownerHash, noteId]` of a delivered output |
+| `curvy_hash_ownership_domain_tags` | JSON `[spendSecret, nullifierKey, owner, noteId, nullifier]` domain tags |
+
+- Field elements are canonical decimal strings below the BN254 order; key bytes
+  are canonical 32-byte big-endian field elements. Other values return
+  `InvalidArgument`.
+- `curvy_hash_ownership_delivered_note` takes a delivery's 32-byte note secret
+  (the first two bytes zero), a decimal amount below 2^128 and the token's field
+  element. A received output is a note only when its `noteId` equals the note
+  id on chain.
+- `nk` recognizes the account's spent notes and cannot spend; `sk` spends.

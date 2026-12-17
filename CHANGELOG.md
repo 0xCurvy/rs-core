@@ -30,6 +30,16 @@ candidates could break APIs from one candidate to the next.
 - `mlkem-fast-scan` feature: `ScanMode` and `MlKem1024ViewKey::set_scan_mode`; `ScanMode::Fast` decapsulates only announcements whose scan tag matches after K-PKE.Decrypt.
 - `@0xcurvy/rs-core-wasm`: the `MlKem1024ViewKey` class, `mlkem1024SendPayment`, `mlkem1024SendPortalRecord` and `mlkem1024ViewPublicKeyHash`, built with `mlkem-fast-scan`.
 - C ABI: `curvy_mlkem1024_*` functions and `CurvyMlKem1024ScanMode`.
+- `AccountSecret::spend_secret`: the 240-bit spend secret, HKDF label `spend-secret`.
+- `curvy_core::hash_ownership`: `SpendSecret` (`pk_hash`, `nullifier_key`), `NullifierKey` (`nullifier`), `owner_hash`, `note_id`, `domain_tag` and `domain_tags` over circomlib Poseidon on BN254.
+- `hash_ownership::delivered_note`: the shared secret, owner hash and note id of a delivered output from its note secret.
+- `mlkem_delivery::ChannelKey`: lookup tags, 24-byte tagged outputs (`send_tagged_output`, `open_tagged_output`) and re-keys (`send_rekey`, `open_rekey`).
+- `SentPayment::channel_key`, `ReceivedPayment::channel_key` and `MlKem1024ViewKey::self_channel_key`.
+- `@0xcurvy/rs-core-wasm`: `AccountSecret.spendSecret`, the `SpendSecret`, `NullifierKey` and `MlKem1024ChannelKey` classes, `MlKem1024ViewKey.selfChannelKey`, and `hashOwnershipDomainTags`, `hashOwnershipOwnerHash`, `hashOwnershipNoteId` and `hashOwnershipDeliveredNote`.
+- `mlkem1024SendPayment` and the announcement scans return `channelKey`.
+- C ABI: `curvy_account_secret_spend_secret`, `curvy_spend_secret_*`, `curvy_nullifier_key_*`, `curvy_hash_ownership_*`, `curvy_mlkem1024_channel_key_*` and `curvy_mlkem1024_view_key_self_channel_key`.
+- C ABI: `curvy_mlkem1024_send_payment` writes the channel key to `out_channel_key`; announcement scans list each match's channel key.
+- Leakage cases `spend_secret`, `nullifier`, `delivered_note` and `channel_tagged_output`.
 
 ## [0.1.5] - 2026-11-05
 

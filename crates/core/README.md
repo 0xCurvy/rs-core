@@ -58,6 +58,8 @@ BIP-39 seed, passphrase or BIP-32 derivation. `export_for_device_copy` hands out
 the secret bytes; the caller must erase every copy after use.
 `mlkem1024_view_key_seed(key_version)` derives the 64-byte ML-KEM-1024 view key
 seed `d ‖ z` (FIPS 203), which the phrase restores for every version.
+`spend_secret()` derives the account's 240-bit spend secret, which has no key
+version.
 
 ```rust
 use curvy_core::account_secret::AccountSecret;
@@ -107,6 +109,78 @@ and token id and compare it with the note id on chain. Scan on the user's own
 device, and let nothing observable outside the device depend on a single
 announcement before its note is confirmed. The module docs give the wire
 formats and every derivation.
+
+## ML-KEM-1024 channels
+
+An announcement opens a channel between payer and recipient:
+`SentPayment::channel_key` and `ReceivedPayment::channel_key` hold the same
+`ChannelKey`. Each later payment is a 24-byte tagged output at a payment index
+counted from 0; the recipient keeps the next lookup tags of each channel and
+opens the tagged output whose tag it finds. A re-key at an index carries that
+index's lookup tag in front of an announcement and replaces the channel key on
+both sides. `MlKem1024ViewKey::self_channel_key` is a channel for the account's
+own outputs.
+
+```rust
+use curvy_core::account_secret::AccountSecret;
+use curvy_core::mlkem_delivery::{MlKem1024ViewKey, PaymentOutput, send_payment};
+
+let (secret, _origin) = AccountSecret::generate()?;
+let view_key = MlKem1024ViewKey::from_account_secret(&secret, 0);
+let first = send_payment(view_key.view_public_key(), &[PaymentOutput { amount: 5, token_id: 1 }])?;
+let received = view_key.scan_announcement(&first.announcement)?.expect("addressed");
+
+let payer = first.channel_key;
+let recipient = received.channel_key;
+let window = recipient.lookup_tags(0, 16);
+
+let sent = payer.send_tagged_output(0, &PaymentOutput { amount: 7, token_id: 1 })?;
+let index = window.iter().position(|tag| sent.tagged_output.starts_with(tag)).unwrap() as u32;
+let output = recipient.open_tagged_output(index, &sent.tagged_output).unwrap();
+assert_eq!(output.amount, 7);
+
+let rekey = payer.send_rekey(1, view_key.view_public_key(), &[PaymentOutput { amount: 9, token_id: 1 }])?;
+let opened = recipient.open_rekey(&view_key, 1, &rekey.rekey)?.unwrap();
+assert_eq!(opened.channel_key, rekey.channel_key);
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+Opened tagged outputs and re-keys are candidates like scan results: confirm the
+note id on chain.
+
+## Hash note ownership
+
+`hash_ownership` owns notes by `pkHash = Poseidon(SK_DOMAIN, sk)` over BN254.
+`SpendSecret` holds `sk`, `NullifierKey` holds `nk = Poseidon(NK_DOMAIN, sk)`;
+both are erased on drop. `owner_hash` and `note_id` build a note's commitments,
+and `delivered_note` reads a delivery's 240-bit note secret as `sharedSecret`
+and returns the owner hash and note id to compare with the chain.
+
+```rust
+use curvy_core::account_secret::AccountSecret;
+use curvy_core::field::Fr;
+use curvy_core::hash_ownership::{SpendSecret, delivered_note};
+use curvy_core::mlkem_delivery::{MlKem1024ViewKey, PaymentOutput, send_payment};
+
+let (secret, _origin) = AccountSecret::generate()?;
+let spend_secret = SpendSecret::from_account_secret(&secret);
+let pk_hash = spend_secret.pk_hash(); // published with the view public key
+let view_key = MlKem1024ViewKey::from_account_secret(&secret, 0);
+
+let token = Fr::from(1_u64);
+let sent = send_payment(view_key.view_public_key(), &[PaymentOutput { amount: 5, token_id: 1 }])?;
+let payer_note = delivered_note(pk_hash, &sent.note_secrets[0], 5, token)?;
+
+let received = view_key.scan_announcement(&sent.announcement)?.expect("addressed");
+let output = &received.outputs[0];
+let note = delivered_note(pk_hash, &output.note_secret, output.amount, token)?;
+assert_eq!(note.note_id, payer_note.note_id); // compare with the note id on chain
+let _nullifier = spend_secret.nullifier_key().nullifier(note.note_id);
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+Domain tags are `SHA-256(label) mod r` of fixed labels (`hash_ownership::domain_tag`
+gives them in any prime field). The `token` field element is the caller's.
 
 ## Features
 
