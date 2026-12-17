@@ -15,7 +15,9 @@ ark-ff.workspace = true
 ark-groth16 = { workspace = true, optional = true }
 # Keep the direct Poseidon schedule as this package's baseline. The
 # `poseidon-optimized` benchmark feature turns the production default back on.
-curvy-core = { path = "../../crates/core", default-features = false }
+# `poseidon-bls12-381` provides the BLS12-381 field and Poseidon the generator
+# and the schedule benchmarks use.
+curvy-core = { path = "../../crates/core", default-features = false, features = ["poseidon-bls12-381"] }
 curvy-prover = { path = "../../crates/prover", features = ["bench"] }
 curvy-witness = { path = "../../crates/witness", features = ["sage", "signet-v2"] }
 rayon.workspace = true

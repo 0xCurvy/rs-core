@@ -58,7 +58,12 @@ jobs:
       - run: cargo test --locked -p curvy-ffi
       # The C library's optional SIGNET v2 decoder, which the default build refuses.
       - run: cargo test --locked -p curvy-ffi --features signet-v2
-      - run: scripts/build.sh wasm-nodejs
+      - name: Compile curvy.h as C11 and C++17
+        run: |
+          cc -std=c11 -Wall -Wextra -Werror -pedantic -fsyntax-only -x c bindings/ffi/include/curvy.h
+          c++ -std=c++17 -Wall -Wextra -Werror -pedantic -fsyntax-only -x c++ bindings/ffi/include/curvy.h
+      # The parity check compares both curves with the WASM module.
+      - run: scripts/build.sh wasm-nodejs --bls12-381
       - run: scripts/check.sh ffi
 
   node-native:
@@ -168,6 +173,7 @@ jobs:
           toolchain: 1.99.0
           components: rustfmt
       - run: cargo fmt --all --check
+      # Fails when the committed BN254 or BLS12-381 optimized Poseidon tables are stale.
       - run: cargo run --locked -p curvy-benchmarks --bin generate_poseidon_optimized -- --check
       # The unrolled 9x29 kernels of the opt-in WASM SIMD features are generated.
       - run: scripts/check.sh kernels
@@ -228,6 +234,7 @@ jobs:
           cargo --version
           cargo check --locked -p curvy-core -p curvy-witness -p curvy-prover --all-features --all-targets
           cargo check --locked -p curvy-wasm --target wasm32-unknown-unknown
+          cargo check --locked -p curvy-wasm --target wasm32-unknown-unknown --features bls12-381
           cargo test --locked -p curvy-core -p curvy-witness -p curvy-prover --features curvy-prover/parallel
 
   # Every test and clippy feature set, split across runners. Each entry runs its
@@ -318,9 +325,16 @@ jobs:
               cargo test -p curvy-prover --features bls12-381 --all-targets --locked
               cargo test -p curvy-prover --features bls12-381,parallel,compact-matrix,zkey-single-pass --all-targets --locked
               cargo test -p curvy-prover --features bls12-381,parallel,sparrow,compact-zkey --all-targets --locked
+              # The 4264-constraint circuit (batch-affine MSM sizes) proves in the
+              # line above on the parallel assembly and here on the serial one.
+              cargo test -p curvy-prover --features bls12-381,compact-zkey --test bls12_381_large --locked
               cargo test -p curvy-witness --features bls12-381,sage,signet-v2 --locked
-              cargo test -p curvy-core --features jubjub --locked
-              cargo test -p curvy-core --no-default-features --features jubjub --locked
+              # `bls12-381` runs the BLS12-381 protocol tests and the Poseidon golden
+              # vectors and differential tests on the optimized schedule and, without
+              # default features, on the direct one.
+              cargo test -p curvy-core --features bls12-381 --locked
+              cargo test -p curvy-core --no-default-features --features bls12-381 --locked
+              cargo test -p curvy-core --features parallel,bls12-381 --locked
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1
@@ -334,9 +348,9 @@ jobs:
       - shell: bash --noprofile --norc -xeo pipefail {0}
         run: ${{ matrix.run }}
 
-  # Full differential gate for the generated Poseidon schedule: 10,000
-  # deterministic random inputs per arity against the direct reference. It is
-  # #[ignore]d in ordinary test runs because of its cost.
+  # Full differential gate for the generated Poseidon schedules, BN254 and
+  # BLS12-381: 10,000 deterministic random inputs per arity against the direct
+  # reference. Each is #[ignore]d in ordinary test runs because of its cost.
   poseidon-gate:
     name: Poseidon 160k gate
     runs-on: ubuntu-latest
@@ -353,21 +367,56 @@ jobs:
             poseidon::optimized_tests::optimized_schedule_matches_160k_reference_cases | tee poseidon-gate.log
           # A renamed test would otherwise "pass" with zero tests run.
           grep -q '^test result: ok\. 1 passed' poseidon-gate.log
+      - name: Optimized BLS12-381 Poseidon matches the reference on 160k cases
+        shell: bash
+        run: |
+          cargo test -p curvy-core --release --locked --lib --features poseidon-bls12-381 -- --ignored --exact \
+            poseidon_bls12_381::tests::optimized_tests::optimized_schedule_matches_160k_reference_cases | tee poseidon-bls12-381-gate.log
+          grep -q '^test result: ok\. 1 passed' poseidon-bls12-381-gate.log
 
   wasm-portable:
     name: Portable WASM
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
+    env:
+      # snarkjs verifies every proof the checks make, in addition to the prover's
+      # own verification.
+      CURVY_REQUIRE_SNARKJS: "1"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1
         with:
           toolchain: 1.99.0
           target: wasm32-unknown-unknown
+          components: clippy
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
+      - run: npm ci --prefix tools/artifacts --ignore-scripts
       - run: scripts/check.sh js
+      # The portable classes, with and without BLS12-381 and SPARROW.
+      - name: Lint the portable WASM features
+        run: |
+          for features in \
+            std,wasm \
+            std,wasm,sparrow \
+            std,wasm,sparrow,bls12-381 \
+            std,wasm,sparrow,bls12-381,compact-zkey,signet-v2 \
+            std,wasm,parallel,sparrow,bls12-381 \
+            std,wasm,bls12-381; do
+            cargo clippy --locked --target wasm32-unknown-unknown -p curvy-prover --all-targets \
+              --no-default-features --features "$features" -- -D warnings
+          done
+      # The streaming prover classes are one generic session over each curve; its
+      # tests run natively, since the wasm-bindgen wrappers only delegate to it.
+      - name: Lint the core WASM exports
+        run: |
+          cargo clippy --locked --target wasm32-unknown-unknown -p curvy-wasm -- -D warnings
+          cargo clippy --locked --target wasm32-unknown-unknown -p curvy-wasm --features bls12-381 -- -D warnings
+      - name: Test the streaming prover session over both curves
+        run: |
+          cargo test --locked -p curvy-prover --lib --features wasm,sparrow wasm_api
+          cargo test --locked -p curvy-prover --lib --features wasm,sparrow,bls12-381 wasm_api
       - run: cargo install wasm-bindgen-cli --version 0.2.126 --locked
       - run: scripts/build.sh wasm-nodejs
       - name: Check production prover bindings exclude SPARROW and SAGE
@@ -387,7 +436,24 @@ jobs:
       - name: Check opt-in SPARROW and SAGE bindings
         run: |
           node -e 'const wasm = require("./crates/prover/pkg-node/curvy_prover.js"); const streaming = wasm.WasmStreamingProver; if (typeof wasm.WasmResidentProver !== "function" || typeof streaming !== "function" || typeof wasm.sageCacheVersion !== "function" || typeof streaming.fromSignetWithConfig !== "function" || typeof streaming.prototype.compiledSageProgram !== "function" || wasm.benchSha256 !== undefined) process.exit(1)'
-      - run: scripts/check.sh wasm --signet-v2
+      # The streaming prover joins the proof checks: chunked authentication,
+      # framed, one-shot and manifest proofs, and the SAGE program round trip.
+      - run: scripts/check.sh wasm --sparrow
+      # BLS12-381 next to BN254, as the npm package ships it: every class of both
+      # curves proves its fixture, a proof of each is verified by snarkjs, and each
+      # curve refuses the other's artifacts.
+      - run: scripts/build.sh wasm-nodejs --sparrow --compact-zkey --bls12-381
+      - name: Check BLS12-381 and SPARROW bindings
+        run: |
+          node -e 'const wasm = require("./crates/prover/pkg-node/curvy_prover.js"); const names = ["WasmWitnessGraph", "WasmProver", "WasmResidentProver", "WasmStreamingProver", "WasmBls12381WitnessGraph", "WasmBls12381Prover", "WasmBls12381ResidentProver", "WasmBls12381StreamingProver"]; for (const name of names) if (typeof wasm[name] !== "function") { console.error("missing " + name); process.exit(1); } if (typeof wasm.WasmBls12381StreamingProver.fromSignetWithConfig !== "function" || typeof wasm.WasmBls12381StreamingProver.prototype.beginOneShotManifestProof !== "function") process.exit(1)'
+      - run: scripts/check.sh wasm --sparrow --compact-zkey --bls12-381
+      # BLS12-381 without SPARROW: the three prover classes, no streaming class,
+      # and SIGNET v2 graphs refused.
+      - run: scripts/build.sh wasm-nodejs --bls12-381
+      - name: Check BLS12-381 bindings without SPARROW
+        run: |
+          node -e 'const wasm = require("./crates/prover/pkg-node/curvy_prover.js"); if (typeof wasm.WasmBls12381Prover !== "function" || typeof wasm.WasmBls12381ResidentProver !== "function" || typeof wasm.WasmBls12381WitnessGraph !== "function" || wasm.WasmBls12381StreamingProver !== undefined || wasm.WasmStreamingProver !== undefined) process.exit(1)'
+      - run: scripts/check.sh wasm --bls12-381
       # The browser package (scripts/build.sh wasm-web) is built and proved by
       # the wasm-browser job below.
       - run: scripts/build.sh wasm-bundler
@@ -396,11 +462,13 @@ jobs:
   # SPARROW and the development-only self-tests: codegen guard, differential
   # self-tests, a time-bounded randomized stress run against arkworks (the
   # kernels are wasm32-only, so cargo-fuzz cannot reach them), a relative
-  # speed gate, and a real proof.
+  # speed gate, and a real proof. The BN254 build and the build with
+  # `--bls12-381` (BLS12-381 kernels next to BN254's) each run them, and each
+  # package is proved with the Node proof checks.
   wasm-simd:
     name: WASM SIMD self-tests, stress, codegen and speed
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 50
     env:
       WASM_TOOLS_VERSION: 1.260.0
       WASM_TOOLS_SHA256: 2112785b5cf397dc348002988ce65c4db48fea728543eb18e4df21f674c7fcdc
@@ -415,16 +483,23 @@ jobs:
         with:
           node-version: 22
       # The SIMD modules compile only for wasm32 with simd128, so the native
-      # clippy runs above never see them.
+      # clippy runs above never see them. The first two feature sets are the
+      # shipped `--simd` builds (no SPARROW, no self-tests).
       - name: Lint the SIMD features for wasm32
         env:
           RUSTFLAGS: -C target-feature=+simd128,+bulk-memory
         run: |
           for features in \
+            std,wasm,wasm-simd-msm,wasm-simd-fft \
+            std,wasm,wasm-simd-msm,wasm-simd-fft,bls12-381 \
             std,wasm,sparrow,wasm-simd-msm,wasm-simd-fft \
             std,wasm,parallel,sparrow,wasm-simd-msm,wasm-simd-fft \
             std,wasm,sparrow,wasm-simd-msm,wasm-simd-fft,wasm-simd-selftest \
-            std,wasm,parallel,sparrow,wasm-simd-msm,wasm-simd-fft,wasm-simd-selftest; do
+            std,wasm,parallel,sparrow,wasm-simd-msm,wasm-simd-fft,wasm-simd-selftest \
+            std,wasm,sparrow,wasm-simd-msm,wasm-simd-fft,bls12-381 \
+            std,wasm,parallel,sparrow,wasm-simd-msm,wasm-simd-fft,bls12-381 \
+            std,wasm,sparrow,wasm-simd-msm,wasm-simd-fft,wasm-simd-selftest,bls12-381 \
+            std,wasm,parallel,sparrow,wasm-simd-msm,wasm-simd-fft,wasm-simd-selftest,bls12-381; do
             cargo clippy --locked --target wasm32-unknown-unknown -p curvy-prover --all-targets \
               --no-default-features --features "$features" -- -D warnings
           done
@@ -446,14 +521,45 @@ jobs:
       # process: a ratio, so the runner's speed does not matter.
       - name: SIMD MSM speed gate
         run: scripts/check.sh simd --seeds 0 --bench-rounds 7 --min-speedup 1.4
-      - run: scripts/check.sh wasm --signet-v2
+      - run: scripts/check.sh wasm --sparrow
+      # BLS12-381: the same build with `--bls12-381`, in its own package
+      # directory; its self-tests cover BN254 and BLS12-381. `--compact-zkey` is
+      # there for the proof check: the 4264-constraint circuit's key
+      # (testdata/bls12-381/large.czkey) is a compact zkey, and its queries are
+      # the first in a proof large enough for the SIMD MSM and FFT.
+      - name: Build the BLS12-381 SIMD self-test package
+        env:
+          CURVY_WASM_OUT_DIR: target/wasm-simd-bls
+        run: scripts/build.sh wasm-nodejs --sparrow --simd --simd-selftest --bls12-381 --compact-zkey
+      - run: scripts/check.sh simd-codegen --expect msm,fft,bls12-381
+      - run: >-
+          scripts/check.sh simd --pkg target/wasm-simd-bls/prover/pkg-node
+          --expect msm,sparrow,fft,bls12-381 --seeds 2 --stress 60 --bench-rounds 0
+      - name: SIMD BLS12-381 MSM speed gate
+        run: >-
+          scripts/check.sh simd --pkg target/wasm-simd-bls/prover/pkg-node
+          --expect msm,sparrow,fft,bls12-381 --seeds 0 --bench-rounds 7
+          --min-speedup 1.4 --min-speedup-bls 1.3
+      # snarkjs verifies every proof, the large circuit's among them.
+      - run: npm ci --prefix tools/artifacts --ignore-scripts
+      - name: Prove with the BLS12-381 SIMD package
+        env:
+          CURVY_WASM_OUT_DIR: target/wasm-simd-bls
+          CURVY_REQUIRE_SNARKJS: "1"
+        run: scripts/check.sh wasm --sparrow --compact-zkey --bls12-381
 
   # Build every browser configuration that ships in @0xcurvy/rs-core-wasm with
   # the exact release command (release.yml.disabled and scripts/build.sh npm both
-  # use npm-web and npm-web-threads, with SIGNET v2 and compact zkeys) and prove
-  # with it in Chromium, Firefox and WebKit, from a SIGNET v2 graph and a compact
-  # zkey as well. compact-matrix and SIMD are opt-in variants kept proven
-  # alongside in Chromium and Firefox; they must refuse both.
+  # use npm-web and npm-web-threads, with SPARROW, BLS12-381 and compact zkeys) and
+  # prove with it in Chromium, Firefox and WebKit: BN254 and BLS12-381 through the
+  # witness graph, prover, resident prover (SIGNET v1 and v2 graphs, raw and
+  # compact zkeys) and streaming prover (chunked authentication, framed,
+  # one-shot and manifest proofs, the SAGE cache), each proof verified by
+  # snarkjs. compact-matrix and SIMD are opt-in variants kept proven
+  # alongside in Chromium and Firefox; they must refuse what they lack and must
+  # not export the classes they lack: the streaming classes, and for
+  # compact-matrix the BLS12-381 classes. The SIMD variants are built with
+  # BLS12-381, so its kernels run threaded and in browsers.
   wasm-browser:
     name: Browser WASM proof (${{ matrix.name }})
     # The image the browser proofs run on; keep it one Playwright
@@ -470,7 +576,7 @@ jobs:
             components: rust-src
             build: scripts/build.sh npm-web-threads
             mode: threaded
-            check-options: --signet-v2 --compact-zkey
+            check-options: --sparrow --compact-zkey --bls12-381
             # Playwright's WebKit must include the fix for WebKit bug 303387,
             # as 1.64.1's does.
             engines: chromium,firefox,webkit
@@ -486,27 +592,34 @@ jobs:
             components: ""
             build: scripts/build.sh npm-web
             mode: portable
-            check-options: --signet-v2 --compact-zkey
+            check-options: --sparrow --compact-zkey --bls12-381
             engines: chromium,firefox,webkit
             artifact: wasm-web
             artifact-dir: pkg-web
-          # Opt-in SIMD MSM + FFT (prototype). The self-test build adds SPARROW
-          # and the development-only self-tests; the proof check runs on the
-          # --simd build as it would ship, which must not export them.
+          # Opt-in SIMD MSM + FFT (prototype) with BLS12-381, so both curves'
+          # kernels are self-tested and prove in the browser (threaded: on
+          # Rayon workers). The self-test build adds SPARROW and the
+          # development-only self-tests; the proof check runs on the --simd
+          # build as it would ship (BLS12-381 classes, no streaming classes),
+          # which must not export the self-tests. The proved builds add compact
+          # zkeys, so the 4264-constraint circuit, whose queries exceed the SIMD
+          # kernels' thresholds, proves with them.
           - name: threaded SIMD
             toolchain: nightly-2026-08-15
             components: rust-src
-            selftest-build: scripts/build.sh wasm-web-threads --sparrow --simd --simd-selftest
-            build: scripts/build.sh wasm-web-threads --simd
+            selftest-build: scripts/build.sh wasm-web-threads --sparrow --simd --simd-selftest --bls12-381
+            build: scripts/build.sh wasm-web-threads --simd --bls12-381 --compact-zkey
             mode: threaded
+            check-options: --compact-zkey --bls12-381
             simd: true
             package-dir: pkg-web-threads
           - name: portable SIMD
             toolchain: 1.99.0
             components: ""
-            selftest-build: scripts/build.sh wasm-web --sparrow --simd --simd-selftest
-            build: scripts/build.sh wasm-web --simd
+            selftest-build: scripts/build.sh wasm-web --sparrow --simd --simd-selftest --bls12-381
+            build: scripts/build.sh wasm-web --simd --bls12-381 --compact-zkey
             mode: portable
+            check-options: --compact-zkey --bls12-381
             simd: true
             package-dir: pkg-web
     env:
@@ -550,16 +663,16 @@ jobs:
           CURVY_WASM_OPT: "0"
       # Checks the cargo output of the build just made (it keeps function names).
       - if: matrix.selftest-build
-        run: scripts/check.sh simd-codegen
+        run: scripts/check.sh simd-codegen --expect msm,fft,bls12-381
       - run: ${{ matrix.build }}
         env:
           CURVY_WASM_OPT: required
       - if: matrix.simd
-        run: scripts/check.sh simd-codegen
+        run: scripts/check.sh simd-codegen --expect msm,fft,bls12-381
       - name: Check SIMD builds exclude the self-tests
         if: matrix.simd
         run: |
-          if grep -Eq 'simd(Msm|Sparrow|Fft)?SelfTest|simd(Field|Msm|Fft)Stress|SimdMsmBench' "crates/prover/${{ matrix.package-dir }}/curvy_prover.js"; then
+          if grep -Eq 'simd(Msm|Sparrow|Fft)?SelfTest|simd(Field|Msm|Fft)Stress|Simd(Msm|Fft)Bench' "crates/prover/${{ matrix.package-dir }}/curvy_prover.js"; then
             echo "::error::the --simd build exports wasm-simd-selftest functions"
             exit 1
           fi
@@ -569,19 +682,23 @@ jobs:
           cache: npm
           cache-dependency-path: tools/browser/package-lock.json
       - run: npm ci --prefix tools/browser --ignore-scripts
+      # snarkjs, which verifies the proofs the browsers return.
+      - run: npm ci --prefix tools/artifacts --ignore-scripts
       - run: >-
           npx --prefix tools/browser playwright install --with-deps chromium firefox
           ${{ contains(matrix.engines, 'webkit') && 'webkit' || '' }}
       # Self-tests and a short stress run in Chromium (threaded: two Rayon
-      # workers). The MSM speed gate runs under Node in the wasm-simd job;
-      # here it is reported only.
+      # workers), for BN254 and BLS12-381. The MSM speed gate runs under Node
+      # in the wasm-simd job; here it is reported only.
       - if: matrix.selftest-build
         run: >-
           scripts/check.sh simd --engine chromium --mode ${{ matrix.mode }}
-          --pkg "$SIMD_SELFTEST_DIR/prover/${{ matrix.package-dir }}" --stress 30 --min-speedup 0
+          --pkg "$SIMD_SELFTEST_DIR/prover/${{ matrix.package-dir }}"
+          --expect msm,sparrow,fft,bls12-381 --stress 30 --min-speedup 0
       - run: scripts/check.sh browser ${{ matrix.mode }} ${{ matrix.check-options }}
         env:
           CURVY_BROWSER_ENGINES: ${{ matrix.engines || 'chromium,firefox' }}
+          CURVY_REQUIRE_SNARKJS: "1"
       # Hand the proved release builds to the npm-package job.
       - if: matrix.artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -595,8 +712,9 @@ jobs:
           retention-days: 3
 
   # Assemble, pack, install, and smoke-test the npm tarball exactly as the
-  # release workflow does, from the builds proved above. The smoke test runs a
-  # real proof through the packed portable prover entry.
+  # release workflow does, from the builds proved above. The smoke test runs the
+  # proof suite, BN254 and BLS12-381 through every class, through the packed
+  # portable prover entry, and checks that the threaded entries declare them.
   npm-package:
     name: npm package (pack and smoke)
     needs: wasm-browser
@@ -615,12 +733,16 @@ jobs:
         with:
           name: wasm-web-threads
           path: crates
+      # snarkjs verifies the proofs the packed package makes.
+      - run: npm ci --prefix tools/artifacts --ignore-scripts
       - run: scripts/check.sh npm
+        env:
+          CURVY_REQUIRE_SNARKJS: "1"
 
   parser-fuzz:
     name: Authenticated parser fuzz smoke tests
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1
@@ -635,16 +757,23 @@ jobs:
       - run: CARGO_NET_OFFLINE=true cargo +nightly-2026-08-15 fuzz build --no-default-features
       - run: CARGO_NET_OFFLINE=true cargo +nightly-2026-08-15 fuzz build
       - run: git diff --exit-code -- fuzz/Cargo.lock
+      # The BLS12-381 seeds derive from the committed fixtures; regenerating them
+      # must neither change nor add a file.
+      - run: CARGO_NET_OFFLINE=true cargo +nightly-2026-08-15 run --locked --manifest-path fuzz/Cargo.toml --example bls12_381_seeds
+      - run: test -z "$(git status --porcelain -- fuzz/corpus)"
       - name: Exercise parsers after digest authentication
         run: |
-          for target in graph sage prover_formats bls12_381_formats input_json compact_zkey signet_parity signet_transcode; do
+          for target in \
+            graph sage prover_formats compact_zkey input_json signet_parity signet_transcode \
+            bls12_381_formats bls12_381_compact_zkey bls12_381_sage bls12_381_input_json \
+            bls12_381_signet_parity bls12_381_signet_transcode; do
             CARGO_NET_OFFLINE=true cargo +nightly-2026-08-15 fuzz run "$target" -- -max_total_time=45 -timeout=10 -rss_limit_mb=1024 -max_len=65536
           done
-      # prover_formats and bls12_381_formats reach the zkey matrix parsers. Each
-      # starts from the corpus the compact run above just grew.
+      # prover_formats, bls12_381_formats and bls12_381_compact_zkey reach the zkey
+      # matrix parsers. Each starts from the corpus the compact run above just grew.
       - name: Exercise the nested zkey matrix parser
         run: |
-          for target in prover_formats bls12_381_formats; do
+          for target in prover_formats bls12_381_formats bls12_381_compact_zkey; do
             CARGO_NET_OFFLINE=true cargo +nightly-2026-08-15 fuzz run --no-default-features "$target" -- -max_total_time=45 -timeout=10 -rss_limit_mb=1024 -max_len=65536
           done
 

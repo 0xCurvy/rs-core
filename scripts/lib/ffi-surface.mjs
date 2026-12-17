@@ -1,8 +1,13 @@
 import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 
+// The package root the builds wrote to: CURVY_WASM_OUT_DIR, as for
+// scripts/build.sh and scripts/check.sh, else crates. It must hold a build with
+// --bls12-381, whose exports include the BLS12-381 functions and classes.
+const packages = resolve(process.env.CURVY_WASM_OUT_DIR ?? "crates");
 const wasmDeclarations = [
-  "crates/wasm/pkg-node/curvy_wasm.d.ts",
-  "crates/prover/pkg-node/curvy_prover.d.ts",
+  resolve(packages, "wasm/pkg-node/curvy_wasm.d.ts"),
+  resolve(packages, "prover/pkg-node/curvy_prover.d.ts"),
 ]
   .map((file) => readFileSync(file, "utf8"))
   .join("\n");
@@ -38,6 +43,29 @@ const required = {
     verifyScalarSignature: "curvy_verify_scalar_signature",
     version: "curvy_version",
     viewerScan: "curvy_viewer_scan",
+    bls12381BindCalldata: "curvy_bls12_381_bind_calldata",
+    bls12381DecodeEphemeralKey: "curvy_bls12_381_decode_ephemeral_key",
+    bls12381DecryptAmountToken: "curvy_bls12_381_decrypt_amount_token",
+    bls12381EncodeEphemeralKey: "curvy_bls12_381_encode_ephemeral_key",
+    bls12381EncryptAmountToken: "curvy_bls12_381_encrypt_amount_token",
+    bls12381GetMeta: "curvy_bls12_381_get_meta",
+    bls12381IsValidG1Point: "curvy_bls12_381_is_valid_g1_point",
+    bls12381NewMeta: "curvy_bls12_381_new_meta",
+    bls12381NoteId: "curvy_bls12_381_note_id",
+    bls12381Nullifier: "curvy_bls12_381_nullifier",
+    bls12381OwnerHash: "curvy_bls12_381_owner_hash",
+    bls12381PaddingAnnouncement: "curvy_bls12_381_padding_announcement",
+    bls12381Poseidon: "curvy_bls12_381_poseidon",
+    bls12381PubFromPrivateKey: "curvy_bls12_381_pub_from_private_key",
+    bls12381PubFromScalar: "curvy_bls12_381_pub_from_scalar",
+    bls12381Scan: "curvy_bls12_381_scan",
+    bls12381Send: "curvy_bls12_381_send",
+    bls12381SharedSecret: "curvy_bls12_381_shared_secret",
+    bls12381Sign: "curvy_bls12_381_sign",
+    bls12381SignWithScalar: "curvy_bls12_381_sign_with_scalar",
+    bls12381VerifyMerkleProof: "curvy_bls12_381_verify_merkle_proof",
+    bls12381VerifySignature: "curvy_bls12_381_verify_signature",
+    bls12381ViewerScan: "curvy_bls12_381_viewer_scan",
   },
   classes: {
     BoundPendingCommitment: {
@@ -200,6 +228,167 @@ const required = {
       calculatePacked: "curvy_witness_graph_calculate_packed",
       assignmentSize: "curvy_witness_graph_assignment_size",
     },
+    Bls12381BoundPendingCommitment: {
+      free: "curvy_bls12_381_merkle_build_bound_pending_commitment",
+      circuitInputJson: "curvy_bls12_381_merkle_build_bound_pending_commitment",
+      noteIds: "curvy_bls12_381_merkle_build_bound_pending_commitment",
+      newNotesRoot: "curvy_bls12_381_merkle_build_bound_pending_commitment",
+      newNoteIndex: "curvy_bls12_381_merkle_build_bound_pending_commitment",
+      commitment: "curvy_bls12_381_merkle_build_bound_pending_commitment",
+      y: "curvy_bls12_381_merkle_build_bound_pending_commitment",
+      x: "curvy_bls12_381_merkle_build_bound_pending_commitment",
+    },
+    Bls12381CalldataBinding: {
+      free: "curvy_bls12_381_bind_calldata",
+      commitment: "curvy_bls12_381_bind_calldata",
+      y: "curvy_bls12_381_bind_calldata",
+      x: "curvy_bls12_381_bind_calldata",
+    },
+    Bls12381SeedSigner: {
+      constructor: "curvy_bls12_381_seed_signer_new",
+      free: "curvy_bls12_381_seed_signer_free",
+      publicKey: "curvy_bls12_381_seed_signer_public_key",
+      sign: "curvy_bls12_381_seed_signer_sign",
+    },
+    Bls12381ScalarSigner: {
+      constructor: "curvy_bls12_381_scalar_signer_new",
+      free: "curvy_bls12_381_scalar_signer_free",
+      publicKey: "curvy_bls12_381_scalar_signer_public_key",
+      sign: "curvy_bls12_381_scalar_signer_sign",
+    },
+    Bls12381MerkleTree: {
+      constructor: "curvy_bls12_381_merkle_new",
+      free: "curvy_bls12_381_merkle_free",
+      fromLeaves: "curvy_bls12_381_merkle_from_leaves",
+      getIndex: "curvy_bls12_381_merkle_get_index",
+      insert: "curvy_bls12_381_merkle_insert",
+      insertMany: "curvy_bls12_381_merkle_insert_many",
+      leaves: "curvy_bls12_381_merkle_leaves",
+      proof: "curvy_bls12_381_merkle_proof",
+      proofAt: "curvy_bls12_381_merkle_proof_at",
+      root: "curvy_bls12_381_merkle_root",
+      truncate: "curvy_bls12_381_merkle_truncate",
+      buildBoundPendingCommitment: "curvy_bls12_381_merkle_build_bound_pending_commitment",
+      nextLeafFrontier: "curvy_bls12_381_merkle_next_leaf_frontier",
+      depth: "curvy_bls12_381_merkle_depth",
+      leafCount: "curvy_bls12_381_merkle_leaf_count",
+    },
+    Bls12381NotesFrontier: {
+      constructor: "curvy_bls12_381_frontier_new",
+      free: "curvy_bls12_381_frontier_free",
+      append: "curvy_bls12_381_frontier_append",
+      appendMany: "curvy_bls12_381_frontier_append_many",
+      production: "curvy_bls12_381_frontier_production",
+      restore: "curvy_bls12_381_frontier_restore",
+      root: "curvy_bls12_381_frontier_root",
+      snapshot: "curvy_bls12_381_frontier_snapshot",
+      buildBoundPendingCommitment: "curvy_bls12_381_frontier_build_bound_pending_commitment",
+      nextLeafFrontier: "curvy_bls12_381_frontier_next_leaf_frontier",
+      depth: "curvy_bls12_381_frontier_depth",
+      leafCount: "curvy_bls12_381_frontier_leaf_count",
+      shardCount: "curvy_bls12_381_frontier_shard_count",
+      shardHeight: "curvy_bls12_381_frontier_shard_height",
+      shardSize: "curvy_bls12_381_frontier_shard_size",
+    },
+    Bls12381NotesFrontierAppend: {
+      free: "curvy_bls12_381_frontier_append",
+      completedShardIndex: "curvy_bls12_381_frontier_append",
+      completedShardRoot: "curvy_bls12_381_frontier_append",
+      hasCompletedShard: "curvy_bls12_381_frontier_append",
+      leafIndex: "curvy_bls12_381_frontier_append",
+    },
+    Bls12381NotesFrontierCompletedShard: {
+      free: "curvy_bls12_381_frontier_append_many",
+      root: "curvy_bls12_381_frontier_append_many",
+      shardIndex: "curvy_bls12_381_frontier_append_many",
+    },
+    Bls12381OrderedMerkleTree: {
+      constructor: "curvy_bls12_381_ordered_new",
+      free: "curvy_bls12_381_ordered_free",
+      fromLeaves: "curvy_bls12_381_ordered_from_leaves",
+      insert: "curvy_bls12_381_ordered_insert",
+      insertMany: "curvy_bls12_381_ordered_insert_many",
+      proofAt: "curvy_bls12_381_ordered_proof_at",
+      root: "curvy_bls12_381_ordered_root",
+      depth: "curvy_bls12_381_ordered_depth",
+      leafCount: "curvy_bls12_381_ordered_leaf_count",
+    },
+    Bls12381ScanMatch: {
+      free: "curvy_bls12_381_scan",
+      index: "curvy_bls12_381_scan",
+      spendingPrivKey: "curvy_bls12_381_scan",
+      spendingPubKey: "curvy_bls12_381_scan",
+    },
+    Bls12381ShardedInclusionProof: {
+      free: "curvy_bls12_381_proof_free",
+      index: "curvy_bls12_381_proof_index",
+      leaf: "curvy_bls12_381_proof_leaf",
+      root: "curvy_bls12_381_proof_root",
+      siblings: "curvy_bls12_381_proof_siblings",
+    },
+    Bls12381ShardedNotesTree: {
+      constructor: "curvy_bls12_381_sharded_new",
+      free: "curvy_bls12_381_sharded_free",
+      adoptFrozenWitness: "curvy_bls12_381_sharded_adopt_frozen_witness",
+      append: "curvy_bls12_381_sharded_append",
+      appendMany: "curvy_bls12_381_sharded_append_many",
+      completedShardRoot: "curvy_bls12_381_sharded_completed_shard_root",
+      completedShardRoots: "curvy_bls12_381_sharded_completed_shard_roots",
+      drainDirtyOwnedNotes: "curvy_bls12_381_sharded_drain_dirty_owned_notes",
+      liveLeaves: "curvy_bls12_381_sharded_live_leaves",
+      markOwned: "curvy_bls12_381_sharded_mark_owned",
+      ownedNotes: "curvy_bls12_381_sharded_owned_notes",
+      restore: "curvy_bls12_381_sharded_restore",
+      restoreParts: "curvy_bls12_381_sharded_restore_parts",
+      rewindLiveTo: "curvy_bls12_381_sharded_rewind_live_to",
+      root: "curvy_bls12_381_sharded_root",
+      snapshot: "curvy_bls12_381_sharded_snapshot",
+      unmarkOwned: "curvy_bls12_381_sharded_unmark_owned",
+      witness: "curvy_bls12_381_sharded_witness",
+      completedShardCount: "curvy_bls12_381_sharded_completed_shard_count",
+      depth: "curvy_bls12_381_sharded_depth",
+      leafCount: "curvy_bls12_381_sharded_leaf_count",
+      ownedNoteCount: "curvy_bls12_381_sharded_owned_note_count",
+      shardHeight: "curvy_bls12_381_sharded_shard_height",
+      shardSize: "curvy_bls12_381_sharded_shard_size",
+    },
+    Bls12381ShardedOwnedNoteWitness: {
+      free: "curvy_bls12_381_sharded_owned_notes",
+      frozen: "curvy_bls12_381_sharded_owned_notes",
+      leafIndex: "curvy_bls12_381_sharded_owned_notes",
+      noteId: "curvy_bls12_381_sharded_owned_notes",
+      withinShardSiblings: "curvy_bls12_381_sharded_owned_notes",
+    },
+    Bls12381ViewerMatch: {
+      free: "curvy_bls12_381_viewer_scan",
+      index: "curvy_bls12_381_viewer_scan",
+      spendingPubKey: "curvy_bls12_381_viewer_scan",
+    },
+    WasmBls12381ResidentProver: {
+      constructor: "curvy_bls12_381_resident_prover_new",
+      free: "curvy_bls12_381_resident_prover_free",
+      prove: "curvy_bls12_381_resident_prover_prove",
+      numConstraints: "curvy_bls12_381_resident_prover_num_constraints",
+      numPublic: "curvy_bls12_381_resident_prover_num_public",
+      mode: "curvy_bls12_381_resident_prover_mode",
+      profile: "curvy_bls12_381_resident_prover_profile",
+      verifyingKeyDigest: "curvy_bls12_381_resident_prover_verifying_key_digest",
+    },
+    WasmBls12381Prover: {
+      constructor: "curvy_bls12_381_prover_new",
+      free: "curvy_bls12_381_prover_free",
+      prove: "curvy_bls12_381_prover_prove",
+      numConstraints: "curvy_bls12_381_prover_num_constraints",
+      numPublic: "curvy_bls12_381_prover_num_public",
+      verifyingKeyDigest: "curvy_bls12_381_prover_verifying_key_digest",
+    },
+    WasmBls12381WitnessGraph: {
+      constructor: "curvy_bls12_381_witness_graph_new",
+      free: "curvy_bls12_381_witness_graph_free",
+      calculate: "curvy_bls12_381_witness_graph_calculate",
+      calculatePacked: "curvy_bls12_381_witness_graph_calculate_packed",
+      assignmentSize: "curvy_bls12_381_witness_graph_assignment_size",
+    },
   },
 };
 
@@ -220,9 +409,82 @@ const wasmClasses = new Map(
     return [match[1], members];
   }),
 );
-const ffiSymbols = new Set(
-  [...ffiHeader.matchAll(/\b(curvy_[a-z0-9_]+)\s*\(/g)].map((match) => match[1]),
-);
+
+// Functions of the C ABI that both curves share. None is deprecated.
+const curveIndependent = [
+  "curvy_bytes_free",
+  "curvy_init",
+  "curvy_is_valid_secp256k1_point",
+  "curvy_last_error",
+  "curvy_notes_shard_height",
+  "curvy_notes_shard_size",
+  "curvy_notes_tree_depth",
+  "curvy_notes_tree_version",
+  "curvy_sha256_bigint",
+  "curvy_string_free",
+  "curvy_version",
+];
+// Functions with no WASM counterpart.
+const cOnly = [
+  "curvy_bls12_381_resident_prover_new_compiled_sage",
+  "curvy_bls12_381_resident_prover_new_sage",
+  "curvy_resident_prover_new_compiled_sage",
+  "curvy_resident_prover_new_sage",
+];
+// The deprecation note of a BN254 function `curvy_<name>` is `removalNote`
+// followed by "; use curvy_bls12_381_<name>". The note of a key, signature,
+// signer, note-commitment, note-cipher or stealth function, listed here, is
+// `removalNote` alone.
+const removalNote = "BN254 is removed in a future release";
+const withoutReplacement = [
+  "curvy_decrypt_amount_token",
+  "curvy_encrypt_amount_token",
+  "curvy_ephemeral_pub_key",
+  "curvy_ephemeral_pub_key_bytes",
+  "curvy_get_meta",
+  "curvy_is_valid_bn254_point",
+  "curvy_new_meta",
+  "curvy_note_id",
+  "curvy_nullifier",
+  "curvy_owner_hash",
+  "curvy_pub_from_private_key",
+  "curvy_pub_from_scalar",
+  "curvy_scalar_signer_free",
+  "curvy_scalar_signer_new",
+  "curvy_scalar_signer_public_key",
+  "curvy_scalar_signer_sign",
+  "curvy_scan",
+  "curvy_seed_signer_free",
+  "curvy_seed_signer_new",
+  "curvy_seed_signer_public_key",
+  "curvy_seed_signer_sign",
+  "curvy_send",
+  "curvy_sign",
+  "curvy_sign_with_scalar",
+  "curvy_verify_scalar_signature",
+  "curvy_viewer_scan",
+];
+
+// The header without comments and preprocessor lines: its declarations, each
+// with its deprecation note, if any.
+const comments = /\/\*[\s\S]*?\*\/|\/\/[^\n]*/g;
+const noteTexts = [];
+const headerCode = ffiHeader
+  .replace(comments, "")
+  .split("\n")
+  .filter((line) => !line.startsWith("#"))
+  .join("\n")
+  .replace(/CURVY_DEPRECATED\("([^"]*)"\)/g, (_, note) => `CURVY_DEPRECATED(${noteTexts.push(note) - 1})`);
+const ffiFunctions = new Map();
+for (const statement of headerCode.split(";")) {
+  const declaration = statement.match(
+    /^\s*(?:extern "C" \{\s*)?(?:CURVY_DEPRECATED\((\d+)\)\s*)?[^()"]*?\b(curvy_[a-z0-9_]+)\s*\(/,
+  );
+  if (declaration) {
+    ffiFunctions.set(declaration[2], declaration[1] === undefined ? null : noteTexts[Number(declaration[1])]);
+  }
+}
+const ffiSymbols = new Set(ffiFunctions.keys());
 
 const errors = [];
 for (const name of wasmFunctions) {
@@ -251,6 +513,53 @@ for (const [className, members] of wasmClasses) {
   }
   for (const member of Object.keys(mappings)) {
     if (!members.has(member)) errors.push(`stale FFI class mapping: ${className}.${member}`);
+  }
+}
+
+// A comment of the header names only declared functions.
+const commentedNames = new Set(
+  [...ffiHeader.matchAll(comments)].flatMap(([comment]) => comment.match(/\bcurvy_[a-z0-9_]*/g) ?? []),
+);
+for (const name of commentedNames) {
+  if (!ffiSymbols.has(name)) errors.push(`header comment names an undeclared function: ${name}`);
+}
+
+// Every function is mapped to the WASM API, shared by both curves, or listed as
+// C-only; the lists name only declared functions.
+const mapped = new Set(Object.values(required.functions));
+for (const members of Object.values(required.classes)) {
+  for (const symbol of Object.values(members)) mapped.add(symbol);
+}
+for (const symbol of [...curveIndependent, ...cOnly]) {
+  if (!ffiSymbols.has(symbol)) errors.push(`stale FFI function list entry: ${symbol}`);
+}
+for (const symbol of ffiSymbols) {
+  if (!mapped.has(symbol) && !curveIndependent.includes(symbol) && !cOnly.includes(symbol)) {
+    errors.push(`FFI function covered by no rule: ${symbol}`);
+  }
+}
+for (const symbol of withoutReplacement) {
+  if (!ffiSymbols.has(symbol)) errors.push(`stale entry of the functions without a replacement: ${symbol}`);
+}
+
+// A BN254 function carries its deprecation note, and a replacement the note
+// names is declared; a BLS12-381 function and a shared one carry no note.
+const noteMarkers = noteTexts.length;
+const notes = [...ffiFunctions.values()].filter((note) => note !== null).length;
+if (noteMarkers !== notes) errors.push(`${noteMarkers - notes} CURVY_DEPRECATED markers do not precede a function`);
+for (const [symbol, note] of ffiFunctions) {
+  if (curveIndependent.includes(symbol) || symbol.startsWith("curvy_bls12_381_")) {
+    if (note !== null) errors.push(`${symbol} is deprecated: ${note}`);
+    continue;
+  }
+  const replacement = withoutReplacement.includes(symbol)
+    ? null
+    : `curvy_bls12_381_${symbol.slice("curvy_".length)}`;
+  const expected = replacement === null ? removalNote : `${removalNote}; use ${replacement}`;
+  if (note === null) errors.push(`BN254 function without a deprecation note: ${symbol}`);
+  else if (note !== expected) errors.push(`unexpected deprecation note on ${symbol}: ${note} (expected: ${expected})`);
+  if (replacement !== null && !ffiSymbols.has(replacement)) {
+    errors.push(`deprecation note of ${symbol} names an undeclared function: ${replacement}`);
   }
 }
 

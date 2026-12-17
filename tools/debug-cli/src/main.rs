@@ -11,6 +11,10 @@
 //!
 //! Blank lines and `#` comments are ignored in piped scripts. Use `rlwrap` for
 //! line editing and history.
+//!
+//! Every command runs over BN254, which is deprecated and removed in a future
+//! release. `prove` prints a deprecation warning to stderr.
+#![allow(deprecated)]
 
 use std::env;
 use std::io::{self, BufRead, IsTerminal, Write};
@@ -907,6 +911,18 @@ fn cmd_pending_demo(session: &Session, id_args: &[&str]) -> Result<(), String> {
 
 // Proving
 
+/// Prints the BN254 deprecation warning, once per process.
+fn warn_bn254() {
+    static WARNED: std::sync::Once = std::sync::Once::new();
+    WARNED.call_once(|| {
+        // A closed stderr does not stop the command.
+        let _ = writeln!(
+            std::io::stderr(),
+            "warning: BN254 is deprecated and is removed in a future release"
+        );
+    });
+}
+
 fn cmd_prove(rest: &[&str]) -> Result<(), String> {
     let ["demo", args @ ..] = rest else {
         return Err(
@@ -919,6 +935,7 @@ fn cmd_prove(rest: &[&str]) -> Result<(), String> {
         [a, b] => (fr_to_dec(&parse_fr("a", a)?), fr_to_dec(&parse_fr("b", b)?)),
         _ => return Err("usage: prove demo [a] [b]".to_owned()),
     };
+    warn_bn254();
 
     let graph = multiplier_graph();
     let graph_sha256 = sha256_hex(&graph);

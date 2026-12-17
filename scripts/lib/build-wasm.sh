@@ -15,8 +15,13 @@
 #   --bench          development-only arithmetic kernels (implies --sparrow)
 #   --compact-matrix the compact constraint representation
 #   --compact-zkey   accept compact zkeys (`.czkey`) next to raw ones
-#   --bls12-381      the BLS12-381 prover classes (`WasmBls12381Prover`,
-#                    `WasmBls12381ResidentProver`, `WasmBls12381WitnessGraph`)
+#   --bls12-381      the BLS12-381 exports of both modules: the `bls12381*`
+#                    functions and `Bls12381*` classes of curvy-wasm (cargo
+#                    feature `curvy-wasm/bls12-381`, which adds the BLS12-381
+#                    Poseidon tables to the core module), and the prover classes
+#                    `WasmBls12381Prover`, `WasmBls12381ResidentProver`,
+#                    `WasmBls12381WitnessGraph` and, with --sparrow,
+#                    `WasmBls12381StreamingProver`
 #   --simd-msm       SIMD batch-affine MSM (curvy-prover `wasm-simd-msm`)
 #   --simd-fft       SIMD witness-map FFT (curvy-prover `wasm-simd-fft`)
 #   --simd           both of the above
@@ -190,7 +195,7 @@ if [ "$compact_matrix_mode" = "--compact-matrix" ]; then
   optional_features+=",curvy-prover/compact-matrix"
 fi
 if [ "$bls12_381_mode" = "--bls12-381" ]; then
-  optional_features+=",curvy-prover/bls12-381"
+  optional_features+=",curvy-wasm/bls12-381,curvy-prover/bls12-381"
 fi
 if [ "$compact_zkey_mode" = "--compact-zkey" ]; then
   optional_features+=",curvy-prover/compact-zkey"
@@ -320,7 +325,7 @@ sage_status="$sparrow_status"
 signet_v2_status="$(feature_status has_signet_v2)"
 compact_matrix_status="$(feature_status has_feature curvy-prover/compact-matrix)"
 compact_zkey_status="$(feature_status has_feature curvy-prover/compact-zkey)"
-bls12_381_status="$(feature_status has_feature curvy-prover/bls12-381)"
+bls12_381_status="$(feature_status has_feature curvy-wasm/bls12-381)"
 threads_status="$(feature_status has_feature curvy-wasm/wasm-threads)"
 simd_msm_status="$(feature_status has_feature curvy-prover/wasm-simd-msm)"
 simd_fft_status="$(feature_status has_feature curvy-prover/wasm-simd-fft)"
