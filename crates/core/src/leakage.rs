@@ -88,6 +88,7 @@ pub const CASES: &[&str] = &[
     "spend_secret",
     "nullifier",
     "delivered_note",
+    "channel_tagged_output",
 ];
 
 /// A view key in fast scan mode and 16 portal records: entries 0 and 2 are
@@ -245,6 +246,20 @@ pub fn run(case: usize, input: &[u8; 96]) -> [u8; 96] {
             )
             .unwrap();
             output[..32].copy_from_slice(&field::fr_to_be_32(&note.note_id));
+            None
+        }
+        17 => {
+            let key = mlkem_delivery::ChannelKey::from_bytes(scalar);
+            let mut amount = [0_u8; 16];
+            amount[4..].copy_from_slice(&input[32..44]);
+            let payment = mlkem_delivery::PaymentOutput {
+                amount: u128::from_be_bytes(amount),
+                token_id: 1,
+            };
+            let sent = key.send_tagged_output(0, &payment).unwrap();
+            let opened = key.open_tagged_output(0, &sent.tagged_output).unwrap();
+            output[..24].copy_from_slice(&sent.tagged_output);
+            output[32..48].copy_from_slice(&opened.amount.to_be_bytes());
             None
         }
         _ => panic!("unknown leakage case"),
