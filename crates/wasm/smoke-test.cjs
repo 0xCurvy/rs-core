@@ -1,10 +1,20 @@
 // Proves the Rust core, compiled to wasm and called from the JS runtime, produces
 // byte-identical results to the TS oracle (the committed golden vectors).
-// Run: node crates/wasm/smoke-test.cjs
+// Run: node crates/wasm/smoke-test.cjs [path/to/curvy_wasm.js] [--bls12-381]
+// (default: crates/wasm/pkg-node, from scripts/build.sh wasm-nodejs)
+//
+// --bls12-381 says the module was built with the BLS12-381 exports
+// (scripts/build.sh wasm-nodejs --bls12-381): every one of them is exercised
+// against the committed vectors. Without it the module must export none.
 
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
 const path = require("node:path");
-const wasm = require("./pkg-node/curvy_wasm.js");
+const args = process.argv.slice(2);
+const blsBuild = args.includes("--bls12-381");
+const modulePath = args.find((arg) => !arg.startsWith("--"));
+const moduleFile = require.resolve(modulePath ? path.resolve(modulePath) : "./pkg-node/curvy_wasm.js");
+const wasm = require(moduleFile);
 
 const TD = path.join(__dirname, "../core/testdata");
 const poseidonVectors = require(path.join(TD, "poseidon_vectors.json"));
@@ -420,3 +430,1129 @@ const checkBound = (bound, expected, label) => {
   }
 }
 console.log("Calldata binding and bound pending-commitment vectors passed");
+
+// ── BLS12-381 ────────────────────────────────────────────────────────────────
+// Every BN254 export has a BLS12-381 counterpart (crates/wasm/bls12-381-exports.json),
+// present exactly when the module is built with --bls12-381.
+const blsExports = require("./bls12-381-exports.json");
+const blsNames = Object.keys(wasm).filter((name) => /^bls12381/i.test(name)).sort();
+if (!blsBuild) {
+  assert.deepEqual(blsNames, [], "a module built without --bls12-381 exports no BLS12-381 name");
+  for (const name of Object.values(blsExports.counterparts).concat(blsExports.onlyBls12381)) {
+    assert.equal(wasm[name], undefined, `${name} is absent without --bls12-381`);
+  }
+  console.log(`BLS12-381 exports absent (module built without --bls12-381): ${blsNames.length} found`);
+} else {
+  checkBls12381();
+}
+
+function checkBls12381() {
+  let blsChecks = 0;
+  const beq = (actual, expected, message) => {
+    assert.strictEqual(actual, expected, message);
+    blsChecks++;
+  };
+  const bdeep = (actual, expected, message) => {
+    assert.deepStrictEqual(actual, expected, message);
+    blsChecks++;
+  };
+  const refused = (invoke, message) => {
+    assert.throws(
+      invoke,
+      (error) => error instanceof Error && !(error instanceof WebAssembly.RuntimeError),
+      message,
+    );
+    blsChecks++;
+  };
+  // A refusal whose message names the reason and never repeats the input.
+  const refusedWith = (invoke, reason, input) => {
+    assert.throws(invoke, (error) => {
+      assert.ok(error instanceof Error && !(error instanceof WebAssembly.RuntimeError), String(error));
+      assert.match(error.message, reason);
+      if (typeof input === "string" && input.length > 8) assert.ok(!error.message.includes(input));
+      return true;
+    });
+    blsChecks++;
+  };
+  const be = (n) => Buffer.from(BigInt(n).toString(16).padStart(64, "0"), "hex");
+  const pack = (values) => Buffer.concat(values.map(be));
+  const unpack = (bytes) =>
+    Array.from({ length: bytes.length / 32 }, (_, i) =>
+      BigInt(`0x${Buffer.from(bytes.slice(32 * i, 32 * i + 32)).toString("hex")}`).toString(),
+    );
+  const unpackOne = (bytes) => {
+    assert.equal(bytes.length, 32);
+    return unpack(bytes)[0];
+  };
+  const leBytes = (decimal) => {
+    const bytes = Buffer.alloc(32);
+    bytes.writeBigUInt64LE(BigInt.asUintN(64, BigInt(decimal)), 0);
+    let rest = BigInt(decimal) >> 64n;
+    for (let offset = 8; offset < 32; offset += 8, rest >>= 64n) bytes.writeBigUInt64LE(rest & ((1n << 64n) - 1n), offset);
+    return Uint8Array.from(bytes);
+  };
+
+  // The exports are exactly the documented set, and every BN254 export is
+  // accounted for: it has a counterpart, none by design, or is shared.
+  const expectedNames = Object.values(blsExports.counterparts).concat(blsExports.onlyBls12381).sort();
+  bdeep(blsNames, expectedNames, "the BLS12-381 export set");
+  const accounted = new Set([
+    ...Object.keys(blsExports.counterparts),
+    ...blsExports.withoutCounterpart,
+    ...blsExports.shared,
+    ...expectedNames,
+  ]);
+  for (const name of Object.keys(wasm)) assert.ok(accounted.has(name), `${name} has no BLS12-381 counterpart listed`);
+  for (const [bn254, counterpart] of Object.entries(blsExports.counterparts)) {
+    beq(typeof wasm[counterpart], typeof wasm[bn254], `${counterpart} is the same kind of export as ${bn254}`);
+  }
+  for (const name of blsExports.withoutCounterpart) assert.ok(name in wasm, `${name} is still exported`);
+
+  const eddsa = require(path.join(TD, "eddsa_jubjub_vectors.json"));
+  const jubjub = require(path.join(TD, "jubjub_vectors.json"));
+  const protocol = require(path.join(TD, "bls12_381_protocol_vectors.json"));
+  const stealth = require(path.join(TD, "stealth_bls12_381_vectors.json"));
+  const cipherVectors = require(path.join(TD, "cipher_bls12_381_vectors.json"));
+  const poseidonBls = require(path.join(TD, "poseidon_bls12_381_vectors.json"));
+  const witnessBls = require(path.join(TD, "bls12_381_witness_vectors.json"));
+  const boundInput = require(path.join(TD, "bls12_381_pending_notes_bound_256_30.json"));
+
+  const R = BigInt(eddsa.field);
+  const L = BigInt(eddsa.order);
+  const BN254_R = 21888242871839275222246405745257275088548364400416034343698204186575808495617n;
+  const Q = 0x1a0111ea397fe69a4b1ba7b6434bacd764774b84f38512bf6730d2a0f6b0f6241eabfffeb153ffffb9feffffffffaaabn;
+  const COFACTOR = 76329603384216526031706109802092473003n;
+  assert.equal(R, BigInt(jubjub.curve.baseFieldModulus));
+  const healthy = wasm.bls12381Poseidon(["1"]);
+
+  // ── G1 arithmetic for the inputs the vectors do not hold ───────────────────
+  const modq = (a) => ((a % Q) + Q) % Q;
+  const powq = (base, exponent) => {
+    let result = 1n;
+    base = modq(base);
+    for (; exponent > 0n; exponent >>= 1n, base = (base * base) % Q) if (exponent & 1n) result = (result * base) % Q;
+    return result;
+  };
+  const invq = (a) => powq(a, Q - 2n);
+  const g1Add = (a, b) => {
+    if (!a) return b;
+    if (!b) return a;
+    const [x1, y1] = a;
+    const [x2, y2] = b;
+    let slope;
+    if (x1 === x2) {
+      if (modq(y1 + y2) === 0n) return null;
+      slope = modq(3n * x1 * x1 * invq(2n * y1));
+    } else {
+      slope = modq((y2 - y1) * invq(x2 - x1));
+    }
+    const x3 = modq(slope * slope - x1 - x2);
+    return [x3, modq(slope * (x1 - x3) - y1)];
+  };
+  const g1Mul = (scalar, point) => {
+    let sum = null;
+    for (; scalar > 0n; scalar >>= 1n, point = g1Add(point, point)) if (scalar & 1n) sum = g1Add(sum, point);
+    return sum;
+  };
+  const curvePoints = (kind) => {
+    const found = [];
+    for (let x = 1n; found.length < 3; x++) {
+      const rhs = modq(x * x * x + 4n);
+      const y = powq(rhs, (Q + 1n) / 4n);
+      if (modq(y * y) === rhs) {
+        const point = [x, y];
+        if (kind === "cofactor" && g1Mul(R, point) !== null) found.push(point);
+        if (kind === "subgroup" && g1Mul(R, g1Mul(COFACTOR, point)) === null && g1Mul(COFACTOR, point)) found.push(g1Mul(COFACTOR, point));
+      } else if (kind === "offCurve") {
+        found.push([x, 1n]);
+      }
+    }
+    return found;
+  };
+  const nonResidueX = (() => {
+    for (let x = 1n; ; x++) {
+      const rhs = modq(x * x * x + 4n);
+      if (modq(powq(rhs, (Q + 1n) / 4n) ** 2n) !== rhs) return x;
+    }
+  })();
+  const xy = (point) => `${point[0]}.${point[1]}`;
+  const dec = (point) => point.map(String);
+  const cofactorPoints = curvePoints("cofactor");
+  const subgroupPoints = curvePoints("subgroup");
+  for (const point of [...cofactorPoints, ...subgroupPoints]) assert.ok(modq(point[1] ** 2n) === modq(point[0] ** 3n + 4n));
+  // The vectors' own announcements are prime-order points under that arithmetic.
+  for (const row of stealth.send) assert.equal(g1Mul(R, row.R.split(".").map(BigInt)), null);
+
+  // ── Strict field inputs ────────────────────────────────────────────────────
+  const secretSentinel = "PRIVATE_SENTINEL_1e+21";
+  const notFieldElements = [
+    "", " 1", "1 ", "\n1", "1\n", "+1", "-1", "-0", "00", "01", "007", "0x1", "1e3", "1.0", "1_0", "١٢٣",
+    R.toString(), (R + 1n).toString(), (R + 5n).toString(), (1n << 256n).toString(),
+    "9".repeat(78), "9".repeat(79), "9".repeat(5000), "9".repeat(1_000_000), secretSentinel,
+    ...jubjub.invalidCoordinateDecimals.flatMap(({ x, y }) => [x, y]),
+  ].filter((value) => value === "" || !/^(0|[1-9][0-9]*)$/.test(value) || BigInt(value) >= R);
+  const seed = eddsa.seedSignatures[0];
+  const scalarRow = eddsa.scalarSignatures[1];
+  const generatorPoint = [jubjub.curve.generator.x, jubjub.curve.generator.y];
+  const cipherRow = cipherVectors.cipher[3];
+  const strictFieldCalls = [
+    (v) => wasm.bls12381Poseidon([v]),
+    (v) => wasm.bls12381Poseidon(["1", "2", v]),
+    (v) => wasm.bls12381OwnerHash(v, "2", "3"),
+    (v) => wasm.bls12381OwnerHash("1", v, "3"),
+    (v) => wasm.bls12381OwnerHash("1", "2", v),
+    (v) => wasm.bls12381NoteId(v, "2", "3"),
+    (v) => wasm.bls12381NoteId("1", v, "3"),
+    (v) => wasm.bls12381NoteId("1", "2", v),
+    (v) => wasm.bls12381Nullifier(v, "2", "3"),
+    (v) => wasm.bls12381Nullifier("1", v, "3"),
+    (v) => wasm.bls12381Nullifier("1", "2", v),
+    (v) => wasm.bls12381Sign(v, seed.seed),
+    (v) => wasm.bls12381SignWithScalar(v, "1"),
+    (v) => wasm.bls12381VerifySignature(v, ...generatorPoint, ...generatorPoint, "1"),
+    (v) => wasm.bls12381EncryptAmountToken(v, "1", "1", ...cipherRow.ephemeralKey),
+    (v) => wasm.bls12381EncryptAmountToken("1", v, "1", ...cipherRow.ephemeralKey),
+    (v) => wasm.bls12381EncryptAmountToken("1", "1", v, ...cipherRow.ephemeralKey),
+    (v) => wasm.bls12381DecryptAmountToken(v, "1", "1", ...cipherRow.ephemeralKey),
+    (v) => wasm.bls12381DecryptAmountToken("1", v, "1", ...cipherRow.ephemeralKey),
+    (v) => wasm.bls12381DecryptAmountToken("1", "1", v, ...cipherRow.ephemeralKey),
+    (v) => wasm.bls12381DecodeEphemeralKey(v, "1"),
+    (v) => wasm.bls12381DecodeEphemeralKey("1", v),
+    (v) => wasm.bls12381BindCalldata(["1", v]),
+  ];
+  for (const value of notFieldElements) {
+    for (const invoke of strictFieldCalls) refusedWith(() => invoke(value), /./, value);
+  }
+  // The reducing BN254 export of the same input is unchanged.
+  beq(wasm.poseidon([(BN254_R + 5n).toString()]), wasm.poseidon(["5"]), "BN254 poseidon still reduces");
+  refused(() => wasm.bls12381Poseidon([]));
+  refused(() => wasm.bls12381Poseidon(Array(17).fill("1")));
+  beq(wasm.bls12381Poseidon(["1"]), healthy, "a refused call leaves the module usable");
+
+  // ── Poseidon and note hashes ───────────────────────────────────────────────
+  for (const vector of poseidonBls) beq(wasm.bls12381Poseidon(vector.inputs), vector.output, `poseidon arity ${vector.arity}`);
+  assert.notEqual(wasm.bls12381OwnerHash("1", "2", "3"), wasm.ownerHash("1", "2", "3"), "the fields hash differently");
+  for (const note of protocol.notes) {
+    const [pubX, pubY] = note.publicKey;
+    const ownerHash = wasm.bls12381OwnerHash(pubX, pubY, note.sharedSecret);
+    beq(ownerHash, note.ownerHash, "bls12381OwnerHash");
+    beq(wasm.bls12381NoteId(ownerHash, note.amount, note.token), note.id, "bls12381NoteId");
+    beq(wasm.bls12381Nullifier(note.sharedSecret, pubX, pubY), note.nullifier, "bls12381Nullifier");
+  }
+
+  // ── EdDSA over Jubjub ──────────────────────────────────────────────────────
+  for (const v of eddsa.seedSignatures) {
+    bdeep(wasm.bls12381PubFromPrivateKey(v.seed), [v.publicKey.x, v.publicKey.y], "bls12381PubFromPrivateKey");
+    bdeep(wasm.bls12381Sign(v.message, v.seed), [v.R8.x, v.R8.y, v.S], "bls12381Sign");
+    const signer = new wasm.Bls12381SeedSigner(Uint8Array.from(Buffer.from(v.seed, "hex")));
+    bdeep(signer.publicKey(), [v.publicKey.x, v.publicKey.y], "Bls12381SeedSigner.publicKey");
+    bdeep(signer.sign(v.message), [v.R8.x, v.R8.y, v.S], "Bls12381SeedSigner.sign");
+    signer.free();
+    beq(wasm.bls12381VerifySignature(v.message, v.publicKey.x, v.publicKey.y, v.R8.x, v.R8.y, v.S), true, "verifies a seed signature");
+  }
+  for (const v of eddsa.scalarSignatures) {
+    bdeep(wasm.bls12381PubFromScalar(v.secret), [v.publicKey.x, v.publicKey.y], "bls12381PubFromScalar");
+    bdeep(wasm.bls12381SignWithScalar(v.message, v.secret), [v.R8.x, v.R8.y, v.S], "bls12381SignWithScalar");
+    const signer = new wasm.Bls12381ScalarSigner(leBytes(v.secret));
+    bdeep(signer.publicKey(), [v.publicKey.x, v.publicKey.y], "Bls12381ScalarSigner.publicKey");
+    bdeep(signer.sign(v.message), [v.R8.x, v.R8.y, v.S], "Bls12381ScalarSigner.sign");
+    signer.free();
+    beq(wasm.bls12381VerifySignature(v.message, v.publicKey.x, v.publicKey.y, v.R8.x, v.R8.y, v.S), true, "verifies a scalar signature");
+  }
+  for (const v of eddsa.groupSignatures) {
+    beq(
+      wasm.bls12381VerifySignature(v.message, v.publicKey.x, v.publicKey.y, v.R8.x, v.R8.y, v.S),
+      v.verifies,
+      `group signature of ${v.keys} verifies: ${v.verifies}`,
+    );
+  }
+  {
+    // A well-formed signature that does not verify returns false.
+    const v = eddsa.seedSignatures[0];
+    const args = [v.message, v.publicKey.x, v.publicKey.y, v.R8.x, v.R8.y, v.S];
+    const withArg = (index, value) => args.map((arg, i) => (i === index ? value : arg));
+    beq(wasm.bls12381VerifySignature(...withArg(0, (BigInt(v.message) + 1n).toString())), false, "another message");
+    beq(wasm.bls12381VerifySignature(...withArg(5, ((BigInt(v.S) + 1n) % L).toString())), false, "another S");
+    beq(wasm.bls12381VerifySignature(...withArg(5, "0")), false, "S = 0");
+    beq(wasm.bls12381VerifySignature(args[0], args[3], args[4], args[1], args[2], args[5]), false, "key and R8 swapped");
+    const other = eddsa.seedSignatures[1];
+    beq(wasm.bls12381VerifySignature(args[0], other.publicKey.x, other.publicKey.y, args[3], args[4], args[5]), false, "another key");
+    // The BN254 verifier rejects what BLS12-381 accepts: another curve.
+    refused(() => wasm.verifyScalarSignature(...args));
+    // Malformed values and points that are no public key or R8 throw.
+    refused(() => wasm.bls12381VerifySignature(...withArg(5, L.toString())), "S = l");
+    refused(() => wasm.bls12381VerifySignature(...withArg(5, (L + 1n).toString())), "S above l");
+    refused(() => wasm.bls12381VerifySignature(...withArg(5, "01")), "S with a leading zero");
+    refused(() => wasm.bls12381VerifySignature(...withArg(5, "-1")), "negative S");
+    refused(() => wasm.bls12381VerifySignature(...withArg(5, (1n << 256n).toString())), "S of 2^256");
+    refused(() => wasm.bls12381VerifySignature(...withArg(0, R.toString())), "a message at the modulus");
+    for (const index of [1, 2, 3, 4]) {
+      for (const bad of [R.toString(), "01", "-1", "", "9".repeat(100)]) {
+        refused(() => wasm.bls12381VerifySignature(...withArg(index, bad)), `coordinate ${index} of ${bad.length} characters`);
+      }
+    }
+    for (const point of jubjub.invalidPoints) {
+      refused(() => wasm.bls12381VerifySignature(args[0], point.x, point.y, args[3], args[4], args[5]), `public key: ${point.description}`);
+      refused(() => wasm.bls12381VerifySignature(args[0], args[1], args[2], point.x, point.y, args[5]), `R8: ${point.description}`);
+    }
+    for (const point of jubjub.smallOrderPoints) {
+      refused(() => wasm.bls12381VerifySignature(args[0], point.x, point.y, args[3], args[4], args[5]), `public key of order ${point.order}`);
+      refused(() => wasm.bls12381VerifySignature(args[0], args[1], args[2], point.x, point.y, args[5]), `R8 of order ${point.order}`);
+    }
+    for (const { x, y, reason } of jubjub.invalidCoordinateDecimals) {
+      refused(() => wasm.bls12381VerifySignature(args[0], x, y, args[3], args[4], args[5]), `public key ${reason}`);
+      refused(() => wasm.bls12381VerifySignature(args[0], args[1], args[2], x, y, args[5]), `R8 ${reason}`);
+    }
+  }
+  // Scalars: canonical, non-zero and below the subgroup order.
+  for (const { decimal, secret } of jubjub.scalarDecimals) {
+    const accepted = secret === null;
+    for (const invoke of [
+      () => wasm.bls12381PubFromScalar(decimal),
+      () => wasm.bls12381SignWithScalar("1", decimal),
+    ]) {
+      if (accepted) {
+        assert.ok(invoke().length >= 2);
+        blsChecks++;
+      } else {
+        refusedWith(invoke, /./, decimal);
+      }
+    }
+  }
+  for (const privateKey of ["", "00".repeat(31), "00".repeat(33), `0x${"11".repeat(31)}`, "zz".repeat(32), "1".repeat(63), secretSentinel]) {
+    refusedWith(() => wasm.bls12381PubFromPrivateKey(privateKey), /invalid EdDSA private key/, privateKey);
+    refusedWith(() => wasm.bls12381Sign("1", privateKey), /invalid EdDSA private key/, privateKey);
+  }
+  // Byte-key signers copy their key, erase it on free, and take only exact Uint8Arrays.
+  {
+    const importedSeed = Uint8Array.from(Buffer.from(eddsa.seedSignatures[1].seed, "hex"));
+    const importedScalar = leBytes(eddsa.scalarSignatures[1].secret);
+    const seedSigner = new wasm.Bls12381SeedSigner(importedSeed);
+    const scalarSigner = new wasm.Bls12381ScalarSigner(importedScalar);
+    importedSeed.fill(0);
+    importedScalar.fill(0);
+    bdeep(seedSigner.publicKey(), [eddsa.seedSignatures[1].publicKey.x, eddsa.seedSignatures[1].publicKey.y], "seed signer outlives its input");
+    bdeep(scalarSigner.publicKey(), [eddsa.scalarSignatures[1].publicKey.x, eddsa.scalarSignatures[1].publicKey.y], "scalar signer outlives its input");
+    for (const invalid of ["", "-1", "01", R.toString(), secretSentinel]) {
+      refused(() => seedSigner.sign(invalid));
+      refused(() => scalarSigner.sign(invalid));
+    }
+    seedSigner.free();
+    scalarSigner.free();
+    refused(() => seedSigner.sign("1"), "a freed seed signer");
+    refused(() => scalarSigner.publicKey(), "a freed scalar signer");
+  }
+  for (const size of [0, 1, 31, 33, 100000]) {
+    refused(() => new wasm.Bls12381SeedSigner(new Uint8Array(size)));
+    refused(() => new wasm.Bls12381ScalarSigner(new Uint8Array(size)));
+  }
+  refused(() => new wasm.Bls12381ScalarSigner(new Uint8Array(32)), "the zero scalar");
+  refused(() => new wasm.Bls12381ScalarSigner(new Uint8Array(32).fill(255)), "2^256 - 1");
+  refused(() => new wasm.Bls12381ScalarSigner(leBytes(L.toString())), "a scalar equal to l");
+  refused(() => new wasm.Bls12381ScalarSigner(leBytes((L + 1n).toString())), "a scalar above l");
+  new wasm.Bls12381ScalarSigner(leBytes((L - 1n).toString())).free();
+  for (const invalid of [null, undefined, "1".repeat(32), Array(32).fill(1), new Uint16Array(16)]) {
+    refused(() => new wasm.Bls12381SeedSigner(invalid));
+    refused(() => new wasm.Bls12381ScalarSigner(invalid));
+  }
+
+  // ── Ephemeral keys: the G1 point at the boundary and its witness encoding ──
+  for (const row of witnessBls.ephemeral) {
+    bdeep(wasm.bls12381EncodeEphemeralKey(...row.point), row.limbs, `encode the ephemeral key of scalar ${row.scalar}`);
+    bdeep(wasm.bls12381DecodeEphemeralKey(...row.limbs), row.point, `decode the ephemeral key of scalar ${row.scalar}`);
+  }
+  for (const point of subgroupPoints) {
+    const limbs = wasm.bls12381EncodeEphemeralKey(...dec(point));
+    bdeep(wasm.bls12381DecodeEphemeralKey(...limbs), dec(point), "a prime-order point not in the vectors round-trips");
+  }
+  {
+    // A note with no recipient (padding) takes `R` and the view tag from
+    // `bls12381PaddingAnnouncement`, with `R` in the two witness slots. The BN254
+    // `ephemeralPubKey` point is no G1 point and the encoding refuses it.
+    const padding = Array.from({ length: 32 }, () => wasm.bls12381PaddingAnnouncement());
+    for (const announcement of padding) {
+      beq(announcement.length, 2, "a padding announcement is [R, viewTag]");
+      beq(wasm.bls12381IsValidG1Point(announcement[0]), true, "a padding R is a G1 point");
+      assert.match(announcement[1], /^[1-9a-f][0-9a-f]$/);
+    }
+    beq(new Set(padding.map(([r]) => r)).size, padding.length, "padding announcements do not repeat R");
+    assert.ok(new Set(padding.map(([, tag]) => tag)).size > 8, "padding view tags vary");
+    const [bigR] = padding[0];
+    const [ex, ey] = bigR.split(".");
+    const limbs = wasm.bls12381EncodeEphemeralKey(ex, ey);
+    beq(limbs.length, 2, "R fills the two witness slots");
+    for (const limb of limbs) assert.ok(BigInt(limb) < 1n << 192n && BigInt(limb) < R);
+    bdeep(wasm.bls12381DecodeEphemeralKey(...limbs), [ex, ey], "the padding note's R comes back from its slots");
+    refused(() => wasm.bls12381EncodeEphemeralKey(...wasm.ephemeralPubKey("1")), "a BN254 ephemeral key is no G1 point");
+  }
+  {
+    const compressed = (x, flags) => (BigInt(flags) << 376n) | x;
+    const limbsOf = (value) => [(value >> 192n).toString(), (value & ((1n << 192n) - 1n)).toString()];
+    const decodeRefusals = [
+      [/at least 2\^192/, [(1n << 192n).toString(), "1"]],
+      [/at least 2\^192/, ["1", (1n << 192n).toString()]],
+      [/not a compressed/, ["0", "0"]],
+      [/not a compressed/, limbsOf(compressed(BigInt(witnessBls.ephemeral[0].point[0]), 0x20))],
+      [/identity/, limbsOf(compressed(0n, 0xc0))],
+      [/identity/, limbsOf(compressed(BigInt(witnessBls.ephemeral[0].point[0]), 0xc0))],
+      [/base field modulus/, limbsOf(compressed(Q, 0x80))],
+      [/base field modulus/, limbsOf(compressed((1n << 381n) - 1n, 0x80))],
+      [/not a point of BLS12-381 G1/, limbsOf(compressed(nonResidueX, 0x80))],
+      [/outside the prime-order subgroup/, limbsOf(compressed(cofactorPoints[0][0], cofactorPoints[0][1] > Q - cofactorPoints[0][1] ? 0xa0 : 0x80))],
+    ];
+    for (const [reason, limbs] of decodeRefusals) refusedWith(() => wasm.bls12381DecodeEphemeralKey(...limbs), reason);
+    const badKeys = [
+      ["the identity", /point at infinity/, ["0", "0"]],
+      ["an off-curve point", /not on BLS12-381 G1/, ["1", "1"]],
+      ["a point of the cofactor subgroup", /not in the prime-order subgroup/, dec(cofactorPoints[0])],
+      ["a second cofactor point", /not in the prime-order subgroup/, dec(cofactorPoints[1])],
+      ["an x at the base modulus", /exceeds field modulus/, [Q.toString(), "1"]],
+      ["a y at the base modulus", /exceeds field modulus/, [witnessBls.ephemeral[0].point[0], Q.toString()]],
+      ["an x with a leading zero", /unsigned canonical decimals/, [`0${witnessBls.ephemeral[0].point[0]}`, witnessBls.ephemeral[0].point[1]]],
+      ["a negative y", /unsigned canonical decimals/, [witnessBls.ephemeral[0].point[0], `-${witnessBls.ephemeral[0].point[1]}`]],
+      ["a coordinate of 1000 digits", /point encoding exceeds/, [witnessBls.ephemeral[0].point[0], "9".repeat(1000)]],
+      ["a coordinate with a dot", /unsigned canonical decimals/, ["1.2", "3"]],
+      ["a BN254 point", /not on BLS12-381 G1/, [p2.cipher[0].ephemeralKey[0], p2.cipher[0].ephemeralKey[1]]],
+      ["a Jubjub point", /not on BLS12-381 G1/, generatorPoint],
+      ["empty coordinates", /unsigned canonical decimals/, ["", ""]],
+    ];
+    for (const [what, reason, point] of badKeys) {
+      refusedWith(() => wasm.bls12381EncodeEphemeralKey(...point), reason);
+      refused(() => wasm.bls12381EncryptAmountToken("1", "1", "1", ...point), `encrypt under ${what}`);
+      refused(() => wasm.bls12381DecryptAmountToken("1", "1", "1", ...point), `decrypt under ${what}`);
+      beq(wasm.bls12381IsValidG1Point(point.join(".")), false, `${what} is not a G1 point`);
+    }
+  }
+
+  // ── The note cipher and the note's shared secret ───────────────────────────
+  for (const row of cipherVectors.cipher) {
+    const [x, y] = row.ephemeralKey;
+    bdeep(wasm.bls12381EncryptAmountToken(row.amount, row.token, row.sharedSecret, x, y), [row.encryptedAmount, row.encryptedToken], "bls12381EncryptAmountToken");
+    bdeep(wasm.bls12381DecryptAmountToken(row.encryptedAmount, row.encryptedToken, row.sharedSecret, x, y), [row.amount, row.token], "bls12381DecryptAmountToken");
+    beq(BigInt(row.sharedSecret), BigInt(row.spendingKeyX) % R, "the secret is the spending key's x mod r");
+    if (row.spendingPubKey) beq(wasm.bls12381SharedSecret(row.spendingPubKey), row.sharedSecret, "bls12381SharedSecret");
+  }
+  for (const invalid of [R.toString(), "01", "-1", "", secretSentinel, "9".repeat(100)]) {
+    refusedWith(() => wasm.bls12381EncryptAmountToken("1", "1", invalid, ...cipherRow.ephemeralKey), /./, invalid);
+    refusedWith(() => wasm.bls12381DecryptAmountToken("1", "1", invalid, ...cipherRow.ephemeralKey), /./, invalid);
+  }
+  refused(() => wasm.encryptAmountToken("1", "1", cipherRow.sharedSecret, ...cipherRow.ephemeralKey), "a G1 coordinate exceeds 256 bits");
+  for (const invalid of ["", "1", "1.", ".1", "0.0", "1.2.3", "abc.def", `${cipherRow.spendingPubKey}0`, secretSentinel, cipherRow.spendingKeyX]) {
+    refused(() => wasm.bls12381SharedSecret(invalid), `shared secret of ${invalid.slice(0, 12)}`);
+  }
+  // The spending public key is a secp256k1 point: a G1 point is not one.
+  refused(() => wasm.bls12381SharedSecret(stealth.keys[0].V));
+  for (const [what, point] of [["the identity", "0.0"], ["a point off the curve", "1.1"]]) {
+    refused(() => wasm.bls12381SharedSecret(point), what);
+  }
+
+  // ── Stealth addressing ─────────────────────────────────────────────────────
+  for (const key of stealth.keys) {
+    bdeep(wasm.bls12381GetMeta(key.k, key.v), [key.k, key.v, key.K, key.V], "bls12381GetMeta");
+    beq(wasm.bls12381IsValidG1Point(key.V), true, "V is a G1 point");
+    beq(wasm.bls12381IsValidG1Point(key.K), false, "K, a secp256k1 point, is not a G1 point");
+    beq(wasm.dbg_isValidSECP256k1Point(key.K), true, "K is a secp256k1 point");
+    beq(wasm.dbg_isValidSECP256k1Point(key.V), false, "V is not a secp256k1 point");
+  }
+  const metaFor = (row) => stealth.keys.find((key) => key.K === row.K && key.V === row.V);
+  for (const row of stealth.send) {
+    const key = metaFor(row);
+    assert.ok(key, "a send row belongs to a key set");
+    beq(wasm.bls12381IsValidG1Point(row.R), true, "R is a G1 point");
+    const [found] = wasm.bls12381Scan(key.k, key.v, [row.R], [row.viewTag]);
+    beq(found.spendingPubKey, row.spendingPubKey, "the recipient scans the announcement");
+    beq(found.index, 0);
+    assert.ok(found instanceof wasm.ScanMatch);
+    found.free();
+    const [viewer] = wasm.bls12381ViewerScan(key.v, key.K, [row.R], [row.viewTag]);
+    beq(viewer.spendingPubKey, row.spendingPubKey, "a viewer derives the same spending public key");
+    assert.ok(viewer instanceof wasm.ViewerMatch);
+    viewer.free();
+    // R and -R are two encodings of one announcement.
+    const [x, y] = row.R.split(".").map(BigInt);
+    const [negated] = wasm.bls12381Scan(key.k, key.v, [`${x}.${Q - y}`], [row.viewTag]);
+    beq(negated.spendingPubKey, row.spendingPubKey, "-R has the same spending key");
+    negated.free();
+    beq(wasm.bls12381Scan(key.k, key.v, [row.R], [row.viewTag === "00" ? "01" : "00"]).length, 0, "a tag mismatch is no match");
+    beq(wasm.bls12381SharedSecret(row.spendingPubKey).length > 0, true);
+  }
+  for (const vector of stealth.scan) {
+    const matches = wasm.bls12381Scan(vector.k, vector.v, vector.Rs, vector.viewTags);
+    const pubs = vector.Rs.map(() => "");
+    const privs = vector.Rs.map(() => "");
+    for (const match of matches) {
+      pubs[match.index] = match.spendingPubKey;
+      privs[match.index] = match.spendingPrivKey;
+      match.free();
+    }
+    bdeep(pubs, vector.spendingPubKeys, "bls12381Scan spending public keys");
+    bdeep(privs, vector.spendingPrivKeys, "bls12381Scan spending private keys");
+    const key = stealth.keys.find((entry) => entry.k === vector.k);
+    const viewers = wasm.bls12381ViewerScan(vector.v, key.K, vector.Rs, vector.viewTags);
+    const viewerPubs = vector.Rs.map(() => "");
+    for (const match of viewers) {
+      viewerPubs[match.index] = match.spendingPubKey;
+      match.free();
+    }
+    bdeep(viewerPubs, vector.spendingPubKeys, "bls12381ViewerScan spending public keys");
+  }
+  {
+    // A fresh meta key and announcement round-trip through scan and the secret.
+    const [k, v, bigK, bigV] = wasm.bls12381NewMeta();
+    assert.match(k, /^[0-9a-f]{64}$/);
+    assert.match(v, /^[0-9a-f]{64}$/);
+    bdeep(wasm.bls12381GetMeta(k, v), [k, v, bigK, bigV], "bls12381NewMeta keys derive their public keys");
+    for (let i = 0; i < 3; i++) {
+      const [r, bigR, viewTag, spendingPubKey] = wasm.bls12381Send(bigK, bigV);
+      assert.ok(BigInt(r) > 0n && BigInt(r) < R && r === BigInt(r).toString());
+      beq(wasm.bls12381IsValidG1Point(bigR), true, "send announces a G1 point");
+      const [match] = wasm.bls12381Scan(k, v, [bigR], [viewTag]);
+      beq(match.spendingPubKey, spendingPubKey, "scan finds what send announced");
+      assert.match(match.spendingPrivKey, /^0x[0-9a-f]{64}$/);
+      match.free();
+      const secret = wasm.bls12381SharedSecret(spendingPubKey);
+      assert.ok(BigInt(secret) < R);
+      const [ex, ey] = bigR.split(".");
+      const encrypted = wasm.bls12381EncryptAmountToken("1000", "7", secret, ex, ey);
+      bdeep(wasm.bls12381DecryptAmountToken(...encrypted, secret, ex, ey), ["1000", "7"], "the announcement keys the cipher");
+      const limbs = wasm.bls12381EncodeEphemeralKey(ex, ey);
+      bdeep(wasm.bls12381DecodeEphemeralKey(...limbs), [ex, ey], "the announcement fits two witness slots");
+    }
+  }
+  const stealthKey = stealth.keys[2];
+  const wrongKeys = [
+    "", "00".repeat(32), "00".repeat(31), "00".repeat(33), `0x${"11".repeat(31)}`, "zz".repeat(32), secretSentinel,
+    "fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141", // the secp256k1 order
+    "73eda753299d7d483339d80809a1d80553bda402fffe5bfeffffffff00000001", // the G1 order
+    "ff".repeat(32),
+  ];
+  // The G1 order is a valid secp256k1 scalar, so only the view key refuses it.
+  for (const wrong of wrongKeys.filter((value) => value !== "73eda753299d7d483339d80809a1d80553bda402fffe5bfeffffffff00000001")) {
+    refusedWith(() => wasm.bls12381GetMeta(wrong, stealthKey.v), /./, wrong);
+    refusedWith(() => wasm.bls12381Scan(wrong, stealthKey.v, [], []), /./, wrong);
+  }
+  for (const wrong of wrongKeys) {
+    refusedWith(() => wasm.bls12381GetMeta(stealthKey.k, wrong), /./, wrong);
+    refusedWith(() => wasm.bls12381Scan(stealthKey.k, wrong, [], []), /./, wrong);
+    refusedWith(() => wasm.bls12381ViewerScan(wrong, stealthKey.K, [], []), /./, wrong);
+  }
+  const badAnnouncementPoints = [
+    "0.0", "1.1", "1.2", xy(cofactorPoints[0]), xy(cofactorPoints[1]), `${Q}.1`, `01.${stealth.send[0].R.split(".")[1]}`,
+    stealthKey.K, "", ".", "1.", ".1", "1.2.3", "-1.-2", secretSentinel, "9".repeat(2000),
+  ];
+  for (const point of badAnnouncementPoints) {
+    beq(wasm.bls12381IsValidG1Point(point), false, `${point.slice(0, 20)} is no G1 point`);
+    refused(() => wasm.bls12381Send(stealthKey.K, point), `send to V = ${point.slice(0, 20)}`);
+    // An announcement that is not a G1 point is skipped, not an error.
+    bdeep(wasm.bls12381Scan(stealthKey.k, stealthKey.v, [point], ["00"]), [], "an invalid announcement is a non-match");
+    bdeep(wasm.bls12381ViewerScan(stealthKey.v, stealthKey.K, [point], ["00"]), [], "an invalid announcement is a non-match for a viewer");
+  }
+  for (const point of ["0.0", "1.1", stealthKey.V, "", "1.2.3", `${Q}.1`]) {
+    refused(() => wasm.bls12381Send(point, stealthKey.V), `send with K = ${point.slice(0, 20)}`);
+    refused(() => wasm.bls12381ViewerScan(stealthKey.v, point, [], []), `viewer scan with K = ${point.slice(0, 20)}`);
+  }
+  beq(wasm.bls12381IsValidG1Point(stealth.send[0].R.replace(".", ".0")), false, "a y with a leading zero is no G1 point");
+  beq(wasm.bls12381Poseidon(["1"]), healthy, "refusals leave the module usable");
+
+  // ── Trees ──────────────────────────────────────────────────────────────────
+  const classes = (name) => wasm[`Bls12381${name}`];
+  for (const tree of protocol.trees) {
+    const leavesPacked = pack(tree.leaves);
+    for (const Tree of [classes("MerkleTree"), classes("OrderedMerkleTree")]) {
+      const built = Tree.fromLeaves(tree.depth, leavesPacked);
+      beq(unpackOne(built.root()), tree.root, `${Tree.name} root, depth ${tree.depth} with ${tree.leaves.length} leaves`);
+      beq(built.depth, tree.depth);
+      beq(built.leafCount, tree.leaves.length);
+      for (const proof of tree.proofs) {
+        const opened = built.proofAt(proof.index);
+        bdeep(unpack(opened.siblings), proof.siblings, `${Tree.name} proof at ${proof.index}`);
+        beq(unpackOne(opened.leaf), tree.leaves[proof.index]);
+        beq(unpackOne(opened.root), tree.root);
+        beq(opened.index, proof.index);
+        beq(wasm.bls12381VerifyMerkleProof(tree.depth, opened.leaf, opened.index, opened.siblings, opened.root), true, "a proof verifies");
+        beq(wasm.bls12381VerifyMerkleProof(tree.depth + 1, opened.leaf, opened.index, opened.siblings, opened.root), false, "another depth");
+        beq(wasm.bls12381VerifyMerkleProof(tree.depth, opened.leaf, opened.index + 2 ** tree.depth, opened.siblings, opened.root), false, "an index above the capacity");
+        opened.free();
+      }
+      // Sequential insertion and bulk construction reach the same root.
+      const grown = new Tree(tree.depth);
+      for (const leaf of tree.leaves) grown.insert(be(leaf));
+      beq(unpackOne(grown.root()), tree.root, `${Tree.name} root by insertion`);
+      grown.free();
+      built.free();
+    }
+    const indexed = classes("MerkleTree").fromLeaves(tree.depth, leavesPacked);
+    if (tree.leaves.length < 2 ** tree.depth) {
+      bdeep(unpack(indexed.nextLeafFrontier()), tree.nextLeafFrontier, "nextLeafFrontier");
+    } else {
+      refusedWith(() => indexed.nextLeafFrontier(), /full/);
+    }
+    bdeep(unpack(indexed.leaves()), tree.leaves, "leaves");
+    for (const [index, leaf] of tree.leaves.entries()) beq(indexed.getIndex(be(leaf)), index, "reverse index");
+    indexed.free();
+  }
+  {
+    const Merkle = classes("MerkleTree");
+    const tree = Merkle.fromLeaves(8, pack([5, 6, 7]));
+    refused(() => tree.insert(be(6)), "a repeated leaf");
+    refused(() => tree.insert(be(R)), "a leaf at the modulus");
+    refused(() => tree.insert(be(R + 1n)), "a leaf above the modulus");
+    refused(() => tree.insertMany(pack([8, R])), "a bulk insertion with a leaf at the modulus");
+    beq(tree.leafCount, 3, "refused leaves leave the tree unchanged");
+    // BN254 refuses a value that is a BLS12-381 field element, and the reverse.
+    const sharedValue = BN254_R + 1n;
+    beq(tree.insert(be(sharedValue)), 3, "a value above the BN254 modulus is a BLS12-381 field element");
+    refused(() => wasm.MerkleTree.fromLeaves(8, pack([sharedValue])), "BN254 refuses it");
+    tree.truncate(0);
+    beq(tree.leafCount, 0);
+    tree.free();
+    const singleton = new Merkle(0);
+    beq(unpackOne(singleton.root()), "0");
+    beq(singleton.insert(be(7)), 0);
+    const singletonProof = singleton.proofAt(0);
+    beq(singletonProof.siblings.length, 0);
+    beq(wasm.bls12381VerifyMerkleProof(0, singletonProof.leaf, 0, singletonProof.siblings, singletonProof.root), true, "a depth-zero proof");
+    singletonProof.free();
+    singleton.free();
+  }
+  for (const vector of protocol.sharded.cases) {
+    const { depth, shardHeight } = protocol.sharded;
+    const ShardedTree = classes("ShardedNotesTree");
+    const sharded = new ShardedTree(depth, shardHeight);
+    for (const witness of vector.witnesses) sharded.markOwned(be(vector.leaves[witness.leafIndex]), witness.leafIndex);
+    sharded.appendMany(pack(vector.leaves));
+    beq(unpackOne(sharded.root()), vector.root, "sharded root");
+    beq(sharded.leafCount, vector.leaves.length);
+    for (const witness of vector.witnesses) {
+      const proof = sharded.witness(be(vector.leaves[witness.leafIndex]));
+      bdeep(unpack(proof.siblings), witness.siblings, `sharded witness at ${witness.leafIndex}`);
+      beq(proof.index, witness.leafIndex);
+      beq(wasm.bls12381VerifyMerkleProof(depth, proof.leaf, proof.index, proof.siblings, proof.root), true, "a sharded witness verifies");
+      proof.free();
+    }
+    const frontier = new (classes("NotesFrontier"))(depth, shardHeight);
+    const completed = frontier.appendMany(pack(vector.leaves));
+    beq(unpackOne(frontier.root()), vector.root, "frontier root");
+    beq(completed.length, sharded.completedShardCount, "completed shards");
+    for (const [index, shard] of completed.entries()) {
+      beq(shard.shardIndex, index);
+      beq(unpackOne(shard.root), unpackOne(sharded.completedShardRoot(index)), "completed shard root");
+      shard.free();
+    }
+    const snapshot = sharded.snapshot();
+    const restored = ShardedTree.restore(snapshot);
+    assert.deepEqual(Buffer.from(restored.snapshot()), Buffer.from(snapshot));
+    const parts = ShardedTree.restoreParts(depth, shardHeight, sharded.completedShardRoots(), sharded.liveLeaves());
+    beq(unpackOne(parts.root()), vector.root, "restored from parts");
+    for (const owned of sharded.drainDirtyOwnedNotes()) {
+      assert.ok(owned.leafIndex < vector.leaves.length);
+      owned.free();
+    }
+    for (const object of [restored, parts, sharded, frontier]) object.free();
+  }
+  {
+    // Owned notes: marked before their leaves arrive, frozen when their shard completes,
+    // adopted into a tree restored from storage, and the live shard rewound.
+    const { depth, shardHeight } = protocol.sharded;
+    const vector = protocol.sharded.cases.find((entry) => entry.leaves.length === 23);
+    const ShardedTree = classes("ShardedNotesTree");
+    const tree = new ShardedTree(depth, shardHeight);
+    for (const witness of vector.witnesses) tree.markOwned(be(vector.leaves[witness.leafIndex]), witness.leafIndex);
+    beq(tree.ownedNoteCount, vector.witnesses.length);
+    tree.appendMany(pack(vector.leaves));
+    beq(tree.completedShardCount, 2);
+    beq(tree.shardSize, 1 << shardHeight);
+    const dirty = tree.drainDirtyOwnedNotes();
+    beq(dirty.length, vector.witnesses.length);
+    for (const note of dirty) {
+      beq(note.frozen, note.leafIndex < tree.completedShardCount * tree.shardSize, "frozen exactly when its shard completed");
+      beq(unpackOne(note.noteId), vector.leaves[note.leafIndex]);
+      beq(note.withinShardSiblings.length, note.frozen ? 32 * shardHeight : 0);
+      note.free();
+    }
+    beq(tree.drainDirtyOwnedNotes().length, 0, "nothing is dirty after a drain");
+    const restored = ShardedTree.restoreParts(depth, shardHeight, tree.completedShardRoots(), tree.liveLeaves());
+    for (const note of tree.ownedNotes()) {
+      if (note.frozen) restored.adoptFrozenWitness(note.noteId, note.leafIndex, note.withinShardSiblings);
+      else restored.markOwned(note.noteId, note.leafIndex);
+      note.free();
+    }
+    assert.deepEqual(Buffer.from(restored.snapshot()), Buffer.from(tree.snapshot()));
+    blsChecks++;
+    for (const witness of vector.witnesses) {
+      const proof = restored.witness(be(vector.leaves[witness.leafIndex]));
+      bdeep(unpack(proof.siblings), witness.siblings, `adopted witness at ${witness.leafIndex}`);
+      proof.free();
+    }
+    const [first] = vector.witnesses;
+    beq(restored.unmarkOwned(be(vector.leaves[first.leafIndex])), true, "unmarkOwned drops an owned note");
+    beq(restored.unmarkOwned(be(vector.leaves[first.leafIndex])), false, "and only once");
+    refused(() => restored.witness(be(vector.leaves[first.leafIndex])), "no witness for a note no longer owned");
+    const rewound = new ShardedTree(depth, shardHeight);
+    for (const index of [3, 21, 22]) rewound.markOwned(be(vector.leaves[index]), index);
+    rewound.appendMany(pack(vector.leaves));
+    bdeep(unpack(rewound.rewindLiveTo(21)), vector.leaves.slice(21), "rewindLiveTo returns the owned notes it unmarks");
+    beq(rewound.leafCount, 21);
+    beq(rewound.ownedNoteCount, 1);
+    refused(() => rewound.rewindLiveTo(0), "a rewind across a completed shard");
+    for (const object of [tree, restored, rewound]) object.free();
+  }
+  {
+    // The frontier keeps its state across a snapshot and reports the shard it completes.
+    const Frontier = classes("NotesFrontier");
+    const frontier = new Frontier(8, 3);
+    const first = frontier.append(be(1));
+    beq(first.leafIndex, 0);
+    beq(first.hasCompletedShard, false);
+    beq(first.completedShardIndex, undefined);
+    beq(first.completedShardRoot.length, 0);
+    first.free();
+    frontier.appendMany(pack([2, 3, 4, 5, 6, 7]));
+    const last = frontier.append(be(8));
+    beq(last.hasCompletedShard, true);
+    beq(last.completedShardIndex, 0);
+    beq(last.completedShardRoot.length, 32);
+    last.free();
+    const snapshot = frontier.snapshot();
+    const restored = Frontier.restore(snapshot);
+    assert.deepEqual(Buffer.from(restored.snapshot()), Buffer.from(snapshot));
+    beq(restored.leafCount, 8);
+    beq(restored.shardCount, 1);
+    for (const object of [restored, frontier]) object.free();
+    const production = Frontier.production();
+    beq(production.depth, wasm.notesTreeDepth());
+    beq(production.shardHeight, wasm.notesShardHeight());
+    beq(production.shardSize, wasm.notesShardSize());
+    production.free();
+  }
+  {
+    // A snapshot of one field is refused by the other field's classes.
+    const blsFrontier = new (classes("NotesFrontier"))(8, 3);
+    blsFrontier.appendMany(pack([1, 2, 3]));
+    const bnFrontier = new wasm.NotesFrontier(8, 3);
+    bnFrontier.appendMany(pack([1, 2, 3]));
+    refusedWith(() => classes("NotesFrontier").restore(bnFrontier.snapshot()), /is not a BLS12-381 snapshot/);
+    refusedWith(() => wasm.NotesFrontier.restore(blsFrontier.snapshot()), /is not a BN254 snapshot/);
+    const blsSharded = new (classes("ShardedNotesTree"))(8, 3);
+    blsSharded.appendMany(pack([1, 2, 3]));
+    const bnSharded = new wasm.ShardedNotesTree(8, 3);
+    bnSharded.appendMany(pack([1, 2, 3]));
+    refusedWith(() => classes("ShardedNotesTree").restore(bnSharded.snapshot()), /is not a BLS12-381 snapshot/);
+    refusedWith(() => wasm.ShardedNotesTree.restore(blsSharded.snapshot()), /is not a BN254 snapshot/);
+    // The same leaves hash to different roots.
+    assert.notDeepEqual(Buffer.from(blsFrontier.root()), Buffer.from(bnFrontier.root()));
+    blsSharded.append(be(R - 1n));
+    refusedWith(() => blsSharded.append(be(R)), /canonical 32-byte/);
+    refusedWith(() => blsSharded.append(be(R + 1n)), /canonical 32-byte/);
+    refusedWith(() => blsSharded.appendMany(pack([5, R])), /not canonical/);
+    refusedWith(() => classes("ShardedNotesTree").restoreParts(8, 3, pack([R]), new Uint8Array(0)), /not canonical/);
+    beq(blsSharded.leafCount, 4, "refused leaves leave the sharded tree unchanged");
+    for (const object of [blsFrontier, bnFrontier, blsSharded, bnSharded]) object.free();
+  }
+  {
+    // Field, packed-field and snapshot bytes are Uint8Arrays, never another array-like.
+    const Merkle = classes("MerkleTree");
+    const tree = Merkle.fromLeaves(8, new Uint8Array(pack([1, 2, 3])));
+    const shards = new (classes("ShardedNotesTree"))(8, 3);
+    beq(tree.getIndex(new Uint8Array(be(2))), 1, "a plain Uint8Array field input");
+    for (const bytes of [Array.from(be(2)), "1".repeat(32), new Uint16Array(16), new Uint8ClampedArray(32), new DataView(new ArrayBuffer(32)), { length: 32 }, null, undefined]) {
+      refused(() => tree.getIndex(bytes));
+      refused(() => tree.insertMany(bytes));
+      refused(() => Merkle.fromLeaves(8, bytes));
+      refused(() => wasm.bls12381VerifyMerkleProof(8, bytes, 0, bytes, bytes));
+      refused(() => classes("NotesFrontier").restore(bytes));
+      refused(() => classes("ShardedNotesTree").restore(bytes));
+      refused(() => shards.append(bytes));
+      refused(() => tree.buildBoundPendingCommitment(4, bytes));
+    }
+    beq(tree.leafCount, 3);
+    beq(shards.leafCount, 0);
+    tree.free();
+    shards.free();
+  }
+
+  // ── The calldata binding and the calldata-bound pending-notes commitment ───
+  for (const vector of protocol.calldata) {
+    const binding = wasm.bls12381BindCalldata(vector.words);
+    beq(binding.commitment, vector.commitment, `${vector.name} commitment`);
+    beq(binding.y, vector.y, `${vector.name} y`);
+    beq(binding.x, vector.x, `${vector.name} x`);
+    assert.ok(binding instanceof wasm.Bls12381CalldataBinding);
+    binding.free();
+  }
+  refused(() => wasm.bls12381BindCalldata([]));
+  refused(() => wasm.bls12381BindCalldata([R.toString()]), "a word at the modulus");
+  refused(() => wasm.bls12381BindCalldata(["1", (R + 7n).toString()]), "a word above the modulus");
+  refused(() => wasm.bls12381BindCalldata(Array.from({ length: 8193 }, () => "1")), "too many words");
+  wasm.bls12381BindCalldata(Array.from({ length: 8192 }, () => "1")).free();
+  for (const words of ["123", new Set(["1"]), { length: 1, 0: "1" }, [1], ["1", 2], [, "1"], null, undefined]) {
+    refused(() => wasm.bls12381BindCalldata(words), "only an array of strings");
+  }
+  // A word between the two moduli is a BLS12-381 word and no BN254 one.
+  const betweenModuli = (BN254_R + 1n).toString();
+  wasm.bls12381BindCalldata([betweenModuli]).free();
+  refused(() => wasm.bindCalldata([betweenModuli]));
+  const checkBoundCommitment = (bound, expected, batchSize, label) => {
+    beq(unpackOne(bound.newNotesRoot), expected.newNotesRoot, `${label} newNotesRoot`);
+    beq(String(bound.newNoteIndex), expected.newNoteIndex, `${label} newNoteIndex`);
+    beq(unpackOne(bound.commitment), expected.commitment, `${label} commitment`);
+    beq(unpackOne(bound.y), expected.y, `${label} y`);
+    beq(unpackOne(bound.x), expected.x, `${label} x`);
+    bdeep(unpack(bound.noteIds), expected.noteIds, `${label} noteIds`);
+    const input = JSON.parse(bound.circuitInputJson);
+    beq(input.currentNoteIndex, expected.currentNoteIndex, `${label} currentNoteIndex`);
+    beq(input.currentNotesRoot, expected.currentNotesRoot, `${label} currentNotesRoot`);
+    bdeep(input.pendingNoteIds, [...expected.noteIds, ...Array(batchSize - expected.noteIds.length).fill("0")], `${label} pendingNoteIds`);
+    bdeep(input.frontier, expected.frontier, `${label} frontier`);
+    beq(input.x, expected.x, `${label} circuit input x`);
+  };
+  {
+    const { batchSize, treeDepth, cases } = protocol.boundPending;
+    for (const vector of cases) {
+      const tree = classes("MerkleTree").fromLeaves(treeDepth, pack(vector.existing));
+      const frontier = new (classes("NotesFrontier"))(treeDepth, 2);
+      frontier.appendMany(pack(vector.existing));
+      bdeep(unpack(tree.nextLeafFrontier()), vector.frontier, "tree frontier");
+      bdeep(unpack(frontier.nextLeafFrontier()), vector.frontier, "frontier frontier");
+      const fromTree = tree.buildBoundPendingCommitment(batchSize, pack(vector.noteIds));
+      const fromFrontier = frontier.buildBoundPendingCommitment(batchSize, pack(vector.noteIds));
+      for (const [bound, label] of [[fromTree, "tree"], [fromFrontier, "frontier"]]) {
+        checkBoundCommitment(bound, vector, batchSize, `${label} with ${vector.existing.length} existing`);
+        assert.ok(bound instanceof wasm.Bls12381BoundPendingCommitment);
+        bound.free();
+      }
+      beq(unpackOne(tree.root()), vector.newNotesRoot, "the tree holds the batch");
+      beq(unpackOne(frontier.root()), vector.newNotesRoot, "the frontier holds the batch");
+      beq(tree.leafCount, Number(vector.newNoteIndex));
+      tree.free();
+      frontier.free();
+    }
+    // A refused batch leaves the tree unchanged.
+    const tree = classes("MerkleTree").fromLeaves(treeDepth, pack([11, 12]));
+    const frontier = new (classes("NotesFrontier"))(treeDepth, 2);
+    frontier.appendMany(pack([11, 12]));
+    const root = Buffer.from(tree.root()).toString("hex");
+    for (const target of [tree, frontier]) {
+      refused(() => target.buildBoundPendingCommitment(batchSize, pack([7, 0])), "a zero id");
+      refused(() => target.buildBoundPendingCommitment(batchSize, pack([7, 7])), "a repeated id");
+      refused(() => target.buildBoundPendingCommitment(batchSize, pack([R])), "an id at the modulus");
+      refused(() => target.buildBoundPendingCommitment(batchSize, pack([R + 1n])), "an id above the modulus");
+      refused(() => target.buildBoundPendingCommitment(batchSize, new Uint8Array(0)), "no ids");
+      refused(() => target.buildBoundPendingCommitment(2, pack([7, 8, 9])), "more ids than the batch");
+      refused(() => target.buildBoundPendingCommitment(batchSize, new Uint8Array(33)), "a partial id");
+      for (const size of [2 ** 32 + 4, 4.9, -1, Number.NaN, 0, 4097, "4", true, [4], 4n, null, undefined]) {
+        refused(() => target.buildBoundPendingCommitment(size, pack([7])), `batch size ${String(size)}`);
+      }
+    }
+    refused(() => tree.buildBoundPendingCommitment(batchSize, pack([11])), "an id already in the tree");
+    beq(Buffer.from(tree.root()).toString("hex"), root, "a refused batch leaves the tree unchanged");
+    beq(tree.leafCount, 2);
+    beq(frontier.leafCount, 2);
+    tree.free();
+    frontier.free();
+  }
+  {
+    // The production geometry: batch 256, depth 30, five notes already in the tree.
+    const existing = [11, 12, 13, 14, 15];
+    const batch = [21, 22, 23];
+    const frontier = classes("NotesFrontier").production();
+    frontier.appendMany(pack(existing));
+    const tree = classes("MerkleTree").fromLeaves(30, pack(existing));
+    for (const target of [frontier, tree]) {
+      const bound = target.buildBoundPendingCommitment(256, pack(batch));
+      const input = JSON.parse(bound.circuitInputJson);
+      beq(input.currentNoteIndex, String(boundInput.currentNoteIndex));
+      beq(input.currentNotesRoot, boundInput.currentNotesRoot);
+      bdeep(input.pendingNoteIds, boundInput.pendingNoteIds);
+      bdeep(input.frontier, boundInput.frontier);
+      beq(input.x, boundInput.x);
+      beq(unpackOne(bound.x), boundInput.x);
+      bound.free();
+    }
+    frontier.free();
+    tree.free();
+  }
+
+  // ── Argument types ─────────────────────────────────────────────────────────
+  // Every parameter of every export takes only the type its TypeScript signature
+  // names, and anything else is an ordinary Error: a number or an object where a
+  // string belongs would otherwise reach the glue's string copy and trap in
+  // linear memory. The signatures are read from the module's own declarations,
+  // so an export without an entry below fails the test.
+  {
+    const declarations = fs.readFileSync(path.join(path.dirname(moduleFile), "curvy_wasm.d.ts"), "utf8");
+    const signatures = new Map();
+    {
+      let owner = null;
+      const parameters = (list) =>
+        list === "" ? [] : list.split(", ").map((entry) => {
+          const [name, type] = entry.split(": ");
+          assert.ok(["string", "string[]", "number", "Uint8Array"].includes(type), `${name}: ${type} has no wrong-type values`);
+          return { name, type };
+        });
+      for (const line of declarations.split("\n")) {
+        const declared = /^export class (Bls12381\w+) \{/.exec(line);
+        if (declared) owner = declared[1];
+        else if (line === "}") owner = null;
+        else if (owner === null) {
+          const found = /^export function (bls12381\w+)\((.*)\): .*;$/.exec(line);
+          if (found) signatures.set(found[1], parameters(found[2]));
+        } else {
+          const found = /^ {4}(?:static )?(constructor|\w+)\((.*?)\)(?:: .*)?;$/.exec(line);
+          if (found && found[1] !== "free") signatures.set(`${owner}.${found[1]}`, parameters(found[2]));
+        }
+      }
+    }
+
+    const camel = (name) => name.replace(/_(\w)/g, (_, letter) => letter.toUpperCase());
+    const detach = (array) => {
+      structuredClone(array.buffer, { transfer: [array.buffer] });
+      return array;
+    };
+    const outOfBounds = () => {
+      const buffer = new ArrayBuffer(64, { maxByteLength: 128 });
+      const view = new Uint8Array(buffer, 32, 32);
+      buffer.resize(40);
+      return view;
+    };
+    const coerces = { toString() { throw new Error("coerced"); }, valueOf() { throw new Error("coerced"); } };
+    const wrongValues = {
+      string: () => [
+        ["a number", 1], ["zero", 0], ["NaN", Number.NaN], ["Infinity", Infinity], ["a fraction", 1.5], ["a negative", -1],
+        ["true", true], ["false", false], ["a bigint", 1n], ["null", null], ["undefined", undefined],
+        ["an object", {}], ["an object that cannot convert", coerces], ["an empty array", []], ["an array of the string", ["1"]],
+        ["an array of the sentinel", [secretSentinel]], ["a String object", new String("1")],
+        ["a String object of the sentinel", new String(secretSentinel)], ["a symbol", Symbol("1")], ["a function", () => "1"],
+        ["a Uint8Array", new Uint8Array([49])], ["a Date", new Date(0)],
+      ],
+      "string[]": () => [
+        ["a string", "12"], ["the sentinel", secretSentinel], ["a String object", new String("12")],
+        ["an array-like", { length: 2, 0: "1", 1: "2" }], ["a proxy of an array-like", new Proxy({ length: 1, 0: "1" }, {})],
+        ["a Set", new Set(["1"])], ["a Map", new Map()], ["a generator", (function* () { yield "1"; })()],
+        ["an arguments object", (function () { return arguments; })("1")], ["a Uint8Array", new Uint8Array(2)],
+        ["a number", 1], ["true", true], ["null", null], ["undefined", undefined], ["an object", {}], ["an object that cannot convert", coerces],
+        ["an array of numbers", [1]], ["a number among strings", ["1", 2]], ["a bigint element", [1n]], ["a boolean element", [true]],
+        ["a null element", [null]], ["an undefined element", [undefined]], ["a hole", [, "1"]], ["a nested array", [["1"]]],
+        ["a String object element", [new String("1")]], ["an element that converts to a string", [{ toString: () => "1" }]],
+        ["an element holding the sentinel", [{ toString: () => secretSentinel }]],
+        ["an array whose element getter throws", Object.defineProperty(["1"], 0, { get() { throw new Error("read"); } })],
+        ["a proxy of an array whose get trap throws", new Proxy(["1"], { get() { throw new Error("read"); } })],
+        ["a revoked proxy", (() => { const revoked = Proxy.revocable([], {}); revoked.revoke(); return revoked.proxy; })()],
+      ],
+      number: (valid) => [
+        ["a string", String(valid)], ["an empty string", ""], ["true", true], ["false", false], ["a bigint", BigInt(valid)],
+        ["null", null], ["undefined", undefined], ["an object", {}], ["an empty array", []], ["an array of the number", [valid]],
+        ["NaN", Number.NaN], ["Infinity", Infinity], ["-Infinity", -Infinity], ["a fraction", valid + 0.5],
+        ["a tiny fraction", valid + 1e-9], ["a negative", -valid - 1], ["2 ** 32", 2 ** 32], [`2 ** 32 + ${valid}`, 2 ** 32 + valid],
+        [`2 ** 33 + ${valid}`, 2 ** 33 + valid], ["2 ** 53", 2 ** 53], ["a Number object", new Number(valid)],
+        ["an object that cannot convert", coerces], ["a symbol", Symbol("1")],
+      ],
+      Uint8Array: () => [
+        ["an array", Array.from(be(2))], ["a string", "1".repeat(32)], ["a Uint16Array", new Uint16Array(16)],
+        ["a Uint8ClampedArray", new Uint8ClampedArray(32)], ["a DataView", new DataView(new ArrayBuffer(32))],
+        ["an ArrayBuffer", new ArrayBuffer(32)], ["an array-like", { length: 32 }], ["a number", 32], ["null", null],
+        ["undefined", undefined], ["an object that cannot convert", coerces],
+        ["a proxy of a Uint8Array", new Proxy(new Uint8Array(32), {})],
+        ["a detached Uint8Array", detach(new Uint8Array(32))], ["a detached empty Uint8Array", detach(new Uint8Array(0))],
+        ["a detached view of a larger buffer", detach(new Uint8Array(new ArrayBuffer(64), 8, 32))],
+        ["a detached Buffer", detach(Buffer.from(new ArrayBuffer(32)))],
+        ["a view outside its resizable buffer", outOfBounds()],
+      ],
+    };
+
+    // A valid call of each export, and for a class the object to call it on
+    // and what must not change when the call is refused.
+    const sharedVector = protocol.sharded.cases.find((entry) => entry.leaves.length === 23);
+    const shardedParts = () => {
+      const source = new (classes("ShardedNotesTree"))(protocol.sharded.depth, protocol.sharded.shardHeight);
+      for (const witness of sharedVector.witnesses) source.markOwned(be(sharedVector.leaves[witness.leafIndex]), witness.leafIndex);
+      source.appendMany(pack(sharedVector.leaves));
+      const frozen = source.ownedNotes().find((note) => note.frozen);
+      return { source, frozen };
+    };
+    const { source: shardedSource, frozen: frozenNote } = shardedParts();
+    const frozenWitness = [frozenNote.noteId, frozenNote.leafIndex, frozenNote.withinShardSiblings];
+    const shardedRestored = () =>
+      classes("ShardedNotesTree").restoreParts(protocol.sharded.depth, protocol.sharded.shardHeight, shardedSource.completedShardRoots(), shardedSource.liveLeaves());
+    const exportKey = stealth.keys.find((entry) => entry.K === stealth.send[0].K && entry.V === stealth.send[0].V);
+    const signatureRow = eddsa.seedSignatures[0];
+    const signatureArguments = [signatureRow.message, signatureRow.publicKey.x, signatureRow.publicKey.y, signatureRow.R8.x, signatureRow.R8.y, signatureRow.S];
+    const ephemeral = witnessBls.ephemeral[0];
+    const proofTree = classes("MerkleTree").fromLeaves(8, pack([5, 6, 7]));
+    const treeProof = proofTree.proofAt(1);
+    const bytes = (...values) => new Uint8Array(pack(values));
+    const treeSummary = (tree) => [Buffer.from(tree.root()).toString("hex"), tree.leafCount];
+    const shardedSummary = (tree) => [...treeSummary(tree), tree.ownedNoteCount];
+    const frontierWith = (leaves) => {
+      const frontier = new (classes("NotesFrontier"))(8, 3);
+      frontier.appendMany(bytes(...leaves));
+      return frontier;
+    };
+    const merkleWith = (Tree, leaves) => Tree.fromLeaves(8, bytes(...leaves));
+    const batchSize = 4;
+    const seedBytes = () => Uint8Array.from(Buffer.from(eddsa.seedSignatures[1].seed, "hex"));
+    const scalarBytes = () => leBytes(eddsa.scalarSignatures[1].secret);
+    const signerSummary = (signer) => signer.publicKey();
+    const cases = {
+      bls12381Poseidon: { valid: () => [["1", "2"]] },
+      bls12381OwnerHash: { valid: () => ["1", "2", "3"] },
+      bls12381NoteId: { valid: () => ["1", "2", "3"] },
+      bls12381Nullifier: { valid: () => ["1", "2", "3"] },
+      bls12381PubFromPrivateKey: { valid: () => [signatureRow.seed] },
+      bls12381Sign: { valid: () => ["1", signatureRow.seed] },
+      bls12381PubFromScalar: { valid: () => ["1"] },
+      bls12381SignWithScalar: { valid: () => ["1", "1"] },
+      bls12381VerifySignature: { valid: () => [...signatureArguments] },
+      bls12381EncryptAmountToken: { valid: () => ["1", "1", cipherRow.sharedSecret, ...cipherRow.ephemeralKey] },
+      bls12381DecryptAmountToken: { valid: () => ["1", "1", cipherRow.sharedSecret, ...cipherRow.ephemeralKey] },
+      bls12381SharedSecret: { valid: () => [cipherRow.spendingPubKey] },
+      bls12381EncodeEphemeralKey: { valid: () => [...ephemeral.point] },
+      bls12381DecodeEphemeralKey: { valid: () => [...ephemeral.limbs] },
+      bls12381GetMeta: { valid: () => [exportKey.k, exportKey.v] },
+      bls12381Send: { valid: () => [exportKey.K, exportKey.V] },
+      bls12381Scan: { valid: () => [exportKey.k, exportKey.v, [stealth.send[0].R], [stealth.send[0].viewTag]] },
+      bls12381ViewerScan: { valid: () => [exportKey.v, exportKey.K, [stealth.send[0].R], [stealth.send[0].viewTag]] },
+      bls12381IsValidG1Point: { valid: () => [stealth.send[0].R] },
+      bls12381BindCalldata: { valid: () => [["1", "2"]] },
+      bls12381VerifyMerkleProof: {
+        valid: () => [8, treeProof.leaf, treeProof.index, treeProof.siblings, treeProof.root],
+      },
+      "Bls12381SeedSigner.constructor": { valid: () => [seedBytes()] },
+      "Bls12381ScalarSigner.constructor": { valid: () => [scalarBytes()] },
+      "Bls12381SeedSigner.sign": { make: () => new wasm.Bls12381SeedSigner(seedBytes()), summary: signerSummary, valid: () => ["1"] },
+      "Bls12381ScalarSigner.sign": { make: () => new wasm.Bls12381ScalarSigner(scalarBytes()), summary: signerSummary, valid: () => ["1"] },
+      "Bls12381MerkleTree.constructor": { valid: () => [8] },
+      "Bls12381MerkleTree.fromLeaves": { valid: () => [8, bytes(5, 6, 7)] },
+      "Bls12381MerkleTree.insert": { make: () => merkleWith(classes("MerkleTree"), [5, 6, 7]), summary: treeSummary, valid: () => [bytes(100)] },
+      "Bls12381MerkleTree.insertMany": { make: () => merkleWith(classes("MerkleTree"), [5, 6, 7]), summary: treeSummary, valid: () => [bytes(100, 101)] },
+      "Bls12381MerkleTree.getIndex": { make: () => merkleWith(classes("MerkleTree"), [5, 6, 7]), summary: treeSummary, valid: () => [bytes(6)] },
+      "Bls12381MerkleTree.proof": { make: () => merkleWith(classes("MerkleTree"), [5, 6, 7]), summary: treeSummary, valid: () => [bytes(6)] },
+      "Bls12381MerkleTree.proofAt": { make: () => merkleWith(classes("MerkleTree"), [5, 6, 7]), summary: treeSummary, valid: () => [1] },
+      "Bls12381MerkleTree.truncate": { make: () => merkleWith(classes("MerkleTree"), [5, 6, 7]), summary: treeSummary, valid: () => [1] },
+      "Bls12381MerkleTree.buildBoundPendingCommitment": { make: () => merkleWith(classes("MerkleTree"), [11, 12]), summary: treeSummary, valid: () => [batchSize, bytes(7)] },
+      "Bls12381OrderedMerkleTree.constructor": { valid: () => [8] },
+      "Bls12381OrderedMerkleTree.fromLeaves": { valid: () => [8, bytes(5, 5, 7)] },
+      "Bls12381OrderedMerkleTree.insert": { make: () => merkleWith(classes("OrderedMerkleTree"), [5, 5, 7]), summary: treeSummary, valid: () => [bytes(5)] },
+      "Bls12381OrderedMerkleTree.insertMany": { make: () => merkleWith(classes("OrderedMerkleTree"), [5, 5, 7]), summary: treeSummary, valid: () => [bytes(5, 6)] },
+      "Bls12381OrderedMerkleTree.proofAt": { make: () => merkleWith(classes("OrderedMerkleTree"), [5, 5, 7]), summary: treeSummary, valid: () => [1] },
+      "Bls12381NotesFrontier.constructor": { valid: () => [8, 3] },
+      "Bls12381NotesFrontier.restore": { valid: () => [frontierWith([1, 2, 3]).snapshot()] },
+      "Bls12381NotesFrontier.append": { make: () => frontierWith([1, 2, 3]), summary: treeSummary, valid: () => [bytes(9)] },
+      "Bls12381NotesFrontier.appendMany": { make: () => frontierWith([1, 2, 3]), summary: treeSummary, valid: () => [bytes(9, 10)] },
+      "Bls12381NotesFrontier.buildBoundPendingCommitment": { make: () => frontierWith([11, 12]), summary: treeSummary, valid: () => [batchSize, bytes(7)] },
+      "Bls12381ShardedNotesTree.constructor": { valid: () => [8, 3] },
+      "Bls12381ShardedNotesTree.restore": { valid: () => [shardedSource.snapshot()] },
+      "Bls12381ShardedNotesTree.restoreParts": { valid: () => [8, 3, shardedSource.completedShardRoots(), shardedSource.liveLeaves()] },
+      "Bls12381ShardedNotesTree.append": { make: () => shardedRestored(), summary: shardedSummary, valid: () => [bytes(900)] },
+      "Bls12381ShardedNotesTree.appendMany": { make: () => shardedRestored(), summary: shardedSummary, valid: () => [bytes(900, 901)] },
+      "Bls12381ShardedNotesTree.markOwned": { make: () => shardedRestored(), summary: shardedSummary, valid: () => [bytes(900), 23] },
+      "Bls12381ShardedNotesTree.unmarkOwned": { make: () => shardedRestored(), summary: shardedSummary, valid: () => [bytes(900)] },
+      "Bls12381ShardedNotesTree.adoptFrozenWitness": { make: () => shardedRestored(), summary: shardedSummary, valid: () => [...frozenWitness] },
+      "Bls12381ShardedNotesTree.witness": { make: () => { const tree = shardedRestored(); tree.adoptFrozenWitness(...frozenWitness); return tree; }, summary: shardedSummary, valid: () => [frozenNote.noteId] },
+      "Bls12381ShardedNotesTree.rewindLiveTo": { make: () => shardedRestored(), summary: shardedSummary, valid: () => [22] },
+      "Bls12381ShardedNotesTree.completedShardRoot": { make: () => shardedRestored(), summary: shardedSummary, valid: () => [0] },
+    };
+    const covered = [...signatures].filter(([, params]) => params.length > 0).map(([key]) => key).sort();
+    bdeep(Object.keys(cases).sort(), covered, "every parameter of every BLS12-381 export has wrong-type cases, and every case names an export");
+
+    const refusal = (key, name, type, label, invoke) => {
+      assert.throws(invoke, (error) => {
+        assert.ok(error instanceof Error && !(error instanceof WebAssembly.RuntimeError), `${key}: ${name} as ${label}: ${error}`);
+        assert.ok(!error.message.includes("PRIVATE_SENTINEL") && !error.message.includes("coerced"), `${key}: ${name} as ${label} leaked: ${error.message}`);
+        // The refusal names the parameter: in the signature's spelling, its camelCase one, or
+        // for `words` the element it reports (`word 0 is not a string`).
+        if (type !== "Uint8Array") {
+          const spellings = [name, camel(name), name.replace(/s$/, "")];
+          assert.ok(spellings.some((spelling) => error.message.includes(spelling)), `${key}: ${name} as ${label}: ${error.message}`);
+        }
+        return true;
+      });
+      blsChecks++;
+    };
+    for (const [key, entry] of Object.entries(cases)) {
+      const params = signatures.get(key);
+      const [className, member] = key.includes(".") ? key.split(".") : [null, key];
+      const target = className === null ? wasm : wasm[className];
+      // The valid call is accepted, on its own object where the export is a method.
+      const run = (object, args) => {
+        if (className === null) return wasm[member](...args);
+        if (member === "constructor") return new target(...args);
+        return (object ?? target)[member](...args);
+      };
+      const first = run(entry.make?.(), entry.valid());
+      if (first && typeof first.free === "function") first.free();
+      blsChecks++;
+      const object = entry.make?.() ?? null;
+      const summary = object && entry.summary(object);
+      params.forEach(({ name, type }, index) => {
+        for (const [label, value] of wrongValues[type](entry.valid()[index])) {
+          const args = entry.valid();
+          args[index] = value;
+          refusal(key, name, type, label, () => run(object, args));
+          // The module and the same object still work, and nothing changed.
+          beq(wasm.bls12381Poseidon(["1"]), healthy, `${key}: the module works after ${name} as ${label}`);
+          if (object) bdeep(entry.summary(object), summary, `${key}: ${name} as ${label} left the object changed`);
+        }
+      });
+      if (object) object.free();
+    }
+
+    // A buffer another thread may write, and one that grows or shrinks, are valid inputs.
+    {
+      const shared = new Uint8Array(new SharedArrayBuffer(64));
+      shared.set(bytes(5, 6));
+      const resizable = new ArrayBuffer(96, { maxByteLength: 128 });
+      new Uint8Array(resizable).set(bytes(5, 6, 7));
+      const tracking = new Uint8Array(resizable, 0, 64);
+      for (const input of [shared, new Uint8Array(resizable).subarray(0, 64), tracking]) {
+        const tree = classes("MerkleTree").fromLeaves(8, input);
+        beq(tree.leafCount, 2, "a shared or resizable buffer is read as it is");
+        tree.free();
+      }
+      const lengthTracking = new Uint8Array(resizable);
+      resizable.resize(64);
+      beq(classes("MerkleTree").fromLeaves(8, lengthTracking).leafCount, 2, "a length-tracking view reads its current length");
+    }
+    // A detached buffer is refused by every byte input, never read as an empty one, and
+    // leaves the tree callable and freeable.
+    {
+      const tree = merkleWith(classes("MerkleTree"), [5, 6, 7]);
+      const root = tree.root();
+      for (const call of [
+        (detached) => tree.insertMany(detached), (detached) => tree.insert(detached), (detached) => tree.getIndex(detached),
+        (detached) => tree.proof(detached), (detached) => tree.buildBoundPendingCommitment(4, detached),
+        (detached) => classes("MerkleTree").fromLeaves(8, detached), (detached) => classes("NotesFrontier").restore(detached),
+        (detached) => classes("ShardedNotesTree").restore(detached), (detached) => wasm.bls12381VerifyMerkleProof(8, detached, 0, bytes(1), bytes(1)),
+        (detached) => new wasm.Bls12381SeedSigner(detached), (detached) => new wasm.Bls12381ScalarSigner(detached),
+      ]) {
+        for (const size of [0, 32, 64]) refusedWith(() => call(detach(new Uint8Array(size))), /detached/);
+      }
+      assert.deepEqual(Buffer.from(tree.root()), Buffer.from(root));
+      beq(tree.leafCount, 3, "a refused detached input leaves the tree unchanged");
+      tree.insert(bytes(8));
+      tree.free();
+    }
+    // An engine without `ArrayBuffer.prototype.detached` still refuses a detached
+    // buffer, an empty one included: the copy reports it.
+    {
+      const descriptor = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, "detached");
+      Object.defineProperty(ArrayBuffer.prototype, "detached", { configurable: true, value: undefined });
+      try {
+        const tree = merkleWith(classes("MerkleTree"), [5, 6, 7]);
+        for (const size of [0, 32, 64]) {
+          refusedWith(() => tree.insertMany(detach(new Uint8Array(size))), /detached or out of bounds/);
+          refusedWith(() => new wasm.Bls12381SeedSigner(detach(new Uint8Array(size))), /detached or out of bounds|exactly 32 bytes/);
+        }
+        refusedWith(() => tree.insertMany(outOfBounds()), /detached or out of bounds/);
+        beq(tree.leafCount, 3, "a refused buffer leaves the tree unchanged without the detached property");
+        tree.insert(bytes(8));
+        tree.free();
+      } finally {
+        if (descriptor) Object.defineProperty(ArrayBuffer.prototype, "detached", descriptor);
+        else delete ArrayBuffer.prototype.detached;
+      }
+    }
+  }
+
+  console.log(`BLS12-381 smoke test: ${blsChecks} checks passed (${blsNames.length} exports, vectors and refusals)`);
+}
