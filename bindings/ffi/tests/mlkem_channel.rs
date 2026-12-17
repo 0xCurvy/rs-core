@@ -347,6 +347,11 @@ fn invalid_inputs_are_rejected() {
             CurvyStatus::InvalidArgument
         );
     }
+    let mut tags = empty();
+    assert_eq!(
+        unsafe { curvy_mlkem1024_channel_key_lookup_tags(key, 0, 65_537, &mut tags) },
+        CurvyStatus::InvalidArgument
+    );
     let mut out: *mut c_char = ptr::null_mut();
     assert_eq!(
         unsafe {

@@ -803,7 +803,7 @@ enum CurvyStatus curvy_mlkem1024_channel_key_lookup_tag(uint64_t handle,
 /**
  * Writes the 8-byte lookup tags of up to `count` payment indexes from
  * `first_index`, concatenated in index order; the window stops at index
- * `UINT32_MAX`.
+ * `UINT32_MAX`. Returns `InvalidArgument` when `count` is above 65536.
  * # Safety
  * `out` points to writable `CurvyBytes`. Free output with `curvy_bytes_free`.
  */

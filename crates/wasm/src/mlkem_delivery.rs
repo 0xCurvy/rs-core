@@ -195,6 +195,9 @@ fn u32_from_js(value: &JsValue, name: &str, code: &str) -> Result<u32, JsValue> 
     }
 }
 
+/// The most lookup tags one `lookupTags` call returns.
+const MAX_LOOKUP_TAGS: u32 = 1 << 16;
+
 fn payment_index_from_js(value: &JsValue) -> Result<u32, JsValue> {
     u32_from_js(value, "paymentIndex", "invalid-payment-index")
 }
@@ -553,7 +556,8 @@ impl WasmMlKem1024ChannelKey {
     }
 
     /// The lookup tags of up to `count` payment indexes from `firstIndex`, in
-    /// index order; the window stops at index `2 ** 32 - 1`.
+    /// index order; the window stops at index `2 ** 32 - 1`. `count` is at
+    /// most 65536.
     #[wasm_bindgen(js_name = lookupTags, unchecked_return_type = "Uint8Array[]")]
     pub fn lookup_tags(
         &self,
@@ -562,6 +566,13 @@ impl WasmMlKem1024ChannelKey {
     ) -> Result<js_sys::Array, JsValue> {
         let first_index = payment_index_from_js(&first_index)?;
         let count = u32_from_js(&count, "count", "invalid-count")?;
+        if count > MAX_LOOKUP_TAGS {
+            return Err(coded_error(
+                "count must be at most 65536",
+                "invalid-count",
+                &[],
+            ));
+        }
         Ok(self
             .key
             .lookup_tags(first_index, count)

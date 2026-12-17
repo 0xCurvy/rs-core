@@ -825,6 +825,8 @@ console.log("Calldata binding and bound pending-commitment vectors passed");
     throwsCode(() => payee.lookupTag(bad), "invalid-payment-index", {}, `paymentIndex ${String(bad)}`);
   }
   throwsCode(() => payee.lookupTags(0, -1), "invalid-count", {}, "count");
+  throwsCode(() => payee.lookupTags(0, 65537), "invalid-count", {}, "count above 65536");
+  same(payee.lookupTags(0, 65536).length, 65536, "largest window");
   throwsCode(() => payer.sendTaggedOutput(0, { amount: "79228162514264337593543950336", tokenId: 1 }), "amount-too-large", { outputIndex: 0 }, "tagged amount");
   throwsCode(() => payer.sendTaggedOutput(0, { amount: "1", tokenId: -1 }), "invalid-token-id", { outputIndex: 0 }, "tagged token id");
   throwsCode(() => payer.sendRekey(0, recipient.viewPublicKey(), []), "no-outputs", {}, "re-key outputs");

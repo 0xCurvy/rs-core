@@ -183,7 +183,7 @@ writes a handle; `curvy_mlkem1024_channel_key_free` erases the key.
 |---|---|
 | `curvy_mlkem1024_channel_key_to_bytes` | `CurvyBytes`: the 32 key bytes |
 | `curvy_mlkem1024_channel_key_lookup_tag` | `CurvyBytes`: 8-byte lookup tag of a `uint32_t` payment index |
-| `curvy_mlkem1024_channel_key_lookup_tags` | `CurvyBytes`: up to `count` lookup tags from `first_index`, concatenated |
+| `curvy_mlkem1024_channel_key_lookup_tags` | `CurvyBytes`: up to `count` (at most 65536) lookup tags from `first_index`, concatenated |
 | `curvy_mlkem1024_channel_key_send_tagged_output` | `CurvyBytes`: 24-byte tagged output and its 32-byte note secret |
 | `curvy_mlkem1024_channel_key_open_tagged_output` | JSON `[amount, tokenId, noteSecretHex]`, `[]` when the tag is not that index's |
 | `curvy_mlkem1024_channel_key_send_rekey` | `CurvyBytes`: re-key, 32-byte note secrets concatenated, and the new channel key |

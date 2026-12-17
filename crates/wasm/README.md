@@ -188,8 +188,9 @@ channel key; `free()` erases it.
   `n` outputs.
 - `MlKem1024ViewKey.selfChannelKey()` is a channel for the account's own
   outputs, such as change, derived from the view key seed of that key version.
-- Payment indexes are integers from 0 to `2 ** 32 - 1`. Channel keys are
-  secret: erase the arrays (`fill(0)`) once stored.
+- Payment indexes are integers from 0 to `2 ** 32 - 1`; `lookupTags` returns
+  at most 65536 tags. Channel keys are secret: erase the arrays (`fill(0)`)
+  once stored.
 - Opened outputs are candidates, like scan results: check the note id on chain.
 
 ## Hash note ownership

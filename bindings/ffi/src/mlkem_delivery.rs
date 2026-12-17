@@ -34,6 +34,9 @@ use crate::registry::Registry;
 static VIEW_KEYS: Registry<Option<MlKem1024ViewKey>> = Registry::new();
 static CHANNEL_KEYS: Registry<Option<ChannelKey>> = Registry::new();
 
+/// The most lookup tags one `curvy_mlkem1024_channel_key_lookup_tags` call writes.
+const MAX_LOOKUP_TAGS: u32 = 1 << 16;
+
 fn unknown_handle() -> CurvyStatus {
     set_last_error("unknown or freed ML-KEM-1024 view key handle");
     CurvyStatus::InvalidHandle
@@ -627,7 +630,7 @@ pub unsafe extern "C" fn curvy_mlkem1024_channel_key_lookup_tag(
 
 /// Writes the 8-byte lookup tags of up to `count` payment indexes from
 /// `first_index`, concatenated in index order; the window stops at index
-/// `UINT32_MAX`.
+/// `UINT32_MAX`. Returns `InvalidArgument` when `count` is above 65536.
 /// # Safety
 /// `out` points to writable `CurvyBytes`. Free output with `curvy_bytes_free`.
 #[unsafe(no_mangle)]
@@ -638,6 +641,9 @@ pub unsafe extern "C" fn curvy_mlkem1024_channel_key_lookup_tags(
     out: *mut CurvyBytes,
 ) -> CurvyStatus {
     guard(|| {
+        if count > MAX_LOOKUP_TAGS {
+            return invalid_argument("count must be at most 65536");
+        }
         with_channel_key(handle, |key| {
             bytes_out(key.lookup_tags(first_index, count).concat(), out)
         })

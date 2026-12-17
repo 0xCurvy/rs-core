@@ -44,8 +44,9 @@
 //! - `sk` and `nk` are erased on drop, their types are not `Clone`, and
 //!   `Debug` prints no key material. `sk`, `nk`, `sharedSecret`, the amount
 //!   and the token pass only through fixed-schedule field arithmetic and
-//!   constant-time conversions; the only data-dependent branch is whether a
-//!   byte string is a canonical field element.
+//!   constant-time conversions; the only data-dependent branches are whether
+//!   bytes are a canonical field element and whether a note secret is a
+//!   240-bit value.
 //! - `pkHash`, `ownerHash`, `noteId` and `nullifier` are public values.
 //! - [`crate::note`]'s curve-point owner hash, note id and nullifier are
 //!   separate constructions and give different values.
