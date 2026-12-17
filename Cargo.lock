@@ -876,11 +876,13 @@ name = "curvy-core"
 version = "0.1.5"
 dependencies = [
  "aes",
+ "ark-bls12-381",
  "ark-bn254",
  "ark-ec",
  "ark-ed-on-bls12-381",
  "ark-ff 0.6.0",
  "ark-secp256k1",
+ "blake2",
  "crypto-bigint",
  "ctr",
  "getrandom 0.2.17",
@@ -912,6 +914,9 @@ dependencies = [
 name = "curvy-ffi"
 version = "0.1.5"
 dependencies = [
+ "ark-bls12-381",
+ "ark-bn254",
+ "ark-groth16",
  "curvy-core",
  "curvy-prover",
  "curvy-witness",
@@ -932,6 +937,7 @@ dependencies = [
 name = "curvy-node"
 version = "0.1.5"
 dependencies = [
+ "ark-bn254",
  "curvy-core",
  "curvy-prover",
  "curvy-witness",
@@ -939,6 +945,7 @@ dependencies = [
  "napi-build",
  "napi-derive",
  "rayon",
+ "serde",
  "serde_json",
  "zeroize",
 ]
