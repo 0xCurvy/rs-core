@@ -132,6 +132,9 @@ pub struct FieldSageGraph<F: GraphField> {
 }
 
 /// SAGE over a BN254 graph.
+#[deprecated(
+    note = "BN254 is removed in a future release; use `curvy_witness::bls12_381::SageGraph`"
+)]
 pub type SageGraph = FieldSageGraph<Fr>;
 
 impl<F: GraphField> FieldSageGraph<F> {
@@ -971,9 +974,11 @@ fn slot_mut<'a, T>(
 }
 
 #[cfg(test)]
+#[allow(deprecated)]
 mod differential;
 
 #[cfg(test)]
+#[allow(deprecated)]
 mod tests {
     use super::{CACHE_VERSION, SageGraph};
     use crate::WitnessGraph;

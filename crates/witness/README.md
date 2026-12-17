@@ -7,6 +7,13 @@ Use this crate when an integration needs the full BN254 or BLS12-381 witness
 assignment but will perform proving elsewhere. Use `curvy-prover` when witness evaluation and
 local Groth16 proving should be one operation.
 
+## Deprecated: BN254
+
+The BN254 API is deprecated and is removed in a future release: `WitnessGraph`,
+`WitnessWorkspace`, `sage::SageGraph` and `wire::FIELD_BN254_FR`. Use
+`bls12_381::WitnessGraph`, `bls12_381::WitnessWorkspace`, `bls12_381::SageGraph`
+and `wire::FIELD_BLS12_381_FR` (feature `bls12-381`).
+
 ## Install
 
 ```toml
@@ -17,6 +24,7 @@ curvy-witness = "=0.1.5"
 ## Evaluate a graph
 
 ```rust,no_run
+# #![allow(deprecated)]
 use curvy_witness::WitnessGraph;
 
 let graph_bytes = std::fs::read("circuit.graph.bin")?;

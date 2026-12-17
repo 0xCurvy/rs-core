@@ -3,6 +3,14 @@
 Builds the witness-graph artifacts `curvy-witness` evaluates. Internal tooling;
 not published.
 
+## Deprecated: BN254
+
+The BN254 API is deprecated and is removed in a future release: `Field::Bn254`,
+`encode`, `wtns::read` and `wtns::decimal`. The `signet` command prints
+`warning: BN254 is deprecated and is removed in a future release` to stderr when
+it exports with `--field bn254` (the default) or loads a BN254 artifact. Use
+`--field bls12-381`, `Field::Bls12_381`, `encode_for` and `wtns::read_reference`.
+
 ## The pipeline
 
 ```text

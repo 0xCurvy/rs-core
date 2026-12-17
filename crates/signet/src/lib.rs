@@ -13,6 +13,12 @@
 //! artifact   ──transcode─► the same graph in the other body version
 //! ```
 //!
+//! # Deprecated: BN254
+//!
+//! The BN254 API is deprecated and is removed in a future release:
+//! [`Field::Bn254`], [`encode()`], [`wtns::read`] and [`wtns::decimal`]. Use
+//! [`Field::Bls12_381`], [`encode_for`] and [`wtns::read_reference`].
+//!
 //! # Why it lives beside the evaluator
 //!
 //! Operation tags, node tags and header layout come from [`curvy_witness::wire`],
@@ -46,7 +52,9 @@ pub mod wtns;
 use curvy_witness::wire;
 use thiserror::Error;
 
-pub use encode::{encode, encode_for};
+#[allow(deprecated)]
+pub use encode::encode;
+pub use encode::encode_for;
 pub use postcard::{Graph, OperationSchema};
 pub use reseal::{reseal, to_raw};
 pub use transcode::transcode;
@@ -206,16 +214,21 @@ mod compression_tests {
 }
 
 /// The scalar field a graph is evaluated over, named in the artifact header.
+#[allow(deprecated)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Field {
     /// BN254's scalar field: what `curvy-witness` loads as `WitnessGraph`.
     #[default]
+    #[deprecated(
+        note = "BN254 is removed in a future release; use `curvy_signet::Field::Bls12_381`"
+    )]
     Bn254,
     /// BLS12-381's scalar field: what `curvy-witness` loads as
     /// `bls12_381::WitnessGraph` (feature `bls12-381`).
     Bls12_381,
 }
 
+#[allow(deprecated)]
 impl Field {
     /// The header's field identifier.
     pub fn tag(self) -> u16 {

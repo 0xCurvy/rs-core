@@ -1,5 +1,7 @@
 //! `signet` - build and check witness-graph artifacts.
+#![allow(deprecated)]
 
+use std::io::Write;
 use std::process::ExitCode;
 
 use curvy_signet::{
@@ -27,7 +29,10 @@ impl Loaded {
                 )
                 .map(Self::Bls12_381)
             }
-            loaded => loaded.map(Self::Bn254),
+            loaded => loaded.map(|graph| {
+                warn_bn254();
+                Self::Bn254(graph)
+            }),
         }
     }
 
@@ -68,6 +73,18 @@ impl Loaded {
     }
 }
 
+/// Prints the BN254 deprecation warning, once per process.
+fn warn_bn254() {
+    static WARNED: std::sync::Once = std::sync::Once::new();
+    WARNED.call_once(|| {
+        // A closed stderr does not stop the command.
+        let _ = writeln!(
+            std::io::stderr(),
+            "warning: BN254 is deprecated and is removed in a future release"
+        );
+    });
+}
+
 /// A reference witness over the artifact's field.
 fn reference_for(graph: &Loaded, path: &str) -> Result<Vec<BigUint>, String> {
     let bytes = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
@@ -87,7 +104,7 @@ signet - build and check SIGNET witness-graph artifacts
 
   signet export <graph.bin> <out.bin> <r1cs-sha256>\n      [--field bn254|bls12-381] [--ops patched|original] [--envelope cvywit|signet]\n      [--version 1|2] [--compress none|zstd] [--level N] [--compressor zstd|any]
       Encode an upstream postcard graph. Prints the artifact size and its SHA-256,
-      which is the value to pin in protocol metadata. --field (default bn254) is
+      which is the value to pin in protocol metadata. --field (default bn254, deprecated) is
       the scalar field the circuit was compiled for; every constant must be below
       its modulus.
 
@@ -191,6 +208,10 @@ fn export(arguments: &[String]) -> Result<(), String> {
             "--compressor" => require_zstd = compressor_requirement(value)?,
             other => return Err(format!("unknown flag {other:?}")),
         }
+    }
+
+    if field == Field::Bn254 {
+        warn_bn254();
     }
 
     let source = std::fs::read(positional[0]).map_err(|e| format!("{}: {e}", positional[0]))?;
@@ -619,8 +640,6 @@ fn load_bytes(bytes: &[u8], expected_sha: &str, label: &str) -> Result<Loaded, S
 }
 
 fn write_new(path: &str, bytes: &[u8]) -> Result<(), String> {
-    use std::io::Write;
-
     let mut output = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)

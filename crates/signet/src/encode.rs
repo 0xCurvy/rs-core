@@ -13,6 +13,8 @@ use crate::{Envelope, Field, FormatVersion, SignetError};
 /// `r1cs_sha256` is provenance: it records which optimised R1CS the graph was
 /// compiled from. It is not a second trust root - the artifact's own digest,
 /// pinned in protocol metadata, is what authenticates these bytes.
+#[deprecated(note = "BN254 is removed in a future release; use `curvy_signet::encode_for`")]
+#[allow(deprecated)]
 pub fn encode(
     graph: &Graph,
     r1cs_sha256: [u8; 32],

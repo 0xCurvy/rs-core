@@ -1,6 +1,7 @@
 //! BLS12-381 graphs: the header names the field, constants are bounded by its
 //! modulus, and each field's evaluators refuse the other field's graphs and
 //! compiled SAGE programs.
+#![allow(deprecated)]
 
 use curvy_signet::postcard::{Graph, InputMapping, Node, Operation};
 use curvy_signet::reseal::describe;

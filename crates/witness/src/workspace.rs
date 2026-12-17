@@ -15,6 +15,9 @@ pub struct FieldWorkspace<F: GraphField> {
 }
 
 /// Retained buffers for BN254 witness graphs.
+#[deprecated(
+    note = "BN254 is removed in a future release; use `curvy_witness::bls12_381::WitnessWorkspace`"
+)]
 pub type WitnessWorkspace = FieldWorkspace<Fr>;
 
 impl<F: GraphField> FieldWorkspace<F> {
@@ -50,6 +53,7 @@ impl<F: GraphField> Drop for Lease<'_, F> {
 }
 
 #[cfg(test)]
+#[allow(deprecated)]
 mod tests {
     use super::*;
     // This only shows the lease empties the buffers, which `Vec::clear` would

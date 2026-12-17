@@ -1,7 +1,7 @@
 [package]
 name = "curvy-witness"
-description = "Authenticated Curvy witness-graph parser and BN254 evaluator"
-keywords = ["curvy", "circom", "witness", "zero-knowledge", "bn254"]
+description = "Authenticated Curvy witness-graph parser and BN254 and BLS12-381 evaluator"
+keywords = ["curvy", "circom", "witness", "zero-knowledge", "bls12-381"]
 categories = ["cryptography"]
 version.workspace = true
 edition.workspace = true

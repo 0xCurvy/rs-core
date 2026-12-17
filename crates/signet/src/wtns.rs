@@ -12,6 +12,10 @@ use num_bigint::BigUint;
 use crate::{Field, SignetError};
 
 /// Read the full BN254 assignment out of a snarkjs witness file.
+#[deprecated(
+    note = "BN254 is removed in a future release; use `curvy_signet::wtns::read_reference`"
+)]
+#[allow(deprecated)]
 pub fn read(bytes: &[u8]) -> Result<Vec<Fr>, SignetError> {
     let reference = read_reference(bytes)?;
     if reference.field != Field::Bn254 {
@@ -33,6 +37,7 @@ pub struct ReferenceWitness {
 
 /// Read a snarkjs witness over either supported field. Every value must be
 /// below the field's modulus.
+#[allow(deprecated)]
 pub fn read_reference(bytes: &[u8]) -> Result<ReferenceWitness, SignetError> {
     let mut reader = Reader::new(bytes);
     if reader.array::<4>()? != *b"wtns" {
@@ -109,6 +114,7 @@ pub fn first_difference<T: PartialEq>(left: &[T], right: &[T]) -> Option<usize> 
 }
 
 /// Render one field element the way snarkjs prints it, for a mismatch report.
+#[deprecated(note = "BN254 is removed in a future release")]
 pub fn decimal(value: Fr) -> String {
     BigUint::from_bytes_le(&value.into_bigint().to_bytes_le()).to_str_radix(10)
 }

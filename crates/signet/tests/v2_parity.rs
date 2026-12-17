@@ -6,6 +6,7 @@
 //! length the decoder distinguishes. Each graph is encoded in both versions, loaded
 //! by both evaluators, evaluated on the same inputs and transcoded both ways; any
 //! difference in acceptance, assignment, error or bytes fails the test.
+#![allow(deprecated)]
 
 use ark_bn254::Fr;
 use ark_ff::{BigInteger, PrimeField};

@@ -5,7 +5,7 @@
 //!
 //! Graph bytes are deployment artifacts, not executable code. The parser hashes
 //! the complete artifact before decoding and validates every size and reference.
-//! Use this crate when an integration needs a full BN254 witness assignment but
+//! Use this crate when an integration needs a full witness assignment but
 //! performs proving elsewhere. [`curvy-prover`](https://docs.rs/curvy-prover)
 //! builds on this evaluator when local Groth16 proving is required.
 //!
@@ -38,7 +38,9 @@ pub mod sage;
 
 pub use field::GraphField;
 mod workspace;
-pub use workspace::{FieldWorkspace, WitnessWorkspace};
+pub use workspace::FieldWorkspace;
+#[allow(deprecated)]
+pub use workspace::WitnessWorkspace;
 
 use std::cmp::Ordering;
 use std::collections::HashSet;
@@ -146,6 +148,9 @@ pub mod wire {
     pub const MAGIC: &[u8; 8] = b"SIGNET01";
     pub const FORMAT_VERSION_V1: u16 = 1;
     pub const FORMAT_VERSION_V2: u16 = 2;
+    #[deprecated(
+        note = "BN254 is removed in a future release; use `curvy_witness::wire::FIELD_BLS12_381_FR`"
+    )]
     pub const FIELD_BN254_FR: u16 = 1;
     pub const FIELD_BLS12_381_FR: u16 = 2;
     pub const HEADER_SIZE: u32 = 64;
@@ -205,6 +210,7 @@ pub mod wire {
 }
 
 #[cfg(test)]
+#[allow(deprecated)]
 use wire::FIELD_BN254_FR;
 use wire::MAGIC;
 use wire::{FORMAT_VERSION_V1, HEADER_SIZE};
@@ -519,6 +525,9 @@ pub struct FieldGraph<F: GraphField> {
 }
 
 /// The BN254 witness graph for one circuit revision.
+#[deprecated(
+    note = "BN254 is removed in a future release; use `curvy_witness::bls12_381::WitnessGraph`"
+)]
 pub type WitnessGraph = FieldGraph<Fr>;
 
 /// Metadata from a fully parsed graph, independent of artifact compression.
@@ -1353,6 +1362,7 @@ impl<'a> Reader<'a> {
 }
 
 #[cfg(test)]
+#[allow(deprecated)]
 mod tests {
     use ark_ff::PrimeField;
     use sha2::{Digest, Sha256};

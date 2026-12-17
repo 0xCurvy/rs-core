@@ -26,6 +26,7 @@ pub trait GraphField: PrimeField<BigInt = BigInt<4>> + sealed::Sealed {
 
 impl sealed::Sealed for ark_bn254::Fr {}
 
+#[allow(deprecated)]
 impl GraphField for ark_bn254::Fr {
     const FIELD_ID: u16 = crate::wire::FIELD_BN254_FR;
     const SAGE_PROGRAM_MAGIC: [u8; 8] = *b"SAGEPC01";
