@@ -29,7 +29,6 @@ use curvy_core::stealth;
 use wasm_bindgen::prelude::*;
 use zeroize::Zeroizing;
 
-mod account_secret;
 mod bound;
 mod signers;
 
