@@ -136,3 +136,9 @@ the printed URL; `node tools/browser/bench/run.mjs <url> [desktop|mobile]
 [cpu-throttle]` drives a page in Puppeteer (`CURVY_PUPPETEER_MODULE` names the
 module). `node tools/benchmarks/sparrow-node.mjs` runs SPARROW proofs in Node.js against
 a `wasm-nodejs --sparrow` build.
+
+`node tools/browser/bench/mlkem-scan.mjs <pkg-web-dir> [chromium firefox webkit]`
+times ML-KEM-1024 view key generation, payments and scans in both scan modes
+against a `wasm-web` build of `curvy-wasm`, using the Playwright installation in
+this directory. `cargo run --release -p curvy-benchmarks --bin
+mlkem_delivery_scan [runs] [page]` gives the native figures.
