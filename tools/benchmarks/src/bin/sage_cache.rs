@@ -2,6 +2,7 @@
 //!
 //! This mirrors the browser cache's CPU work but intentionally excludes file
 //! reads and Cache API writes, which depend on the host and browser.
+#![allow(deprecated)]
 
 use std::{env, fs, time::Instant};
 

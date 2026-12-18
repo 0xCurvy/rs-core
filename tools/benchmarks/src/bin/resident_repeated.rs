@@ -1,4 +1,6 @@
 //! Repeated, self-verified resident proofs from authenticated production graphs.
+#![allow(deprecated)]
+
 use curvy_prover::{Prover, ResidentProver};
 use curvy_witness::{Limits, WitnessGraph, sage::SageGraph};
 use serde::Deserialize;
