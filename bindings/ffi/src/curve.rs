@@ -11,6 +11,7 @@ use curvy_core::protocol::field::ProtocolField;
 use curvy_prover::CircomCurve;
 use curvy_witness::GraphField;
 
+use crate::ops::hash_ownership::HashOwnershipRegistries;
 use crate::ops::prover::ProverRegistries;
 use crate::ops::trees::TreeRegistries;
 
@@ -22,6 +23,8 @@ pub trait Curve: 'static {
     type Field: ProtocolField + GraphField;
     /// The pairing of the Groth16 artifacts.
     type Pairing: CircomCurve<ScalarField = Self::Field>;
+    /// The curve's name in error messages: `BN254` or `BLS12-381`.
+    const NAME: &'static str;
 
     /// Parses a field-element argument of the hashing functions.
     fn field_input(s: &str) -> Result<Self::Field, String>;
@@ -31,6 +34,8 @@ pub trait Curve: 'static {
 
     /// The registries of the witness-graph and prover handles.
     fn provers() -> &'static ProverRegistries<Self::Pairing>;
+    /// The registries of the spend-secret and nullifier-key handles.
+    fn hash_ownership() -> &'static HashOwnershipRegistries<Self::Field>;
 }
 
 /// The stealth-addressing functions of one curve. Spending keys are on

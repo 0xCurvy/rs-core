@@ -9,7 +9,10 @@ use crate::account_secret::{WasmAccountSecret, coded_error, fixed_bytes};
 
 #[wasm_bindgen(typescript_custom_section)]
 const TS_TYPES: &'static str = r#"
-/** The BN254 domain tags of hash note ownership, as decimal strings. */
+/**
+ * The domain tags of hash note ownership, as decimal strings: BN254 for
+ * `hashOwnershipDomainTags`, BLS12-381 for `bls12381HashOwnershipDomainTags`.
+ */
 export interface HashOwnershipDomainTags {
   spendSecret: string;
   nullifierKey: string;
@@ -76,6 +79,7 @@ fn invalid_bytes(_: InvalidFieldElement) -> JsValue {
 
 /// The spend secret `sk`, the only credential that spends the account's
 /// notes. Call `free()` to erase it.
+/// @deprecated BN254 is removed in a future release; use `Bls12381SpendSecret`
 #[wasm_bindgen(js_name = SpendSecret)]
 pub struct WasmSpendSecret {
     secret: SpendSecret,
@@ -126,6 +130,7 @@ impl WasmSpendSecret {
 
 /// The nullifier key `nk`: viewing-key material that computes the nullifiers
 /// of the account's notes. Call `free()` to erase it.
+/// @deprecated BN254 is removed in a future release; use `Bls12381NullifierKey`
 #[wasm_bindgen(js_name = NullifierKey)]
 pub struct WasmNullifierKey {
     key: NullifierKey,
@@ -163,6 +168,7 @@ impl WasmNullifierKey {
 }
 
 /// The five BN254 domain tags: `SHA-256(label) mod r` of each label.
+/// @deprecated BN254 is removed in a future release; use `bls12381HashOwnershipDomainTags`
 #[wasm_bindgen(js_name = hashOwnershipDomainTags, unchecked_return_type = "HashOwnershipDomainTags")]
 pub fn hash_ownership_domain_tags() -> JsValue {
     let tags = domain_tags();
@@ -177,6 +183,7 @@ pub fn hash_ownership_domain_tags() -> JsValue {
 
 /// `ownerHash = Poseidon(OWNER_DOMAIN, pkHash, sharedSecret)` from canonical
 /// decimal field elements. Throws a `HashOwnershipError`.
+/// @deprecated BN254 is removed in a future release; use `bls12381HashOwnershipOwnerHash`
 #[wasm_bindgen(js_name = hashOwnershipOwnerHash)]
 pub fn hash_ownership_owner_hash(
     #[wasm_bindgen(js_name = pkHash)] pk_hash: String,
@@ -191,6 +198,7 @@ pub fn hash_ownership_owner_hash(
 
 /// `noteId = Poseidon(NOTE_ID_DOMAIN, ownerHash, amount, token)` from
 /// canonical decimal field elements. Throws a `HashOwnershipError`.
+/// @deprecated BN254 is removed in a future release; use `bls12381HashOwnershipNoteId`
 #[wasm_bindgen(js_name = hashOwnershipNoteId)]
 pub fn hash_ownership_note_id(
     #[wasm_bindgen(js_name = ownerHash)] owner_hash: String,
@@ -210,6 +218,7 @@ pub fn hash_ownership_note_id(
 /// `token` the token's canonical decimal field element. A received output is a
 /// note only when `noteId` equals the note id on chain. Throws a
 /// `HashOwnershipError`.
+/// @deprecated BN254 is removed in a future release; use `bls12381HashOwnershipDeliveredNote`
 #[wasm_bindgen(
     js_name = hashOwnershipDeliveredNote,
     unchecked_return_type = "HashOwnershipDeliveredNote"

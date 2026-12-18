@@ -204,8 +204,11 @@ An announcement opens a channel; later payments to the same recipient are
 
 `curvy_core::hash_ownership` owns notes by a Poseidon hash of the account's
 spend secret, over BN254. Rust also has `curvy_core::bls12_381::hash_ownership`
-(feature `poseidon-bls12-381`); the WASM, Node.js and C bindings below expose the
-BN254 instance.
+(feature `poseidon-bls12-381`). The WASM and C bindings expose both: the
+deprecated BN254 instance below, and the BLS12-381 one as `Bls12381SpendSecret`,
+`Bls12381NullifierKey` and `bls12381HashOwnership*` (feature `bls12-381`) and
+`curvy_bls12_381_spend_secret_*`, `curvy_bls12_381_nullifier_key_*` and
+`curvy_bls12_381_hash_ownership_*`. The Node.js binding has neither.
 
 | Value | Rust | JavaScript | C |
 |---|---|---|---|

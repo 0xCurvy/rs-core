@@ -369,6 +369,40 @@ report.bls12_381_frontier_bound_pending_commitment_batch4_ids10to12 = boundCommi
   blsFrontier.buildBoundPendingCommitment(4, packFields([10, 11, 12])),
 );
 
+// Hash note ownership over the BLS12-381 scalar field: the committed BLS12-381
+// hash ownership vectors, as the BN254 keys above.
+const blsOwnership = JSON.parse(
+  readFileSync(new URL("../../crates/core/testdata/hash_ownership_bls12_381_vectors.json", import.meta.url), "utf8"),
+);
+const blsTags = core.bls12381HashOwnershipDomainTags();
+report.bls12_381_hash_ownership_domain_tags = JSON.stringify([
+  blsTags.spendSecret,
+  blsTags.nullifierKey,
+  blsTags.owner,
+  blsTags.noteId,
+  blsTags.nullifier,
+]);
+const blsOwnerAccount = core.AccountSecret.fromPasskeyPrf(counting);
+const blsSpendSecret = core.Bls12381SpendSecret.fromAccountSecret(blsOwnerAccount);
+report.bls12_381_spend_secret_pk_hash_from_passkey_prf_0_to_31 = blsSpendSecret.pkHash();
+const blsNullifierKey = blsSpendSecret.nullifierKey();
+report.bls12_381_nullifier_key_from_passkey_prf_0_to_31 = hex(blsNullifierKey.toBytes());
+report.bls12_381_nullifier_key_nullifier_from_passkey_prf_0_to_31_note_42 = blsNullifierKey.nullifier("42");
+blsNullifierKey.free();
+blsSpendSecret.free();
+blsOwnerAccount.free();
+const blsImportedSecret = core.Bls12381SpendSecret.fromBytes(unhex(blsOwnership.importedSpendSecrets[2].spendSecret));
+report.bls12_381_spend_secret_pk_hash_imported_vector_2 = blsImportedSecret.pkHash();
+blsImportedSecret.free();
+report.bls12_381_hash_ownership_owner_hash_1_2 = core.bls12381HashOwnershipOwnerHash("1", "2");
+report.bls12_381_hash_ownership_note_id_1_2_3 = core.bls12381HashOwnershipNoteId("1", "2", "3");
+report.bls12_381_hash_ownership_delivered_notes_vector = JSON.stringify(
+  blsOwnership.deliveredNotes.map((note) => {
+    const delivered = core.bls12381HashOwnershipDeliveredNote(note.pkHash, unhex(note.noteSecret), note.amount, note.token);
+    return [delivered.sharedSecret, delivered.ownerHash, delivered.noteId];
+  }),
+);
+
 report.version = core.version();
 
 console.log(JSON.stringify(report));

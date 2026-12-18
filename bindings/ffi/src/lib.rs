@@ -27,9 +27,10 @@
 //! signer, note-commitment, note-cipher and stealth functions name no
 //! replacement; every other note names the `curvy_bls12_381_*` function to use.
 //! `curvy_version`, `curvy_init`, `curvy_sha256_bigint`,
-//! `curvy_is_valid_secp256k1_point`, the `curvy_notes_*` constants and the
-//! `curvy_last_error`, `curvy_string_free` and `curvy_bytes_free` helpers are
-//! shared by both curves.
+//! `curvy_is_valid_secp256k1_point`, the `curvy_notes_*` constants, the
+//! `curvy_account_secret_*` and `curvy_mlkem1024_*` functions, which hold no
+//! field element, and the `curvy_last_error`, `curvy_string_free` and
+//! `curvy_bytes_free` helpers are shared by both curves.
 //!
 //! Handles belong to the curve that created them: a handle passed to another
 //! curve's function is [`CurvyStatus::InvalidHandle`].
@@ -40,12 +41,10 @@ mod account_secret;
 mod bls12_381;
 mod bn254;
 mod curve;
-mod hash_ownership;
 mod mlkem_delivery;
 mod ops;
 mod registry;
 pub use account_secret::*;
-pub use hash_ownership::*;
 pub use mlkem_delivery::*;
 
 pub use abi::{CurvyBytes, CurvyStatus, curvy_bytes_free, curvy_last_error, curvy_string_free};

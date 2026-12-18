@@ -31,6 +31,7 @@ mod bound;
 mod cipher;
 mod eddsa;
 mod ephemeral;
+mod hash_ownership;
 mod notes;
 mod params;
 mod stealth;
@@ -43,6 +44,10 @@ pub use eddsa::{
     sign_with_scalar, verify_signature,
 };
 pub use ephemeral::{decode_ephemeral_key, encode_ephemeral_key};
+pub use hash_ownership::{
+    Bls12381NullifierKey, Bls12381SpendSecret, hash_ownership_delivered_note,
+    hash_ownership_domain_tags, hash_ownership_note_id, hash_ownership_owner_hash,
+};
 pub use notes::{note_id, nullifier, owner_hash, poseidon};
 pub use stealth::{
     get_meta, is_valid_g1_point, new_meta, padding_announcement, scan, send, shared_secret,

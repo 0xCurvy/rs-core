@@ -1,3 +1,6 @@
+//! The BN254 hash note ownership functions against the committed vectors.
+#![allow(deprecated)]
+
 use curvy_ffi::*;
 use serde_json::Value;
 use std::{

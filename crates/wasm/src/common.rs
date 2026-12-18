@@ -142,15 +142,22 @@ pub(crate) fn input_bytes(input: &js_sys::Uint8Array, what: &str) -> Result<Vec<
 /// A 32-byte key input: a `Uint8Array` of exactly 32 bytes over a buffer that
 /// is not detached, copied into zeroizing storage.
 pub(crate) fn key_bytes(input: &js_sys::Uint8Array) -> Result<Zeroizing<[u8; 32]>, JsError> {
-    let exact =
-        input.is_instance_of::<js_sys::Uint8Array>() && readable_length(input, "key")? == 32;
+    named_key_bytes(input, "key")
+}
+
+/// [`key_bytes`] for an input that its errors call `what`.
+pub(crate) fn named_key_bytes(
+    input: &js_sys::Uint8Array,
+    what: &str,
+) -> Result<Zeroizing<[u8; 32]>, JsError> {
+    let exact = input.is_instance_of::<js_sys::Uint8Array>() && readable_length(input, what)? == 32;
     if !exact {
-        return Err(JsError::new(
-            "key must be a Uint8Array containing exactly 32 bytes",
-        ));
+        return Err(JsError::new(&format!(
+            "{what} must be a Uint8Array containing exactly 32 bytes"
+        )));
     }
     let mut bytes = Zeroizing::new([0_u8; 32]);
-    copy_into(input, &mut bytes[..], "key")?;
+    copy_into(input, &mut bytes[..], what)?;
     Ok(bytes)
 }
 

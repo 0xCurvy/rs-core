@@ -63,7 +63,8 @@ function except the shared ones below. `curvy.h` marks each one with
 attribute, `__attribute__((deprecated))` on GCC and Clang, or
 `__declspec(deprecated)` on MSVC, so a call compiles with a deprecation warning.
 The warning of a witness-graph, prover, Poseidon, Merkle tree, frontier,
-sharded-tree or calldata-binding function names the BLS12-381 function to use.
+sharded-tree, calldata-binding or hash note ownership function names the
+BLS12-381 function to use.
 The warnings of the key, signature, signer, note-commitment, note-cipher and
 stealth functions name none.
 
@@ -79,7 +80,8 @@ Shared by both curves, and not deprecated: `curvy_version`, `curvy_init`,
 `curvy_sha256_bigint`, `curvy_is_valid_secp256k1_point`,
 `curvy_notes_tree_depth`, `curvy_notes_tree_version`,
 `curvy_notes_shard_height`, `curvy_notes_shard_size`, `curvy_last_error`,
-`curvy_string_free` and `curvy_bytes_free`.
+`curvy_string_free` and `curvy_bytes_free`, and the `curvy_account_secret_*` and
+`curvy_mlkem1024_*` functions, which hold no field element.
 
 Moving to BLS12-381 changes the values, not only the names: hashes, notes,
 signatures, ephemeral keys, trees and proofs are those of the other curve, field
@@ -303,8 +305,13 @@ writes a handle; `curvy_mlkem1024_channel_key_free` erases the key.
 | `curvy_hash_ownership_delivered_note` | JSON `[sharedSecret, ownerHash, noteId]` of a delivered output |
 | `curvy_hash_ownership_domain_tags` | JSON `[spendSecret, nullifierKey, owner, noteId, nullifier]` domain tags |
 
-- Field elements are canonical decimal strings below the BN254 order; key bytes
-  are canonical 32-byte big-endian field elements. Other values return
+- Each function has a BLS12-381 counterpart, `curvy_bls12_381_spend_secret_*`,
+  `curvy_bls12_381_nullifier_key_*` and `curvy_bls12_381_hash_ownership_*`, with
+  its own handles; the BN254 functions are deprecated. The spend secret bytes of
+  an account are the same for both curves; `pkHash`, `nk` and every hash are not.
+- Field elements are canonical decimal strings below the BN254 order, or the
+  BLS12-381 scalar modulus for the `curvy_bls12_381_*` functions; key bytes are
+  canonical 32-byte big-endian field elements. Other values return
   `InvalidArgument`.
 - `curvy_hash_ownership_delivered_note` takes a delivery's 32-byte note secret
   (the first two bytes zero), a decimal amount below 2^128 and the token's field

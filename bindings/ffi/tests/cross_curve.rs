@@ -139,6 +139,32 @@ fn pairs() -> Vec<Pair> {
             free_bls12_381: curvy_bls12_381_scalar_signer_free,
         },
         Pair {
+            name: "spend secret",
+            bn254: handle_call(|out| unsafe {
+                curvy_spend_secret_from_bytes(field_be("7").as_ptr(), 32, out)
+            })
+            .unwrap(),
+            bls12_381: handle_call(|out| unsafe {
+                curvy_bls12_381_spend_secret_from_bytes(field_be("7").as_ptr(), 32, out)
+            })
+            .unwrap(),
+            free_bn254: curvy_spend_secret_free,
+            free_bls12_381: curvy_bls12_381_spend_secret_free,
+        },
+        Pair {
+            name: "nullifier key",
+            bn254: handle_call(|out| unsafe {
+                curvy_nullifier_key_from_bytes(field_be("7").as_ptr(), 32, out)
+            })
+            .unwrap(),
+            bls12_381: handle_call(|out| unsafe {
+                curvy_bls12_381_nullifier_key_from_bytes(field_be("7").as_ptr(), 32, out)
+            })
+            .unwrap(),
+            free_bn254: curvy_nullifier_key_free,
+            free_bls12_381: curvy_bls12_381_nullifier_key_free,
+        },
+        Pair {
             name: "prover",
             bn254: prover_new(false),
             bls12_381: prover_new(true),
@@ -279,10 +305,62 @@ fn reads_and_writes_through_a_handle_of_the_other_curve_are_refused() {
         strings_call(|out| unsafe { curvy_seed_signer_public_key(bls_signer, out) }),
         BAD_HANDLE,
     );
+
+    let account = handle_call(|out| unsafe {
+        curvy_account_secret_from_device_copy([9_u8; 32].as_ptr(), 32, out)
+    })
+    .unwrap();
+    let bn254_secret =
+        handle_call(|out| unsafe { curvy_spend_secret_from_account_secret(account, out) }).unwrap();
+    let bls_secret = handle_call(|out| unsafe {
+        curvy_bls12_381_spend_secret_from_account_secret(account, out)
+    })
+    .unwrap();
+    assert_refused(
+        string_call(|out| unsafe { curvy_bls12_381_spend_secret_pk_hash(bn254_secret, out) }),
+        BAD_HANDLE,
+    );
+    assert_refused(
+        string_call(|out| unsafe { curvy_spend_secret_pk_hash(bls_secret, out) }),
+        BAD_HANDLE,
+    );
+    // One spend secret, two fields: the bytes agree, the hashes do not.
+    assert_eq!(
+        bytes_call(|out| unsafe { curvy_spend_secret_to_bytes(bn254_secret, out) }).unwrap(),
+        bytes_call(|out| unsafe { curvy_bls12_381_spend_secret_to_bytes(bls_secret, out) })
+            .unwrap()
+    );
+    assert_ne!(
+        string_call(|out| unsafe { curvy_spend_secret_pk_hash(bn254_secret, out) }).unwrap(),
+        string_call(|out| unsafe { curvy_bls12_381_spend_secret_pk_hash(bls_secret, out) })
+            .unwrap()
+    );
+    let bn254_key =
+        handle_call(|out| unsafe { curvy_spend_secret_nullifier_key(bn254_secret, out) }).unwrap();
+    let bls_key =
+        handle_call(|out| unsafe { curvy_bls12_381_spend_secret_nullifier_key(bls_secret, out) })
+            .unwrap();
+    let note_id = c("1");
+    assert_refused(
+        string_call(|out| unsafe {
+            curvy_bls12_381_nullifier_key_nullifier(bn254_key, note_id.as_ptr(), out)
+        }),
+        BAD_HANDLE,
+    );
+    assert_refused(
+        string_call(|out| unsafe { curvy_nullifier_key_nullifier(bls_key, note_id.as_ptr(), out) }),
+        BAD_HANDLE,
+    );
+
     assert_eq!(curvy_merkle_free(bn254_merkle), OK);
     assert_eq!(curvy_bls12_381_merkle_free(bls_merkle), OK);
     assert_eq!(curvy_seed_signer_free(bn254_signer), OK);
     assert_eq!(curvy_bls12_381_seed_signer_free(bls_signer), OK);
+    assert_eq!(curvy_nullifier_key_free(bn254_key), OK);
+    assert_eq!(curvy_bls12_381_nullifier_key_free(bls_key), OK);
+    assert_eq!(curvy_spend_secret_free(bn254_secret), OK);
+    assert_eq!(curvy_bls12_381_spend_secret_free(bls_secret), OK);
+    assert_eq!(curvy_account_secret_free(account), OK);
 }
 
 /// A persisted snapshot carries its field: the other curve's restore refuses it.

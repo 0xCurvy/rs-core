@@ -79,11 +79,14 @@ declarations name.
 | `bls12381BindCalldata` | the calldata binding; `[commitment, y, x]` |
 | `bls12381NewMeta`, `bls12381GetMeta`, `bls12381Send`, `bls12381Scan`, `bls12381ViewerScan`, `bls12381IsValidG1Point` | stealth addressing: secp256k1 spending keys, BLS12-381 G1 viewing and ephemeral keys |
 | `bls12381PaddingAnnouncement` | `[R, viewTag]` for a note that has no recipient, distributed as `bls12381Send`'s for a random recipient |
+| `Bls12381SpendSecret`, `Bls12381NullifierKey`, `bls12381HashOwnershipOwnerHash`, `bls12381HashOwnershipNoteId`, `bls12381HashOwnershipDeliveredNote`, `bls12381HashOwnershipDomainTags` | hash note ownership over the BLS12-381 scalar field |
 
 The result classes `Bls12381NotesFrontierAppend`, `Bls12381NotesFrontierCompletedShard`,
 `Bls12381ShardedInclusionProof`, `Bls12381ShardedOwnedNoteWitness`,
 `Bls12381CalldataBinding` and `Bls12381BoundPendingCommitment` hold BLS12-381 values;
-`ScanMatch` and `ViewerMatch` hold strings and are shared by both curves.
+`ScanMatch` and `ViewerMatch` hold strings and are shared by both curves, as are
+`AccountSecret`, `MlKem1024ViewKey`, `MlKem1024ChannelKey` and the other account
+secret and ML-KEM-1024 exports, which hold no field element.
 
 ```js
 const [k, v, bigK, bigV] = bls12381NewMeta();
@@ -99,8 +102,8 @@ const [hi, lo] = bls12381EncodeEphemeralKey(x, y); // the witness slots of R
 
 The BN254 API is deprecated and is removed in a future release. The generated
 TypeScript declarations carry `@deprecated`. The notes of `poseidon`, the Merkle
-tree, frontier and sharded-tree exports and the calldata binding name the
-BLS12-381 export to use; the others name none.
+tree, frontier and sharded-tree exports, the calldata binding and the hash note
+ownership exports name the BLS12-381 export to use; the others name none.
 
 | BN254 | BLS12-381 |
 |---|---|
@@ -113,6 +116,8 @@ BLS12-381 export to use; the others name none.
 | `MerkleTree`, `OrderedMerkleTree`, `verifyMerkleProof` | `Bls12381MerkleTree`, `Bls12381OrderedMerkleTree`, `bls12381VerifyMerkleProof` |
 | `NotesFrontier`, `NotesFrontierAppend`, `NotesFrontierCompletedShard` | `Bls12381NotesFrontier`, `Bls12381NotesFrontierAppend`, `Bls12381NotesFrontierCompletedShard` |
 | `ShardedNotesTree`, `ShardedInclusionProof`, `ShardedOwnedNoteWitness` | `Bls12381ShardedNotesTree`, `Bls12381ShardedInclusionProof`, `Bls12381ShardedOwnedNoteWitness` |
+| `SpendSecret`, `NullifierKey` | `Bls12381SpendSecret`, `Bls12381NullifierKey` |
+| `hashOwnershipOwnerHash`, `hashOwnershipNoteId`, `hashOwnershipDeliveredNote`, `hashOwnershipDomainTags` | `bls12381HashOwnershipOwnerHash`, `bls12381HashOwnershipNoteId`, `bls12381HashOwnershipDeliveredNote`, `bls12381HashOwnershipDomainTags` |
 | `bindCalldata`, `CalldataBinding`, `BoundPendingCommitment` | `bls12381BindCalldata`, `Bls12381CalldataBinding`, `Bls12381BoundPendingCommitment` |
 | `new_meta`, `get_meta`, `send` | `bls12381NewMeta`, `bls12381GetMeta`, `bls12381Send` |
 | `scan`, `viewerScan` | `bls12381Scan`, `bls12381ViewerScan` |
@@ -354,3 +359,9 @@ A note's owner is `pkHash`, a Poseidon hash of the account's spend secret.
   cannot spend. `sk` spends; keep it to the prover.
 - Errors carry a `code`: `"invalid-field-element"` (with `argument`),
   `"invalid-note-secret"` or `"invalid-amount"`.
+- Over BLS12-381 (feature `bls12-381`) the calls are `Bls12381SpendSecret`,
+  `Bls12381NullifierKey` and `bls12381HashOwnership*`, with the same shapes and
+  error codes, field elements below the BLS12-381 scalar modulus, and a string
+  parameter that is not a primitive string refused. The BN254 calls above are
+  deprecated. An account's spend secret bytes are the same for both curves;
+  `pkHash`, `nk` and every hash are not.

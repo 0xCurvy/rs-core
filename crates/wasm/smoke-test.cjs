@@ -1740,7 +1740,7 @@ function checkBls12381() {
       const parameters = (list) =>
         list === "" ? [] : list.split(", ").map((entry) => {
           const [name, type] = entry.split(": ");
-          assert.ok(["string", "string[]", "number", "Uint8Array"].includes(type), `${name}: ${type} has no wrong-type values`);
+          assert.ok(["string", "string[]", "number", "Uint8Array", "AccountSecret"].includes(type), `${name}: ${type} has no wrong-type values`);
           return { name, type };
         });
       for (const line of declarations.split("\n")) {
@@ -1811,6 +1811,14 @@ function checkBls12381() {
         ["a detached Buffer", detach(Buffer.from(new ArrayBuffer(32)))],
         ["a view outside its resizable buffer", outOfBounds()],
       ],
+      // A class parameter: anything but a live instance of the class.
+      AccountSecret: () => [
+        ["a number", 1], ["a string", "1"], ["null", null], ["undefined", undefined], ["an object", {}],
+        ["an object that cannot convert", coerces], ["a Uint8Array", new Uint8Array(32)],
+        ["an object on its prototype", Object.create(wasm.AccountSecret.prototype)],
+        ["an instance of another class", wasm.Bls12381NullifierKey.fromBytes(new Uint8Array(32))],
+        ["a freed instance", (() => { const freed = wasm.AccountSecret.fromDeviceCopy(new Uint8Array(32)); freed.free(); return freed; })()],
+      ],
     };
 
     // A valid call of each export, and for a class the object to call it on
@@ -1846,6 +1854,7 @@ function checkBls12381() {
     const seedBytes = () => Uint8Array.from(Buffer.from(eddsa.seedSignatures[1].seed, "hex"));
     const scalarBytes = () => leBytes(eddsa.scalarSignatures[1].secret);
     const signerSummary = (signer) => signer.publicKey();
+    const ownershipAccount = wasm.AccountSecret.fromDeviceCopy(new Uint8Array(32).fill(9));
     const cases = {
       bls12381Poseidon: { valid: () => [["1", "2"]] },
       bls12381OwnerHash: { valid: () => ["1", "2", "3"] },
@@ -1904,6 +1913,17 @@ function checkBls12381() {
       "Bls12381ShardedNotesTree.witness": { make: () => { const tree = shardedRestored(); tree.adoptFrozenWitness(...frozenWitness); return tree; }, summary: shardedSummary, valid: () => [frozenNote.noteId] },
       "Bls12381ShardedNotesTree.rewindLiveTo": { make: () => shardedRestored(), summary: shardedSummary, valid: () => [22] },
       "Bls12381ShardedNotesTree.completedShardRoot": { make: () => shardedRestored(), summary: shardedSummary, valid: () => [0] },
+      bls12381HashOwnershipOwnerHash: { valid: () => ["1", "2"] },
+      bls12381HashOwnershipNoteId: { valid: () => ["1", "2", "3"] },
+      bls12381HashOwnershipDeliveredNote: { valid: () => ["1", new Uint8Array(32), "1", "1"] },
+      "Bls12381SpendSecret.fromAccountSecret": { valid: () => [ownershipAccount] },
+      "Bls12381SpendSecret.fromBytes": { valid: () => [bytes(7)] },
+      "Bls12381NullifierKey.fromBytes": { valid: () => [bytes(7)] },
+      "Bls12381NullifierKey.nullifier": {
+        make: () => wasm.Bls12381NullifierKey.fromBytes(bytes(7)),
+        summary: (key) => Buffer.from(key.toBytes()).toString("hex"),
+        valid: () => ["1"],
+      },
     };
     const covered = [...signatures].filter(([, params]) => params.length > 0).map(([key]) => key).sort();
     bdeep(Object.keys(cases).sort(), covered, "every parameter of every BLS12-381 export has wrong-type cases, and every case names an export");
@@ -1913,8 +1933,9 @@ function checkBls12381() {
         assert.ok(error instanceof Error && !(error instanceof WebAssembly.RuntimeError), `${key}: ${name} as ${label}: ${error}`);
         assert.ok(!error.message.includes("PRIVATE_SENTINEL") && !error.message.includes("coerced"), `${key}: ${name} as ${label} leaked: ${error.message}`);
         // The refusal names the parameter: in the signature's spelling, its camelCase one, or
-        // for `words` the element it reports (`word 0 is not a string`).
-        if (type !== "Uint8Array") {
+        // for `words` the element it reports (`word 0 is not a string`). The glue refuses a
+        // class parameter by the class's name.
+        if (type !== "Uint8Array" && type !== "AccountSecret") {
           const spellings = [name, camel(name), name.replace(/s$/, "")];
           assert.ok(spellings.some((spelling) => error.message.includes(spelling)), `${key}: ${name} as ${label}: ${error.message}`);
         }
@@ -1949,6 +1970,7 @@ function checkBls12381() {
       });
       if (object) object.free();
     }
+    ownershipAccount.free();
 
     // A buffer another thread may write, and one that grows or shrinks, are valid inputs.
     {
@@ -2005,6 +2027,88 @@ function checkBls12381() {
         else delete ArrayBuffer.prototype.detached;
       }
     }
+  }
+
+  // Hash note ownership over the BLS12-381 scalar field: the committed vectors
+  // (hash_ownership_bls12_381_vectors.py) and the error codes of the BN254
+  // functions, with every field input strict below the BLS12-381 modulus.
+  {
+    const v = require(path.join(TD, "hash_ownership_bls12_381_vectors.json"));
+    const hex = (bytes) => Buffer.from(bytes).toString("hex");
+    const unhex = (text) => new Uint8Array(Buffer.from(text, "hex"));
+    const throwsCode = (invoke, code, fields, message) => {
+      assert.throws(invoke, (error) => {
+        assert.ok(error instanceof Error && !(error instanceof WebAssembly.RuntimeError), `${message}: not an Error`);
+        assert.strictEqual(error.code, code, `${message}: code`);
+        for (const [key, value] of Object.entries(fields)) assert.strictEqual(error[key], value, `${message}: ${key}`);
+        return true;
+      });
+      blsChecks++;
+    };
+
+    bdeep(wasm.bls12381HashOwnershipDomainTags(), v.domainTags, "BLS12-381 domain tags");
+    for (const vector of v.spendSecrets) {
+      const account = wasm.AccountSecret.fromDeviceCopy(unhex(vector.accountSecret));
+      const spendSecret = wasm.Bls12381SpendSecret.fromAccountSecret(account);
+      beq(hex(spendSecret.toBytes()), vector.spendSecret, "Bls12381SpendSecret.toBytes");
+      beq(spendSecret.pkHash(), vector.pkHash, "BLS12-381 pkHash");
+      const nullifierKey = spendSecret.nullifierKey();
+      beq(hex(nullifierKey.toBytes()), vector.nullifierKey, "BLS12-381 nullifierKey");
+      nullifierKey.free();
+      spendSecret.free();
+      account.free();
+    }
+    for (const vector of v.importedSpendSecrets) {
+      const spendSecret = wasm.Bls12381SpendSecret.fromBytes(unhex(vector.spendSecret));
+      beq(spendSecret.pkHash(), vector.pkHash, "imported BLS12-381 pkHash");
+      const nullifierKey = spendSecret.nullifierKey();
+      beq(hex(nullifierKey.toBytes()), vector.nullifierKey, "imported BLS12-381 nullifierKey");
+      const imported = wasm.Bls12381NullifierKey.fromBytes(nullifierKey.toBytes());
+      beq(imported.nullifier("42"), nullifierKey.nullifier("42"), "imported BLS12-381 nullifier key");
+      imported.free();
+      nullifierKey.free();
+      spendSecret.free();
+    }
+    for (const rejected of v.rejectedFieldElements) {
+      throwsCode(() => wasm.Bls12381SpendSecret.fromBytes(unhex(rejected)), "invalid-field-element", { argument: "bytes" }, "BLS12-381 spend secret");
+      throwsCode(() => wasm.Bls12381NullifierKey.fromBytes(unhex(rejected)), "invalid-field-element", { argument: "bytes" }, "BLS12-381 nullifier key");
+    }
+    for (const note of v.notes) {
+      const ownerHash = wasm.bls12381HashOwnershipOwnerHash(note.pkHash, note.sharedSecret);
+      beq(ownerHash, note.ownerHash, "BLS12-381 ownerHash");
+      beq(wasm.bls12381HashOwnershipNoteId(ownerHash, note.amount, note.token), note.noteId, "BLS12-381 noteId");
+    }
+    for (const vector of v.nullifiers) {
+      const nullifierKey = wasm.Bls12381NullifierKey.fromBytes(unhex(vector.nullifierKey));
+      beq(nullifierKey.nullifier(vector.noteId), vector.nullifier, "BLS12-381 nullifier");
+      nullifierKey.free();
+    }
+    for (const note of v.deliveredNotes) {
+      bdeep(
+        wasm.bls12381HashOwnershipDeliveredNote(note.pkHash, unhex(note.noteSecret), note.amount, note.token),
+        { sharedSecret: note.sharedSecret, ownerHash: note.ownerHash, noteId: note.noteId },
+        "BLS12-381 deliveredNote",
+      );
+    }
+
+    // The BN254 modulus is a BLS12-381 field element; the BLS12-381 modulus is not.
+    beq(typeof wasm.bls12381HashOwnershipOwnerHash(BN254_R.toString(), "1"), "string", "BN254 r as a BLS12-381 pkHash");
+    throwsCode(() => wasm.bls12381HashOwnershipOwnerHash(R.toString(), "1"), "invalid-field-element", { argument: "pkHash" }, "BLS12-381 pkHash range");
+    throwsCode(() => wasm.bls12381HashOwnershipOwnerHash("1", "01"), "invalid-field-element", { argument: "sharedSecret" }, "BLS12-381 leading zero");
+    throwsCode(() => wasm.bls12381HashOwnershipNoteId("1", "-1", "1"), "invalid-field-element", { argument: "amount" }, "BLS12-381 negative amount");
+    throwsCode(() => wasm.bls12381HashOwnershipNoteId("1", "1", R.toString()), "invalid-field-element", { argument: "token" }, "BLS12-381 token range");
+    const nullifierKey = wasm.Bls12381NullifierKey.fromBytes(unhex(v.nullifiers[0].nullifierKey));
+    throwsCode(() => nullifierKey.nullifier(R.toString()), "invalid-field-element", { argument: "noteId" }, "BLS12-381 noteId range");
+    nullifierKey.free();
+    const note = v.deliveredNotes[0];
+    throwsCode(() => wasm.bls12381HashOwnershipDeliveredNote(note.pkHash, new Uint8Array(32).fill(1), "1", "1"), "invalid-note-secret", {}, "BLS12-381 note secret");
+    for (const amount of ["", "1.5", "-1", "340282366920938463463374607431768211456"]) {
+      throwsCode(() => wasm.bls12381HashOwnershipDeliveredNote(note.pkHash, unhex(note.noteSecret), amount, "1"), "invalid-amount", {}, `BLS12-381 amount ${amount}`);
+    }
+    refused(() => wasm.bls12381HashOwnershipDeliveredNote(note.pkHash, new Uint8Array(31), "1", "1"), "a 31-byte BLS12-381 note secret");
+    refused(() => wasm.Bls12381SpendSecret.fromBytes(new Uint8Array(33)), "a 33-byte BLS12-381 spend secret");
+    refusedWith(() => wasm.bls12381HashOwnershipOwnerHash(1, "1"), /pkHash must be a string/);
+    refusedWith(() => wasm.bls12381HashOwnershipNoteId("1", 2n, "1"), /amount must be a string/);
   }
 
   console.log(`BLS12-381 smoke test: ${blsChecks} checks passed (${blsNames.length} exports, vectors and refusals)`);

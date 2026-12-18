@@ -1200,4 +1200,116 @@ fn bls12_381(report: &mut Report) {
         .into(),
     );
     curvy_bls12_381_frontier_free(frontier);
+
+    // Hash note ownership: the committed BLS12-381 hash ownership vectors, as
+    // the BN254 keys.
+    let ownership: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../crates/core/testdata/hash_ownership_bls12_381_vectors.json"
+    ))
+    .expect("could not parse the BLS12-381 hash ownership vectors");
+    let unhex = |text: &str| -> Vec<u8> {
+        (0..text.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&text[i..i + 2], 16).expect("hex"))
+            .collect()
+    };
+    let take_handle = |call: &dyn Fn(*mut u64) -> CurvyStatus| {
+        let mut handle = 0_u64;
+        assert_eq!(call(&mut handle), CurvyStatus::Ok, "{}", last_error());
+        handle
+    };
+    report.insert(
+        "bls12_381_hash_ownership_domain_tags".into(),
+        take_string(|out| unsafe { curvy_bls12_381_hash_ownership_domain_tags(out) }).into(),
+    );
+    let counting: [u8; 32] = std::array::from_fn(|i| i as u8);
+    let account = take_handle(&|out| unsafe {
+        curvy_account_secret_from_passkey_prf(counting.as_ptr(), counting.len(), out)
+    });
+    let spend_secret = take_handle(&|out| unsafe {
+        curvy_bls12_381_spend_secret_from_account_secret(account, out)
+    });
+    report.insert(
+        "bls12_381_spend_secret_pk_hash_from_passkey_prf_0_to_31".into(),
+        take_string(|out| unsafe { curvy_bls12_381_spend_secret_pk_hash(spend_secret, out) })
+            .into(),
+    );
+    let nullifier_key = take_handle(&|out| unsafe {
+        curvy_bls12_381_spend_secret_nullifier_key(spend_secret, out)
+    });
+    report.insert(
+        "bls12_381_nullifier_key_from_passkey_prf_0_to_31".into(),
+        hex(&take_bytes(|out| unsafe {
+            curvy_bls12_381_nullifier_key_to_bytes(nullifier_key, out)
+        }))
+        .into(),
+    );
+    let note_id = c("42");
+    report.insert(
+        "bls12_381_nullifier_key_nullifier_from_passkey_prf_0_to_31_note_42".into(),
+        take_string(|out| unsafe {
+            curvy_bls12_381_nullifier_key_nullifier(nullifier_key, note_id.as_ptr(), out)
+        })
+        .into(),
+    );
+    curvy_bls12_381_nullifier_key_free(nullifier_key);
+    curvy_bls12_381_spend_secret_free(spend_secret);
+    curvy_account_secret_free(account);
+    let imported = unhex(
+        ownership["importedSpendSecrets"][2]["spendSecret"]
+            .as_str()
+            .unwrap(),
+    );
+    let imported_secret = take_handle(&|out| unsafe {
+        curvy_bls12_381_spend_secret_from_bytes(imported.as_ptr(), imported.len(), out)
+    });
+    report.insert(
+        "bls12_381_spend_secret_pk_hash_imported_vector_2".into(),
+        take_string(|out| unsafe { curvy_bls12_381_spend_secret_pk_hash(imported_secret, out) })
+            .into(),
+    );
+    curvy_bls12_381_spend_secret_free(imported_secret);
+    let (one, two, three) = (c("1"), c("2"), c("3"));
+    report.insert(
+        "bls12_381_hash_ownership_owner_hash_1_2".into(),
+        take_string(|out| unsafe {
+            curvy_bls12_381_hash_ownership_owner_hash(one.as_ptr(), two.as_ptr(), out)
+        })
+        .into(),
+    );
+    report.insert(
+        "bls12_381_hash_ownership_note_id_1_2_3".into(),
+        take_string(|out| unsafe {
+            curvy_bls12_381_hash_ownership_note_id(one.as_ptr(), two.as_ptr(), three.as_ptr(), out)
+        })
+        .into(),
+    );
+    let delivered: Vec<serde_json::Value> = ownership["deliveredNotes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|note| {
+            let pk_hash = c(note["pkHash"].as_str().unwrap());
+            let note_secret = unhex(note["noteSecret"].as_str().unwrap());
+            let amount = c(note["amount"].as_str().unwrap());
+            let token = c(note["token"].as_str().unwrap());
+            serde_json::from_str(&take_string(|out| unsafe {
+                curvy_bls12_381_hash_ownership_delivered_note(
+                    pk_hash.as_ptr(),
+                    note_secret.as_ptr(),
+                    note_secret.len(),
+                    amount.as_ptr(),
+                    token.as_ptr(),
+                    out,
+                )
+            }))
+            .expect("delivered note is JSON")
+        })
+        .collect();
+    report.insert(
+        "bls12_381_hash_ownership_delivered_notes_vector".into(),
+        serde_json::to_string(&delivered)
+            .expect("encode delivered notes")
+            .into(),
+    );
 }

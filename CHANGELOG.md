@@ -40,6 +40,8 @@ candidates could break APIs from one candidate to the next.
 - `@0xcurvy/rs-core-wasm`: `AccountSecret.spendSecret`, the `SpendSecret`, `NullifierKey` and `MlKem1024ChannelKey` classes, `MlKem1024ViewKey.selfChannelKey`, and `hashOwnershipDomainTags`, `hashOwnershipOwnerHash`, `hashOwnershipNoteId` and `hashOwnershipDeliveredNote`.
 - `mlkem1024SendPayment` and the announcement scans return `channelKey`.
 - C ABI: `curvy_account_secret_spend_secret`, `curvy_spend_secret_*`, `curvy_nullifier_key_*`, `curvy_hash_ownership_*`, `curvy_mlkem1024_channel_key_*` and `curvy_mlkem1024_view_key_self_channel_key`.
+- `@0xcurvy/rs-core-wasm` (`--bls12-381`): `Bls12381SpendSecret`, `Bls12381NullifierKey`, `bls12381HashOwnershipDomainTags`, `bls12381HashOwnershipOwnerHash`, `bls12381HashOwnershipNoteId` and `bls12381HashOwnershipDeliveredNote`, hash note ownership over the BLS12-381 scalar field with the error codes of the BN254 exports.
+- C ABI: `curvy_bls12_381_spend_secret_*`, `curvy_bls12_381_nullifier_key_*` and `curvy_bls12_381_hash_ownership_*`, with their own handles.
 - C ABI: `curvy_mlkem1024_send_payment` writes the channel key to `out_channel_key`; announcement scans list each match's channel key.
 - Leakage cases `spend_secret`, `nullifier`, `delivered_note` and `channel_tagged_output`.
 - `crates/signet/scripts/build-graph.sh` reads `CIRCOM_PRIME` (`bn128`, the default, or `bls12381`)
@@ -159,6 +161,10 @@ candidates could break APIs from one candidate to the next.
 - Mark the Node.js binding's `ResidentProver`, `IndexedMerkleTree`, `NotesFrontier`, `bindCalldata` and
   `bindCalldataPacked` `@deprecated`.
 - Mark the BN254 C functions with `CURVY_DEPRECATED` in `curvy.h`.
+- Mark the BN254 hash ownership exports deprecated: `curvy_spend_secret_*`, `curvy_nullifier_key_*` and
+  `curvy_hash_ownership_*` with `CURVY_DEPRECATED`, and `SpendSecret`, `NullifierKey` and `hashOwnership*`
+  `@deprecated`; each note names the BLS12-381 counterpart. The `curvy_account_secret_*` and
+  `curvy_mlkem1024_*` functions and their WASM exports hold no field element: both curves share them.
 - The BN254 deprecation notes of proving, witness, Poseidon, Merkle tree and calldata-binding items
   name the BLS12-381 replacement, if there is one; those of key, signature, note-commitment,
   note-cipher and stealth items name none.
