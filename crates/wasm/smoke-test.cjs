@@ -420,3 +420,157 @@ const checkBound = (bound, expected, label) => {
   }
 }
 console.log("Calldata binding and bound pending-commitment vectors passed");
+
+// Account secret: committed vectors, round trips and error codes.
+{
+  const vectors = require("../core/testdata/account_secret_vectors.json");
+  const hex = (bytes) => Buffer.from(bytes).toString("hex");
+  const bytes = (text) => new Uint8Array(Buffer.from(text, "hex"));
+  const secretHex = (secret) => hex(secret.exportForDeviceCopy());
+  let secretChecks = 0;
+  const same = (a, b, msg) => {
+    assert.strictEqual(a, b, msg);
+    secretChecks++;
+  };
+  const throwsCode = (invoke, code, fields, msg) => {
+    assert.throws(invoke, (error) => {
+      assert.ok(error instanceof Error, `${msg}: not an Error`);
+      assert.strictEqual(error.code, code, `${msg}: code`);
+      for (const [key, value] of Object.entries(fields)) assert.strictEqual(error[key], value, `${msg}: ${key}`);
+      return true;
+    });
+    secretChecks++;
+  };
+
+  same(Buffer.from(wasm.prfInputDerive()).toString("utf8"), vectors.labels.prfInputDerive, "prfInputDerive");
+  same(Buffer.from(wasm.prfInputWrap()).toString("utf8"), vectors.labels.prfInputWrap, "prfInputWrap");
+
+  for (const { entropy, mnemonic } of vectors.bip39) {
+    const secret = wasm.AccountSecret.fromPhrase(mnemonic);
+    same(secretHex(secret), entropy, "fromPhrase");
+    secret.free();
+    const copy = wasm.AccountSecret.fromDeviceCopy(bytes(entropy));
+    same(copy.phrase(), mnemonic, "phrase");
+    copy.free();
+  }
+
+  for (const v of vectors.passkey) {
+    const derived = wasm.AccountSecret.fromPasskeyPrf(bytes(v.prfOutput));
+    same(secretHex(derived), v.secret, "fromPasskeyPrf");
+    derived.free();
+    const wrapped = wasm.AccountSecret.fromDeviceCopy(bytes(v.wrappedSecret));
+    same(hex(wrapped.wrapForPasskey(bytes(v.prfOutput))), v.blob, "wrapForPasskey");
+    wrapped.free();
+    const opened = wasm.AccountSecret.unwrapWithPasskey(bytes(v.prfOutput), bytes(v.blob));
+    same(secretHex(opened), v.wrappedSecret, "unwrapWithPasskey");
+    opened.free();
+  }
+
+  for (const v of vectors.accountCheck) {
+    const secret = wasm.AccountSecret.fromDeviceCopy(bytes(v.secret));
+    same(hex(secret.accountCheckId()), v.accountCheckId, "accountCheckId");
+    secret.free();
+  }
+
+  // Generation, passkey wrap and device copy round trips.
+  const { secret, origin } = wasm.AccountSecret.generate();
+  assert.deepStrictEqual(origin, { kind: "generated", source: "webcrypto.getRandomValues" });
+  secretChecks++;
+  const other = wasm.AccountSecret.generate();
+  assert.notStrictEqual(secretHex(other.secret), secretHex(secret));
+  secretChecks++;
+  other.secret.free();
+
+  const prf = new Uint8Array(32).fill(0x42);
+  const blob = secret.wrapForPasskey(prf);
+  same(blob.length, 40, "blob length");
+  const opened = wasm.AccountSecret.unwrapWithPasskey(prf, blob);
+  same(secretHex(opened), secretHex(secret), "passkey round trip");
+  opened.free();
+  const otherPrf = prf.slice();
+  otherPrf[0] ^= 1;
+  throwsCode(() => wasm.AccountSecret.unwrapWithPasskey(otherPrf, blob), "unwrap-failed", {}, "other passkey");
+  const altered = blob.slice();
+  altered[39] ^= 0x80;
+  throwsCode(() => wasm.AccountSecret.unwrapWithPasskey(prf, altered), "unwrap-failed", {}, "altered blob");
+
+  const copy = secret.exportForDeviceCopy();
+  const restored = wasm.AccountSecret.fromDeviceCopy(copy);
+  copy.fill(0);
+  same(hex(restored.accountCheckId()), hex(secret.accountCheckId()), "device copy round trip");
+  same(wasm.AccountSecret.fromPhrase(secret.phrase()).phrase(), secret.phrase(), "phrase round trip");
+  restored.free();
+  secret.free();
+
+  const host = new Uint8Array(32).map((_, i) => i * 7);
+  const fromHost = wasm.AccountSecret.fromHostRandom(host, "SecRandomCopyBytes");
+  assert.deepStrictEqual(fromHost.origin, { kind: "host-supplied", source: "SecRandomCopyBytes" });
+  secretChecks++;
+  same(secretHex(fromHost.secret), hex(host), "fromHostRandom keeps the bytes");
+  fromHost.secret.free();
+
+  // Phrase errors carry a code and, for unknown words, the 1-based position.
+  const words = vectors.bip39[0].mnemonic.split(" ");
+  same(secretHex(wasm.AccountSecret.fromPhrase(`  ${words.join("\t ").toUpperCase()} \n`)), vectors.bip39[0].entropy, "normalized");
+  for (const count of [12, 23, 25]) {
+    const phrase = Array.from({ length: count }, (_, i) => words[i % words.length]).join(" ");
+    throwsCode(() => wasm.AccountSecret.fromPhrase(phrase), "word-count", { wordCount: count }, `${count} words`);
+  }
+  for (const [position, word] of [[1, "abandonn"], [7, "bitcoin"], [24, "abandön"]]) {
+    const changed = words.slice();
+    changed[position - 1] = word;
+    throwsCode(() => wasm.AccountSecret.fromPhrase(changed.join(" ")), "unknown-word", { position }, `unknown word ${position}`);
+  }
+  const badChecksum = words.slice();
+  badChecksum[23] = "abandon";
+  throwsCode(() => wasm.AccountSecret.fromPhrase(badChecksum.join(" ")), "checksum", {}, "checksum");
+
+  // Byte inputs are exact-length Uint8Arrays.
+  for (const bad of [new Uint8Array(31), new Uint8Array(33), Array.from(prf), "00".repeat(32)]) {
+    assert.throws(() => wasm.AccountSecret.fromPasskeyPrf(bad));
+    assert.throws(() => wasm.AccountSecret.fromDeviceCopy(bad));
+    secretChecks += 2;
+  }
+  assert.throws(() => wasm.AccountSecret.unwrapWithPasskey(prf, new Uint8Array(39)));
+  secretChecks++;
+
+  const list = wasm.englishWordlist();
+  same(list.length, 2048, "word list length");
+  same(list[0], "abandon", "first word");
+  assert.deepStrictEqual(wasm.englishWordsByPrefix("zo"), ["zone", "zoo"]);
+  secretChecks++;
+  assert.deepStrictEqual(wasm.englishWordsByPrefix("qz"), []);
+  secretChecks++;
+
+  console.log(`Account secret checks passed: ${secretChecks}`);
+}
+
+// ML-KEM-1024 view key seeds: committed vectors, keyVersion checks, and the
+// derived seed as a WebCrypto ML-KEM-1024 key (Node.js 24.7 or later).
+(async () => {
+  const vectors = require("../core/testdata/account_secret_vectors.json");
+  const hex = (bytes) => Buffer.from(bytes).toString("hex");
+  const { subtle } = globalThis.crypto;
+  let seedChecks = 0;
+  for (const v of vectors.mlkem1024ViewKey) {
+    const secret = wasm.AccountSecret.fromDeviceCopy(Buffer.from(v.secret, "hex"));
+    const seed = secret.mlkem1024ViewKeySeed(v.keyVersion);
+    assert.strictEqual(hex(seed), v.seed, `seed for version ${v.keyVersion}`);
+    const decapsulation = await subtle.importKey("raw-seed", seed, { name: "ML-KEM-1024" }, true, [
+      "decapsulateBits",
+    ]);
+    const encapsulation = await subtle.getPublicKey(decapsulation, ["encapsulateBits"]);
+    const raw = new Uint8Array(await subtle.exportKey("raw-public", encapsulation));
+    assert.strictEqual(hex(await subtle.digest("SHA-256", raw)), v.encapsulationKeySha256, "encapsulation key");
+    seed.fill(0);
+    for (const bad of [-1, 2 ** 32, 1.5, Number.NaN, "0", 0n, null, undefined, true]) {
+      assert.throws(() => secret.mlkem1024ViewKeySeed(bad), /keyVersion/, `keyVersion ${String(bad)}`);
+    }
+    secret.free();
+    seedChecks += 11;
+  }
+  console.log(`ML-KEM-1024 view key seed checks passed: ${seedChecks}`);
+})().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});
