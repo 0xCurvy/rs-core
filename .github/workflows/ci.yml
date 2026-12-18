@@ -391,7 +391,8 @@ jobs:
           components: clippy
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: 22
+          # The smoke test checks ML-KEM-1024 against WebCrypto ("raw-seed"), which Node 22 lacks.
+          node-version: 26
       - run: npm ci --prefix tools/artifacts --ignore-scripts
       - run: scripts/check.sh js
       # The portable classes, with and without BLS12-381 and SPARROW.
@@ -481,7 +482,8 @@ jobs:
           components: clippy
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: 22
+          # The smoke test checks ML-KEM-1024 against WebCrypto ("raw-seed"), which Node 22 lacks.
+          node-version: 26
       # The SIMD modules compile only for wasm32 with simd128, so the native
       # clippy runs above never see them. The first two feature sets are the
       # shipped `--simd` builds (no SPARROW, no self-tests).
