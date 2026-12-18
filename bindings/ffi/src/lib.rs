@@ -6,9 +6,11 @@
 
 mod abi;
 mod account_secret;
+mod mlkem_delivery;
 mod registry;
 mod signers;
 pub use account_secret::*;
+pub use mlkem_delivery::*;
 pub use signers::*;
 
 // The vector binary links the rlib, so these exports must also be public Rust items.
