@@ -5,8 +5,10 @@
 //! two APIs aligned.
 
 mod abi;
+mod account_secret;
 mod registry;
 mod signers;
+pub use account_secret::*;
 pub use signers::*;
 
 // The vector binary links the rlib, so these exports must also be public Rust items.

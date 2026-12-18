@@ -85,6 +85,41 @@ Parse values from storage, RPC or users into the checked types:
 `build_withdrawal_with_signer` and `build_aggregation_with_signer` take.
 `build_withdrawal` and `build_aggregation` use the seed profile.
 
+## Account secret
+
+`curvy_core::account_secret::AccountSecret` holds an account's one 32-byte
+secret. It is erased on drop (`free()` in JavaScript, `curvy_account_secret_free`
+in C).
+
+| Way in | Rust | JavaScript | C |
+|---|---|---|---|
+| Derive from the first passkey's WebAuthn `prf` output | `from_passkey_prf` | `AccountSecret.fromPasskeyPrf` | `curvy_account_secret_from_passkey_prf` |
+| Generate with the system generator | `generate` | `AccountSecret.generate` | `curvy_account_secret_generate` |
+| Use 32 random bytes from the host's generator | `from_host_random` | `AccountSecret.fromHostRandom` | `curvy_account_secret_from_host_random` |
+| Restore from the 24-word recovery phrase | `from_phrase` | `AccountSecret.fromPhrase` | `curvy_account_secret_from_phrase` |
+| Open a passkey blob | `unwrap_with_passkey` | `AccountSecret.unwrapWithPasskey` | `curvy_account_secret_unwrap_with_passkey` |
+| Restore a device copy | `from_device_copy` | `AccountSecret.fromDeviceCopy` | `curvy_account_secret_from_device_copy` |
+
+`generate` and `from_host_random` also return the secret's origin: the generator
+label (`webcrypto.getRandomValues` in WebAssembly, `getrandom/<os>` natively) or
+the label the host passed.
+
+- The recovery phrase is the BIP-39 English encoding of the 32 secret bytes and
+  nothing else: no BIP-39 seed, passphrase or BIP-32 derivation. Input is
+  trimmed, lowercased and split on any whitespace; errors name the word count,
+  the 1-based position of an unknown word, or a checksum mismatch.
+- Passkeys evaluate the WebAuthn `prf` extension with `PRF_INPUT_DERIVE` (the
+  passkey that derives the secret) or `PRF_INPUT_WRAP` (a passkey that wraps it).
+  A wrapped secret is a 40-byte AES-256-KW blob; a blob opens only with the
+  passkey that wrapped it.
+- `account_check_id` is a public 32-byte id that is equal for equal secrets.
+- `mlkem1024_view_key_seed(key_version)` derives the 64-byte ML-KEM-1024 seed
+  `d ‖ z` (FIPS 203) of the account's view key; the recovery phrase restores
+  every version. The seed is secret.
+- Every derivation is HKDF-SHA-256 with the salt `curvy/account/v1`.
+- `export_for_device_copy` hands out the secret bytes. Store them only
+  under the host's own protection and erase every copy after use.
+
 ## Witness evaluation and proving
 
 `curvy-witness` evaluates a deployment's `curvy-graph-v1` artifact. `curvy-prover`

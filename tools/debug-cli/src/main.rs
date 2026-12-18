@@ -1,16 +1,19 @@
 //! Interactive REPL for Curvy core workflows.
 //!
-//! Covers stealth, crypto primitives, notes trees, witness builders, and the
-//! committed Groth16 demo fixture.
+//! Covers stealth, crypto primitives, the account secret, notes trees, witness
+//! builders, and the committed Groth16 demo fixture.
 //!
 //! ```text
 //! cargo run -p curvy-debug-cli
 //! cargo run -p curvy-debug-cli -- stealth demo
+//! cargo run -p curvy-debug-cli -- secret demo
 //! echo 'prove demo' | cargo run -p curvy-debug-cli
 //! ```
 //!
 //! Blank lines and `#` comments are ignored in piped scripts. Use `rlwrap` for
 //! line editing and history.
+
+mod secret;
 
 use std::env;
 use std::io::{self, BufRead, IsTerminal, Write};
@@ -125,6 +128,7 @@ struct Session {
     meta: Option<MetaKeys>,
     announcements: Vec<Announcement>,
     tree: Option<SessionTree>,
+    secret: Option<secret::SessionSecret>,
 }
 
 enum Flow {
@@ -157,12 +161,13 @@ fn run_command(session: &mut Session, tokens: &[&str]) -> Result<Flow, String> {
             }
             ["clear"] => {
                 *session = Session::default();
-                println!("session cleared (meta keys, announcements, tree)");
+                println!("session cleared (meta keys, announcements, tree, account secret)");
                 Ok(Flow::Continue)
             }
             _ => Err("usage: session [clear]".to_owned()),
         },
         "stealth" => cmd_stealth(session, rest).map(|()| Flow::Continue),
+        "secret" => secret::cmd_secret(&mut session.secret, rest).map(|()| Flow::Continue),
         "poseidon" => cmd_poseidon(rest).map(|()| Flow::Continue),
         "sha256" => cmd_sha256(rest).map(|()| Flow::Continue),
         "eddsa" => cmd_eddsa(rest).map(|()| Flow::Continue),
@@ -180,7 +185,7 @@ fn print_help() {
         "\
 session state
   session                                   show session meta keys, announcements, tree
-  session clear                             reset session state (meta keys, announcements, tree)
+  session clear                             reset session state (meta keys, announcements, tree, secret)
   clear                                     clear the screen
   quit | exit                               leave the REPL
 
@@ -194,6 +199,8 @@ stealth addressing (Domain A; k/v = private hex, K/V/S/R = \"X.Y\" points)
   stealth viewer-scan <v> <S> [<R> <tag> ..]  viewer flow: recover spending PUBLIC keys only
   stealth check <X.Y>                       is the point on BN254 G1 / secp256k1?
   stealth demo                              full sender -> recipient -> viewer round trip
+
+{}
 
 domain-B primitives (field elements are canonical decimal strings)
   poseidon <dec> [.. up to 16]              Poseidon hash over BN254 Fr
@@ -220,7 +227,8 @@ proving
   prove demo [a] [b]                        Groth16 prove + self-verify a*b on the committed fixture
                                             (real artifacts: use the curvy-native-prover binary)
 
-Blank lines are skipped and `#` starts a comment, so scripts can be piped in."
+Blank lines are skipped and `#` starts a comment, so scripts can be piped in.",
+        secret::HELP
     );
 }
 
@@ -260,6 +268,7 @@ fn show_session(session: &Session) {
         ),
         None => println!("tree: (none - `tree new`)"),
     }
+    println!("{}", secret::describe(&session.secret));
 }
 
 // Stealth

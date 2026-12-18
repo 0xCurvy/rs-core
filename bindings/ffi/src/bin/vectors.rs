@@ -339,6 +339,130 @@ fn main() {
     );
     curvy_frontier_free(frontier);
 
+    // Account secret
+    report.insert(
+        "account_secret_prf_input_derive".into(),
+        hex(&take_bytes(|out| unsafe {
+            curvy_account_secret_prf_input_derive(out)
+        }))
+        .into(),
+    );
+    report.insert(
+        "account_secret_prf_input_wrap".into(),
+        hex(&take_bytes(|out| unsafe {
+            curvy_account_secret_prf_input_wrap(out)
+        }))
+        .into(),
+    );
+    let take_secret = |call: &dyn Fn(*mut u64) -> CurvyStatus| {
+        let mut handle = 0_u64;
+        assert_eq!(call(&mut handle), CurvyStatus::Ok, "{}", last_error());
+        handle
+    };
+    let counting: [u8; 32] = std::array::from_fn(|i| i as u8);
+    let derived = take_secret(&|out| unsafe {
+        curvy_account_secret_from_passkey_prf(counting.as_ptr(), counting.len(), out)
+    });
+    report.insert(
+        "account_secret_from_passkey_prf_0_to_31".into(),
+        hex(&take_bytes(|out| unsafe {
+            curvy_account_secret_export_for_device_copy(derived, out)
+        }))
+        .into(),
+    );
+    report.insert(
+        "account_secret_check_id_from_passkey_prf_0_to_31".into(),
+        hex(&take_bytes(|out| unsafe {
+            curvy_account_secret_account_check_id(derived, out)
+        }))
+        .into(),
+    );
+    let wrap_prf = [0x42_u8; 32];
+    report.insert(
+        "account_secret_wrap_for_passkey_0x42".into(),
+        hex(&take_bytes(|out| unsafe {
+            curvy_account_secret_wrap_for_passkey(derived, wrap_prf.as_ptr(), wrap_prf.len(), out)
+        }))
+        .into(),
+    );
+    for key_version in [0_u32, u32::MAX] {
+        report.insert(
+            format!("account_secret_mlkem1024_view_key_seed_{key_version}"),
+            hex(&take_bytes(|out| unsafe {
+                curvy_account_secret_mlkem1024_view_key_seed(derived, key_version, out)
+            }))
+            .into(),
+        );
+    }
+    report.insert(
+        "account_secret_phrase_from_passkey_prf_0_to_31".into(),
+        take_string(|out| unsafe { curvy_account_secret_phrase(derived, out) }).into(),
+    );
+    curvy_account_secret_free(derived);
+
+    let copy = take_secret(&|out| unsafe {
+        curvy_account_secret_from_device_copy(counting.as_ptr(), counting.len(), out)
+    });
+    report.insert(
+        "account_secret_phrase_device_copy_0_to_31".into(),
+        take_string(|out| unsafe { curvy_account_secret_phrase(copy, out) }).into(),
+    );
+    curvy_account_secret_free(copy);
+
+    let phrase_outcome = |phrase: &str| -> String {
+        let phrase = c(phrase);
+        let mut handle = 0_u64;
+        let mut error = CurvyPhraseError {
+            code: CurvyPhraseErrorCode::None,
+            value: 0,
+        };
+        let status =
+            unsafe { curvy_account_secret_from_phrase(phrase.as_ptr(), &mut handle, &mut error) };
+        if status == CurvyStatus::Ok {
+            let secret = hex(&take_bytes(|out| unsafe {
+                curvy_account_secret_export_for_device_copy(handle, out)
+            }));
+            curvy_account_secret_free(handle);
+            return secret;
+        }
+        match error.code {
+            CurvyPhraseErrorCode::WordCount => format!("word-count:{}", error.value),
+            CurvyPhraseErrorCode::UnknownWord => format!("unknown-word:{}", error.value),
+            CurvyPhraseErrorCode::Checksum => "checksum".into(),
+            CurvyPhraseErrorCode::None => panic!("rejected phrase without a reason"),
+        }
+    };
+    let zero_phrase = [vec!["abandon"; 23], vec!["art"]].concat();
+    let mut unknown = zero_phrase.clone();
+    unknown[6] = "bitcoin";
+    let mut checksum = zero_phrase.clone();
+    checksum[23] = "abandon";
+    report.insert(
+        "account_secret_from_phrase_outcomes".into(),
+        serde_json::to_string(&[
+            phrase_outcome(&zero_phrase.join(" ")),
+            phrase_outcome(&format!("  {}\t", zero_phrase.join("  ").to_uppercase())),
+            phrase_outcome(&zero_phrase[..12].join(" ")),
+            phrase_outcome(&unknown.join(" ")),
+            phrase_outcome(&checksum.join(" ")),
+        ])
+        .expect("could not encode outcomes")
+        .into(),
+    );
+
+    let prefix = c("ab");
+    report.insert(
+        "account_secret_english_words_by_prefix_ab".into(),
+        take_string(|out| unsafe {
+            curvy_account_secret_english_words_by_prefix(prefix.as_ptr(), out)
+        })
+        .into(),
+    );
+    report.insert(
+        "account_secret_english_wordlist".into(),
+        take_string(|out| unsafe { curvy_account_secret_english_wordlist(out) }).into(),
+    );
+
     report.insert(
         "version".into(),
         take_string(|out| curvy_version(out)).into(),
