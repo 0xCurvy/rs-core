@@ -44,7 +44,7 @@ pub struct CurvyPhraseError {
     pub value: usize,
 }
 
-unsafe fn fixed_in<const N: usize>(
+pub(crate) unsafe fn fixed_in<const N: usize>(
     ptr: *const u8,
     len: usize,
     what: &str,
@@ -70,7 +70,10 @@ fn insert(secret: AccountSecret, out: *mut u64) -> CurvyStatus {
     CurvyStatus::Ok
 }
 
-fn with_secret(handle: u64, body: impl FnOnce(&AccountSecret) -> CurvyStatus) -> CurvyStatus {
+pub(crate) fn with_secret(
+    handle: u64,
+    body: impl FnOnce(&AccountSecret) -> CurvyStatus,
+) -> CurvyStatus {
     ACCOUNT_SECRETS
         .with(handle, |secret| match secret.as_ref() {
             Some(secret) => body(secret),
