@@ -11,9 +11,7 @@
 //! describe as BLS12-381, re-encode to a file that decodes to the same zkey, and
 //! decode every query point onto the curve; whatever the encoder accepts must
 //! decode back to its input.
-use std::io::Cursor;
-
-use curvy_prover::{bls12_381, compact_zkey};
+use curvy_prover::compact_zkey;
 use libfuzzer_sys::fuzz_target;
 use ruzstd::encoding::{CompressionLevel, compress_to_vec};
 use sha2::{Digest, Sha256};
