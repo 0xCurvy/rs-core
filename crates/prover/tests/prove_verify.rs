@@ -1,3 +1,5 @@
+#![allow(deprecated)]
+
 use ark_bn254::Fr;
 use curvy_prover::{HAWK_PROFILE, ProverError, ProverMode, ResidentProver};
 mod common;

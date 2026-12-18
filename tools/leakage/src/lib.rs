@@ -14,6 +14,7 @@ pub unsafe extern "C" fn curvy_leakage_run(case: u32, input: *const u8, output: 
 /// `input` points to 32 readable bytes containing a canonical big-endian field element.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn curvy_leakage_check_poseidon_arities(input: *const u8) {
+    #[allow(deprecated)]
     curvy_core::leakage::check_poseidon_arities(unsafe { &*input.cast() });
 }
 use std::sync::OnceLock;

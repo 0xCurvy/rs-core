@@ -16,6 +16,22 @@ use std::sync::Once;
 
 use zeroize::{Zeroize, Zeroizing};
 
+/// Unwraps a fallible parse, or returns [`CurvyStatus::InvalidArgument`] with the
+/// error's message from the enclosing closure. Malformed inputs return before
+/// arithmetic and without invoking the process panic hook (`catch_unwind` runs
+/// only after that hook).
+macro_rules! checked {
+    ($value:expr) => {
+        match $value {
+            Ok(value) => value,
+            Err(error) => {
+                $crate::abi::set_last_error(error.to_string());
+                return $crate::abi::CurvyStatus::InvalidArgument;
+            }
+        }
+    };
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum CurvyStatus {
@@ -357,6 +373,16 @@ pub fn guard(body: impl FnOnce() -> CurvyStatus) -> CurvyStatus {
         body()
     }))
     .unwrap_or(CurvyStatus::Panic)
+}
+
+/// Runs a predicate under [`guard`]. A failed or panicking predicate is false.
+pub fn guard_bool(body: impl FnOnce() -> bool) -> std::ffi::c_int {
+    let mut valid = false;
+    let _ = guard(|| {
+        valid = body();
+        CurvyStatus::Ok
+    });
+    std::ffi::c_int::from(valid)
 }
 
 /// `guard` for call bodies that report a [`Failure`].

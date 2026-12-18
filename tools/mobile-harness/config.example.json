@@ -6,6 +6,7 @@
       "id": "representative-large",
       "label": "Representative large circuit",
       "batchProfile": true,
+      "curve": "bls12-381",
       "zkey": {
         "file": "/absolute/path/to/circuit.zkey",
         "sha256": "ZKEY_SHA256"
