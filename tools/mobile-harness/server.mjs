@@ -198,7 +198,6 @@ async function prepareConfig(config) {
       id: profile.id,
       label: requiredString(profile.label, `${profile.id}.label`),
       batchProfile: profile.batchProfile !== false,
-      curve: parseCurve(profile.curve, profile.id),
       defaults: {
         windowBits: parseInteger(profile.defaults?.windowBits ?? 13, "windowBits", 4, 16),
         msmChunkPoints: parseInteger(
@@ -380,14 +379,6 @@ function normalizedHash(value, label) {
 
 function requiredString(value, label) {
   if (typeof value !== "string" || value.length === 0) throw new Error(`${label} is required`);
-  return value;
-}
-
-function parseCurve(value, id) {
-  if (value === undefined) return "bn254";
-  if (value !== "bn254" && value !== "bls12-381") {
-    throw new Error(`${id}.curve must be bn254 or bls12-381`);
-  }
   return value;
 }
 

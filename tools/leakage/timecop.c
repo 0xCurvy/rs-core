@@ -21,7 +21,7 @@ int main(int argc, char **argv) {
   for (unsigned pattern = 0; pattern < 3; pattern++) {
     memset(input, pattern == 0 ? 0 : pattern == 1 ? 0xff : 0x42, sizeof(input));
     constrain_input(operation, input);
-    VALGRIND_MAKE_MEM_UNDEFINED(input, operation == 9 || operation == 10 ? 78 : operation >= 2 && operation <= 4 ? 64 : operation == 7 ? 64 : operation == 16 ? 48 : 32);
+    VALGRIND_MAKE_MEM_UNDEFINED(input, operation == 9 || operation == 10 ? 78 : operation >= 2 && operation <= 4 ? 64 : operation == 7 ? 64 : 32);
     curvy_leakage_run(operation, input, output);
     if (operation == 8) curvy_leakage_check_poseidon_arities(input);
     VALGRIND_MAKE_MEM_DEFINED(input, sizeof(input));

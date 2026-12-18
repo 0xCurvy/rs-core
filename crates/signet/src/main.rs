@@ -1,112 +1,20 @@
 //! `signet` - build and check witness-graph artifacts.
-#![allow(deprecated)]
 
-use std::io::Write;
 use std::process::ExitCode;
 
 use curvy_signet::{
-    Compression, Compressor, DEFAULT_COMPRESSION_LEVEL, Envelope, Field, FormatVersion, Graph,
-    OperationSchema, compress, decode_sha256, encode_for, hex, transcode, wtns,
+    Compression, Compressor, DEFAULT_COMPRESSION_LEVEL, Envelope, FormatVersion, Graph,
+    OperationSchema, compress, decode_sha256, encode, hex, transcode, wtns,
 };
-use curvy_witness::{Limits, WitnessError, WitnessGraph, wire};
-use num_bigint::BigUint;
+use curvy_witness::WitnessGraph;
 use sha2::{Digest, Sha256};
-
-/// An artifact loaded through the evaluator for the field its header names.
-enum Loaded {
-    Bn254(WitnessGraph),
-    Bls12_381(curvy_witness::bls12_381::WitnessGraph),
-}
-
-impl Loaded {
-    fn from_bytes(bytes: &[u8], expected_sha: &str, limits: Limits) -> Result<Self, WitnessError> {
-        match WitnessGraph::from_bytes_with_limits(bytes, expected_sha, limits) {
-            Err(WitnessError::UnsupportedField(wire::FIELD_BLS12_381_FR)) => {
-                curvy_witness::bls12_381::WitnessGraph::from_bytes_with_limits(
-                    bytes,
-                    expected_sha,
-                    limits,
-                )
-                .map(Self::Bls12_381)
-            }
-            loaded => loaded.map(|graph| {
-                warn_bn254();
-                Self::Bn254(graph)
-            }),
-        }
-    }
-
-    fn field(&self) -> Field {
-        match self {
-            Self::Bn254(_) => Field::Bn254,
-            Self::Bls12_381(_) => Field::Bls12_381,
-        }
-    }
-
-    fn assignment_size(&self) -> usize {
-        match self {
-            Self::Bn254(graph) => graph.assignment_size(),
-            Self::Bls12_381(graph) => graph.assignment_size(),
-        }
-    }
-
-    fn r1cs_sha256(&self) -> [u8; 32] {
-        match self {
-            Self::Bn254(graph) => graph.r1cs_sha256(),
-            Self::Bls12_381(graph) => graph.r1cs_sha256(),
-        }
-    }
-
-    /// The assignment as canonical integers.
-    fn calculate_json(&self, input: &str) -> Result<Vec<BigUint>, WitnessError> {
-        fn canonical<F: ark_ff::PrimeField>(values: Vec<F>) -> Vec<BigUint> {
-            use ark_ff::BigInteger;
-            values
-                .iter()
-                .map(|value| BigUint::from_bytes_le(&value.into_bigint().to_bytes_le()))
-                .collect()
-        }
-        match self {
-            Self::Bn254(graph) => graph.calculate_json(input).map(canonical),
-            Self::Bls12_381(graph) => graph.calculate_json(input).map(canonical),
-        }
-    }
-}
-
-/// Prints the BN254 deprecation warning, once per process.
-fn warn_bn254() {
-    static WARNED: std::sync::Once = std::sync::Once::new();
-    WARNED.call_once(|| {
-        // A closed stderr does not stop the command.
-        let _ = writeln!(
-            std::io::stderr(),
-            "warning: BN254 is deprecated and is removed in a future release"
-        );
-    });
-}
-
-/// A reference witness over the artifact's field.
-fn reference_for(graph: &Loaded, path: &str) -> Result<Vec<BigUint>, String> {
-    let bytes = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
-    let reference = wtns::read_reference(&bytes).map_err(|e| e.to_string())?;
-    if reference.field != graph.field() {
-        return Err(format!(
-            "{path} is a {} witness; the artifact's field is {}",
-            reference.field.name(),
-            graph.field().name()
-        ));
-    }
-    Ok(reference.assignment)
-}
 
 const USAGE: &str = "\
 signet - build and check SIGNET witness-graph artifacts
 
-  signet export <graph.bin> <out.bin> <r1cs-sha256>\n      [--field bn254|bls12-381] [--ops patched|original] [--envelope cvywit|signet]\n      [--version 1|2] [--compress none|zstd] [--level N] [--compressor zstd|any]
+  signet export <graph.bin> <out.bin> <r1cs-sha256>\n      [--ops patched|original] [--envelope cvywit|signet] [--version 1|2]\n      [--compress none|zstd] [--level N] [--compressor zstd|any]
       Encode an upstream postcard graph. Prints the artifact size and its SHA-256,
-      which is the value to pin in protocol metadata. --field (default bn254, deprecated) is
-      the scalar field the circuit was compiled for; every constant must be below
-      its modulus.
+      which is the value to pin in protocol metadata.
 
   signet reseal <artifact> <sha256> <out.bin>\n      [--envelope cvywit|signet] [--compress none|zstd] [--level N]\n      [--compressor zstd|any]
       Rewrite an existing artifact's envelope and compression without rebuilding it
@@ -128,10 +36,7 @@ signet - build and check SIGNET witness-graph artifacts
       Evaluate the artifact and compare every signal against a reference witness.
 
   signet inspect <artifact> <sha256>
-      Print what the evaluator sees: field, signal count and source R1CS digest.
-
-reseal, transcode, validate and inspect take the field from the artifact
-header, and a reference witness must be over that field.
+      Print what the evaluator sees: signal count and source R1CS digest.
 
 Defaults are `--envelope signet --version 1 --compress zstd`, which a stock
 curvy-witness accepts. `--envelope cvywit` still works for older consumers. Only
@@ -188,7 +93,6 @@ fn export(arguments: &[String]) -> Result<(), String> {
     }
     let mut envelope = Envelope::default();
     let mut version = FormatVersion::default();
-    let mut field = Field::default();
     let mut schema = OperationSchema::default();
     let mut compression = Compression::default();
     let mut level = DEFAULT_COMPRESSION_LEVEL;
@@ -200,7 +104,6 @@ fn export(arguments: &[String]) -> Result<(), String> {
             .ok_or_else(|| format!("{flag} needs a value"))?;
         match flag.as_str() {
             "--ops" => schema = OperationSchema::parse(value).map_err(|e| e.to_string())?,
-            "--field" => field = Field::parse(value).map_err(|e| e.to_string())?,
             "--compress" => compression = Compression::parse(value).map_err(|e| e.to_string())?,
             "--level" => level = compression_level(value)?,
             "--envelope" => envelope = Envelope::parse(value).map_err(|e| e.to_string())?,
@@ -210,25 +113,22 @@ fn export(arguments: &[String]) -> Result<(), String> {
         }
     }
 
-    if field == Field::Bn254 {
-        warn_bn254();
-    }
-
     let source = std::fs::read(positional[0]).map_err(|e| format!("{}: {e}", positional[0]))?;
     let graph = Graph::from_postcard(&source, schema).map_err(|e| e.to_string())?;
     let r1cs = decode_sha256(positional[2]).map_err(|e| e.to_string())?;
-    let bytes = encode_for(&graph, r1cs, envelope, version, field).map_err(|e| e.to_string())?;
+    let bytes = encode(&graph, r1cs, envelope, version).map_err(|e| e.to_string())?;
     let (artifact, compressor) = wrap(&bytes, compression, level, require_zstd)?;
 
     // Load what we are about to write, through the evaluator a client uses. This is
     // what catches a frame whose window exceeds the consumer's cap, and any header
     // field written at the wrong offset - at generation time rather than at a client.
     let artifact_sha = hex(&Sha256::digest(&artifact));
-    let loaded = Loaded::from_bytes(&artifact, &artifact_sha, Limits::batch_prover())
-        .map_err(|e| format!("refusing to write an artifact the evaluator rejects: {e}"))?;
-    if loaded.field() != field {
-        return Err("round-trip loaded the graph over another field".to_owned());
-    }
+    let loaded = WitnessGraph::from_bytes_with_limits(
+        &artifact,
+        &artifact_sha,
+        curvy_witness::Limits::batch_prover(),
+    )
+    .map_err(|e| format!("refusing to write an artifact the evaluator rejects: {e}"))?;
     if loaded.assignment_size() != graph.signals.len() {
         return Err(format!(
             "round-trip disagreed on signal count: wrote {}, read back {}",
@@ -240,7 +140,6 @@ fn export(arguments: &[String]) -> Result<(), String> {
     let client = client_limits(&artifact, &artifact_sha);
     write_new(positional[1], &artifact)?;
 
-    println!("field={}", field.name());
     println!("nodes={}", graph.nodes.len());
     println!("signals={}", graph.signals.len());
     print_digests(&bytes, &artifact, &artifact_sha, compressor, level);
@@ -300,8 +199,12 @@ fn reseal_command(arguments: &[String]) -> Result<(), String> {
     let (artifact, compressor) = wrap(&bytes, compression, level, require_zstd)?;
 
     let artifact_sha = hex(&Sha256::digest(&artifact));
-    let resealed = Loaded::from_bytes(&artifact, &artifact_sha, Limits::batch_prover())
-        .map_err(|e| format!("refusing to write an artifact the evaluator rejects: {e}"))?;
+    let resealed = WitnessGraph::from_bytes_with_limits(
+        &artifact,
+        &artifact_sha,
+        curvy_witness::Limits::batch_prover(),
+    )
+    .map_err(|e| format!("refusing to write an artifact the evaluator rejects: {e}"))?;
     if resealed.assignment_size() != source.assignment_size() {
         return Err(format!(
             "reseal changed the signal count: {} in, {} out",
@@ -400,8 +303,12 @@ fn transcode_command(arguments: &[String]) -> Result<(), String> {
 
     let (artifact, compressor) = wrap(&bytes, compression, level, require_zstd)?;
     let artifact_sha = hex(&Sha256::digest(&artifact));
-    let transcoded = Loaded::from_bytes(&artifact, &artifact_sha, Limits::batch_prover())
-        .map_err(|e| format!("refusing to write an artifact the evaluator rejects: {e}"))?;
+    let transcoded = WitnessGraph::from_bytes_with_limits(
+        &artifact,
+        &artifact_sha,
+        curvy_witness::Limits::batch_prover(),
+    )
+    .map_err(|e| format!("refusing to write an artifact the evaluator rejects: {e}"))?;
     if transcoded.assignment_size() != source.assignment_size() {
         return Err(format!(
             "transcode changed the signal count: {} in, {} out",
@@ -418,7 +325,7 @@ fn transcode_command(arguments: &[String]) -> Result<(), String> {
     // would not: with no input given, compare the two on an all-zero input.
     let parity = match input_path {
         None => {
-            let zero = |graph: &Loaded| graph.calculate_json("{}").map_err(|e| e.to_string());
+            let zero = |graph: &WitnessGraph| graph.calculate_json("{}").map_err(|e| e.to_string());
             let (expected, candidate) = (zero(&source), zero(&transcoded));
             let differs = match (&expected, &candidate) {
                 (Ok(expected), Ok(candidate)) => {
@@ -449,7 +356,9 @@ fn transcode_command(arguments: &[String]) -> Result<(), String> {
                 ));
             }
             if let Some(reference_path) = reference_path {
-                let reference = reference_for(&transcoded, reference_path)?;
+                let reference_bytes =
+                    std::fs::read(reference_path).map_err(|e| format!("{reference_path}: {e}"))?;
+                let reference = wtns::read(&reference_bytes).map_err(|e| e.to_string())?;
                 if let Some(index) = wtns::first_difference(&candidate, &reference) {
                     return Err(format!("signal {index} differs from the reference witness"));
                 }
@@ -517,7 +426,7 @@ fn compressor_requirement(value: &str) -> Result<bool, String> {
 /// Whether a client with the default limits loads the artifact too. Every write
 /// is gated on the batch-prover limits, which accept graphs a browser refuses.
 fn client_limits(artifact: &[u8], artifact_sha: &str) -> Result<(), String> {
-    Loaded::from_bytes(artifact, artifact_sha, Limits::client())
+    WitnessGraph::from_bytes_with_limits(artifact, artifact_sha, curvy_witness::Limits::client())
         .map(|_| ())
         .map_err(|e| e.to_string())
 }
@@ -580,7 +489,9 @@ fn validate(arguments: &[String]) -> Result<(), String> {
         .calculate_json(&input)
         .map_err(|e| format!("evaluating {artifact}: {e}"))?;
 
-    let reference = reference_for(&graph, reference_path)?;
+    let reference_bytes =
+        std::fs::read(reference_path).map_err(|e| format!("{reference_path}: {e}"))?;
+    let reference = wtns::read(&reference_bytes).map_err(|e| e.to_string())?;
 
     match wtns::first_difference(&candidate, &reference) {
         None => {
@@ -595,8 +506,8 @@ fn validate(arguments: &[String]) -> Result<(), String> {
         )),
         Some(index) => Err(format!(
             "signal {index} differs: artifact {} vs reference {}",
-            candidate[index].to_str_radix(10),
-            reference[index].to_str_radix(10)
+            wtns::decimal(candidate[index]),
+            wtns::decimal(reference[index])
         )),
     }
 }
@@ -606,7 +517,6 @@ fn inspect(arguments: &[String]) -> Result<(), String> {
         return Err(format!("inspect needs two arguments\n\n{USAGE}"));
     };
     let graph = load(artifact, expected_sha)?;
-    println!("field={}", graph.field().name());
     println!("signals={}", graph.assignment_size());
     println!("r1cs_sha256={}", hex(&graph.r1cs_sha256()));
     let bytes = std::fs::read(artifact).map_err(|e| format!("{artifact}: {e}"))?;
@@ -619,7 +529,7 @@ fn inspect(arguments: &[String]) -> Result<(), String> {
 /// Only the ceilings differ from a client load; structural validation is
 /// identical, so this still rejects everything a client would reject for any
 /// reason other than size.
-fn load(artifact: &str, expected_sha: &str) -> Result<Loaded, String> {
+fn load(artifact: &str, expected_sha: &str) -> Result<WitnessGraph, String> {
     let bytes = std::fs::read(artifact).map_err(|e| format!("{artifact}: {e}"))?;
     load_bytes(&bytes, expected_sha, artifact)
 }
@@ -634,12 +544,14 @@ fn compression_level(value: &str) -> Result<i32, String> {
     Ok(level)
 }
 
-fn load_bytes(bytes: &[u8], expected_sha: &str, label: &str) -> Result<Loaded, String> {
-    Loaded::from_bytes(bytes, expected_sha, Limits::batch_prover())
+fn load_bytes(bytes: &[u8], expected_sha: &str, label: &str) -> Result<WitnessGraph, String> {
+    WitnessGraph::from_bytes_with_limits(bytes, expected_sha, curvy_witness::Limits::batch_prover())
         .map_err(|e| format!("{label}: {e}"))
 }
 
 fn write_new(path: &str, bytes: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+
     let mut output = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)

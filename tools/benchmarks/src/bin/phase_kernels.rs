@@ -1,5 +1,4 @@
 //! Measure the same arithmetic kernels exposed by the browser benchmark.
-#![allow(deprecated)]
 
 use std::{env, time::Instant};
 

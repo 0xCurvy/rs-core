@@ -6,8 +6,6 @@ use std::{
 };
 
 const VECTORS: &str = include_str!("../../../crates/core/testdata/mlkem1024_delivery_vectors.json");
-const CHANNEL_VECTORS: &str =
-    include_str!("../../../crates/core/testdata/mlkem1024_channel_vectors.json");
 
 fn unhex(text: &str) -> Vec<u8> {
     (0..text.len())
@@ -98,17 +96,12 @@ fn handles_match_the_committed_vectors() {
         });
         assert_eq!(hex(&hash), key["viewPublicKeyHash"].as_str().unwrap());
     }
-    let channels: Value = serde_json::from_str(CHANNEL_VECTORS).unwrap();
-    for (index, payment) in v["payments"].as_array().unwrap().iter().enumerate() {
+    for payment in v["payments"].as_array().unwrap() {
         let announcement = unhex(payment["announcement"].as_str().unwrap());
         for (scanner, handle) in keys.iter().enumerate() {
             let found = scan(*handle, &announcement);
             if scanner as u64 == payment["recipient"].as_u64().unwrap() {
-                assert_eq!(
-                    found[0],
-                    channels["channels"][index]["channelKey"].as_str().unwrap()
-                );
-                assert_eq!(found[1..], flat_outputs(&payment["outputs"]));
+                assert_eq!(found, flat_outputs(&payment["outputs"]));
             } else {
                 assert!(found.is_empty());
             }
@@ -146,7 +139,7 @@ fn handles_match_the_committed_vectors() {
         let announcement = unhex(payment["announcement"].as_str().unwrap());
         let recipient = payment["recipient"].as_u64().unwrap() as usize;
         assert_eq!(
-            scan(keys[recipient], &announcement)[1..],
+            scan(keys[recipient], &announcement),
             flat_outputs(&payment["outputs"])
         );
     }
@@ -189,10 +182,6 @@ fn payments_and_portal_records_round_trip() {
         ptr: ptr::null_mut(),
         len: 0,
     };
-    let mut channel_key = CurvyBytes {
-        ptr: ptr::null_mut(),
-        len: 0,
-    };
     assert_eq!(
         unsafe {
             curvy_mlkem1024_send_payment(
@@ -203,7 +192,6 @@ fn payments_and_portal_records_round_trip() {
                 token_ids.len(),
                 &mut announcement,
                 &mut note_secrets,
-                &mut channel_key,
             )
         },
         CurvyStatus::Ok
@@ -212,19 +200,14 @@ fn payments_and_portal_records_round_trip() {
         unsafe { std::slice::from_raw_parts(announcement.ptr, announcement.len) }.to_vec();
     let secrets =
         unsafe { std::slice::from_raw_parts(note_secrets.ptr, note_secrets.len) }.to_vec();
-    let channel_key_bytes =
-        unsafe { std::slice::from_raw_parts(channel_key.ptr, channel_key.len) }.to_vec();
     unsafe {
         curvy_bytes_free(announcement);
         curvy_bytes_free(note_secrets);
-        curvy_bytes_free(channel_key);
     }
     assert_eq!(secrets.len(), 64);
-    assert_eq!(channel_key_bytes.len(), 32);
     assert_eq!(
         scan(recipient, &announcement_bytes),
         vec![
-            hex(&channel_key_bytes),
             "79228162514264337593543950335".to_owned(),
             u32::MAX.to_string(),
             hex(&secrets[..32]),
@@ -251,11 +234,9 @@ fn payments_and_portal_records_round_trip() {
             out,
         )
     });
-    assert_eq!(found.len(), 2 * (3 + 6));
-    assert_eq!((found[0].as_str(), found[2].as_str()), ("0", "2"));
-    assert_eq!((found[9].as_str(), found[11].as_str()), ("2", "2"));
-    assert_eq!(found[1], hex(&channel_key_bytes));
-    assert_eq!(found[10], hex(&channel_key_bytes));
+    assert_eq!(found.len(), 2 * (2 + 6));
+    assert_eq!((found[0].as_str(), found[1].as_str()), ("0", "2"));
+    assert_eq!((found[8].as_str(), found[9].as_str()), ("2", "2"));
     let mut short = lengths.clone();
     short[0] -= 1;
     let mut out = ptr::null_mut();
@@ -336,10 +317,6 @@ fn invalid_inputs_are_rejected() {
             ptr: ptr::null_mut(),
             len: 0,
         };
-        let mut channel_key = CurvyBytes {
-            ptr: ptr::null_mut(),
-            len: 0,
-        };
         let status = unsafe {
             curvy_mlkem1024_send_payment(
                 key.as_ptr(),
@@ -349,13 +326,11 @@ fn invalid_inputs_are_rejected() {
                 token_ids.len(),
                 &mut announcement,
                 &mut note_secrets,
-                &mut channel_key,
             )
         };
         unsafe {
             curvy_bytes_free(announcement);
             curvy_bytes_free(note_secrets);
-            curvy_bytes_free(channel_key);
         }
         status
     };

@@ -1,5 +1,5 @@
 //! Batch application with four simd128 lanes (WASM only), for any
-//! [`Lanes4`] field: G1 over `U29`, G2 over `Fq2Simd`.
+//! [`Lanes4`] field: G1 over `U29x9`, G2 over `Fq2Simd`.
 //!
 //! Same contract as `msm::AffineBuckets`' batch application, so the scheduling (distinct buckets,
 //! deferral, XYZZ overflow) is untouched. Pending addition `k` runs in lane

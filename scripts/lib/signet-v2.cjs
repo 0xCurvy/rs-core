@@ -8,10 +8,7 @@
 const assert = require("node:assert/strict");
 const { createHash } = require("node:crypto");
 
-// Usage: node scripts/lib/signet-v2.cjs [path/to/curvy_prover.js] [--expect-v2-disabled]
-// (default: crates/prover/pkg-node, from scripts/build.sh wasm-nodejs)
-const packagePath = process.argv.slice(2).find((argument) => !argument.startsWith("--"));
-const wasm = require(packagePath ? require("node:path").resolve(packagePath) : "../../crates/prover/pkg-node/curvy_prover.js");
+const wasm = require("../../crates/prover/pkg-node/curvy_prover.js");
 
 run();
 

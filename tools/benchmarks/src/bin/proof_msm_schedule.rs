@@ -1,5 +1,3 @@
-#![allow(deprecated)]
-
 use std::{hint::black_box, time::Instant};
 
 use curvy_prover::proof_bench::ProofMsmFixture;

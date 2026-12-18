@@ -1,5 +1,4 @@
 //! End-to-end whole-key proving from an authenticated SIGNET input graph.
-#![allow(deprecated)]
 
 use std::{env, fs, fs::File, io::BufReader, time::Instant};
 

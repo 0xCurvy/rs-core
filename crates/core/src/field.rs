@@ -6,20 +6,15 @@
 //! ```
 //!
 //! The public API speaks **decimal strings** at the boundary; internally we use
-//! `ark_bn254::Fr`. These helpers are the single conversion point, the BN254
-//! instances of [`crate::protocol::field`]. For BLS12-381 see
-//! `crate::bls12_381::field` (feature `poseidon-bls12-381`).
+//! `ark_bn254::Fr`. These helpers are the single conversion point.
 
+use core::fmt;
+
+use ark_ff::{BigInteger, PrimeField};
 use num_bigint::BigUint;
 
-use crate::protocol::field as generic;
-use crate::protocol::field::ProtocolField;
-
-pub use generic::PackedFieldsError;
-
 /// The BN254 scalar field element.
-#[deprecated(note = "BN254 is removed in a future release")]
-pub type Fr = ark_bn254::Fr;
+pub use ark_bn254::Fr;
 
 /// Decimal string of the field modulus (`SNARK_SCALAR_FIELD`).
 pub const FIELD_MODULUS_DEC: &str =
@@ -30,10 +25,74 @@ pub const FIELD_MODULUS_DEC: &str =
 /// Unlike [`fr_from_dec`], this type rejects non-canonical encodings instead of
 /// reducing them modulo the field. Internally trusted arithmetic can continue to
 /// use [`Fr`] directly.
-pub type Bn254Fr = generic::CanonicalFr<Fr>;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Bn254Fr(Fr);
 
 /// Failure to parse a canonical BN254 field element.
-pub type Bn254FrError = generic::CanonicalFieldError;
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Bn254FrError {
+    InvalidDecimal,
+    NonCanonicalDecimal,
+    OutOfRange,
+}
+
+impl fmt::Display for Bn254FrError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidDecimal => f.write_str("invalid unsigned decimal field element"),
+            Self::NonCanonicalDecimal => f.write_str("non-canonical decimal field element"),
+            Self::OutOfRange => {
+                f.write_str("field element is greater than or equal to the BN254 modulus")
+            }
+        }
+    }
+}
+
+impl std::error::Error for Bn254FrError {}
+
+impl Bn254Fr {
+    /// Parse a canonical unsigned decimal integer in `[0, p)`.
+    pub fn try_from_dec(s: &str) -> Result<Self, Bn254FrError> {
+        use crate::encoding::{DecimalU256Error, try_dec_to_le_32};
+        if s.len() > FIELD_MODULUS_DEC.len() {
+            return Err(Bn254FrError::OutOfRange);
+        }
+        let bytes = try_dec_to_le_32(s).map_err(|error| match error {
+            DecimalU256Error::InvalidDecimal => Bn254FrError::InvalidDecimal,
+            DecimalU256Error::OutOfRange => Bn254FrError::OutOfRange,
+        })?;
+        if s.len() > 1 && s.starts_with('0') {
+            return Err(Bn254FrError::NonCanonicalDecimal);
+        }
+        crate::secret_field::from_le_bytes(&bytes)
+            .map(Self)
+            .ok_or(Bn254FrError::OutOfRange)
+    }
+
+    /// Wrap an already canonical internal field element.
+    #[inline]
+    pub fn from_fr(value: Fr) -> Self {
+        Self(value)
+    }
+
+    #[inline]
+    pub fn as_fr(&self) -> &Fr {
+        &self.0
+    }
+
+    #[inline]
+    pub fn into_inner(self) -> Fr {
+        self.0
+    }
+
+    pub fn to_dec(self) -> String {
+        fr_to_dec(&self.0)
+    }
+
+    pub fn to_le_32(self) -> [u8; 32] {
+        crate::secret_field::to_le_bytes(self.0)
+    }
+}
 
 /// Parse a decimal string into a field element, **reducing modulo the field
 /// modulus** (`modulus + 5` → `5`, `-1` → `modulus − 1`).
@@ -47,7 +106,7 @@ pub type Bn254FrError = generic::CanonicalFieldError;
 ///
 /// Panics only if `s` is not a valid (optionally signed) decimal integer.
 pub fn fr_from_dec(s: &str) -> Fr {
-    generic::from_dec(s)
+    try_fr_from_dec(s).expect("invalid field decimal")
 }
 
 /// Fallible reducing decimal parser. Uses bounded-size arithmetic, including for
@@ -58,33 +117,69 @@ pub fn try_fr_from_dec(s: &str) -> Result<Fr, Bn254FrError> {
 }
 
 pub(crate) fn try_fr_from_decimal_bytes(s: &[u8]) -> Result<Fr, Bn254FrError> {
-    Fr::from_decimal_bytes(s)
+    use crate::secret_field::{self, Element};
+    use crypto_bigint::{U256, ctutils::CtSelect};
+    use zeroize::Zeroizing;
+
+    let negative = s.first() == Some(&b'-');
+    #[cfg(feature = "leakage")]
+    let negative = crate::leakage::public_flag(negative);
+    let digits = &s[usize::from(negative)..];
+    if digits.is_empty() {
+        return Err(Bn254FrError::InvalidDecimal);
+    }
+    let mut invalid = 0_u8;
+    let mut value = Zeroizing::new(Element::ZERO);
+    for chunk in digits.chunks(19) {
+        let mut word = Zeroizing::new(0_u64);
+        for character in chunk {
+            let digit = character.wrapping_sub(b'0');
+            invalid |= u8::from(digit > 9);
+            *word = word.wrapping_mul(10).wrapping_add(u64::from(digit));
+        }
+        let scale = Element::new(&U256::from(10_u64.pow(chunk.len() as u32)));
+        *value = secret_field::add(*value * scale, Element::new(&U256::from(*word)));
+    }
+    let invalid = invalid != 0;
+    #[cfg(feature = "leakage")]
+    let invalid = crate::leakage::public_flag(invalid);
+    if invalid {
+        return Err(Bn254FrError::InvalidDecimal);
+    }
+    let negated = Zeroizing::new(secret_field::negate(*value));
+    Ok(secret_field::into_ark(Element::from_montgomery(
+        value
+            .as_montgomery()
+            .ct_select(negated.as_montgomery(), u8::from(negative).into()),
+    )))
 }
 
 /// Reduce a non-negative integer modulo the field modulus into an `Fr`.
 pub fn fr_from_biguint(v: &BigUint) -> Fr {
-    generic::from_biguint(v)
+    Fr::from_be_bytes_mod_order(&v.to_bytes_be())
 }
 
 /// Render a field element as a canonical non-negative decimal string.
 pub fn fr_to_dec(x: &Fr) -> String {
-    generic::to_dec(x)
+    fr_to_biguint(x).to_str_radix(10)
 }
 
 /// Field element as a `BigUint` of its canonical representative in `[0, modulus)`.
 pub fn fr_to_biguint(x: &Fr) -> BigUint {
-    generic::to_biguint(x)
+    BigUint::from_bytes_be(&x.into_bigint().to_bytes_be())
 }
 
 /// 32-byte **big-endian** packing of a field element's canonical representative.
 /// This is the wire encoding used by the note cipher and `sha256BigInt`.
 pub fn fr_to_be_32(x: &Fr) -> [u8; 32] {
-    generic::to_be_32(x)
+    let mut bytes = crate::secret_field::to_le_bytes(*x);
+    bytes.reverse();
+    bytes
 }
 
 /// Interpret big-endian bytes as an integer reduced into the field (`mod modulus`).
 pub fn fr_from_be_bytes_mod(bytes: &[u8]) -> Fr {
-    generic::from_be_bytes_mod(bytes)
+    Fr::from_be_bytes_mod_order(bytes)
 }
 
 /// Decode one canonical 32-byte big-endian field element.
@@ -93,26 +188,67 @@ pub fn fr_from_be_bytes_mod(bytes: &[u8]) -> Fr {
 /// to the modulus instead of silently reducing them. Use it for persisted or
 /// network-supplied tree data where non-canonical encodings indicate corruption.
 pub fn fr_from_be_32_checked(bytes: &[u8]) -> Option<Fr> {
-    generic::from_be_32_checked(bytes)
+    let mut encoded = zeroize::Zeroizing::new(<[u8; 32]>::try_from(bytes).ok()?);
+    encoded.reverse();
+    crate::secret_field::from_le_bytes(&encoded)
 }
+
+/// Failure to decode concatenated canonical 32-byte field elements.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PackedFieldsError {
+    /// The byte length is not a multiple of 32.
+    Length(usize),
+    /// The element at this position is not below the modulus.
+    NonCanonical(usize),
+}
+
+impl fmt::Display for PackedFieldsError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Length(length) => {
+                write!(f, "packed length {length} is not a multiple of 32 bytes")
+            }
+            Self::NonCanonical(index) => write!(
+                f,
+                "packed element {index} is not canonical: it is at or above the BN254 modulus"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for PackedFieldsError {}
 
 /// Decode concatenated canonical 32-byte big-endian field elements, the encoding
 /// of bulk tree data at the binding boundaries. Like [`fr_from_be_32_checked`],
 /// an element at or above the modulus is rejected, not reduced.
 pub fn fr_from_be_32_packed(bytes: &[u8]) -> Result<Vec<Fr>, PackedFieldsError> {
-    generic::from_be_32_packed(bytes)
+    let (elements, rest) = bytes.as_chunks::<32>();
+    if !rest.is_empty() {
+        return Err(PackedFieldsError::Length(bytes.len()));
+    }
+    elements
+        .iter()
+        .enumerate()
+        .map(|(index, element)| {
+            fr_from_be_32_checked(element).ok_or(PackedFieldsError::NonCanonical(index))
+        })
+        .collect()
 }
 
 /// Concatenate field elements as canonical 32-byte big-endian values, the
 /// inverse of [`fr_from_be_32_packed`].
 pub fn fr_to_be_32_packed(fields: &[Fr]) -> Vec<u8> {
-    generic::to_be_32_packed(fields)
+    let mut packed = Vec::with_capacity(fields.len() * 32);
+    for field in fields {
+        packed.extend_from_slice(&fr_to_be_32(field));
+    }
+    packed
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ark_ff::{BigInteger, PrimeField};
 
     #[test]
     fn fixed_field_decimal_reduction_matches_integer_oracle() {

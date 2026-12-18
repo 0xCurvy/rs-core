@@ -1,8 +1,7 @@
 //! Development-only operations for timing and secret-taint assessment.
 
 use crate::{
-    account_secret, babyjubjub, blake512, eddsa, encoding, field, hash_ownership, mlkem_delivery,
-    poseidon, secret_arithmetic,
+    babyjubjub, blake512, eddsa, encoding, field, mlkem_delivery, poseidon, secret_arithmetic,
 };
 use num_bigint::BigUint;
 use std::hint::black_box;
@@ -85,12 +84,6 @@ pub const CASES: &[&str] = &[
     "poseidon_vartime",
     "mlkem_fast_filter",
     "mlkem_fast_filter_secret",
-    "spend_secret",
-    "nullifier",
-    "delivered_note",
-    "channel_tagged_output",
-    #[cfg(feature = "jubjub")]
-    "jubjub_mul_secret",
 ];
 
 /// A view key in fast scan mode and 16 portal records: entries 0 and 2 are
@@ -124,7 +117,6 @@ fn fast_filter_fixture() -> &'static FastFilterFixture {
     })
 }
 
-#[deprecated(note = "BN254 is removed in a future release")]
 pub fn check_poseidon_arities(input: &[u8; 32]) {
     let secret = field::fr_from_be_32_checked(input).unwrap();
     let inputs = zeroize::Zeroizing::new([secret; 16]);
@@ -224,54 +216,6 @@ pub fn run(case: usize, input: &[u8; 96]) -> [u8; 96] {
         }
         13 => {
             output[0] = u8::from(mlkem_delivery::leakage_fast_filter_from_seed(scalar));
-            None
-        }
-        14 => {
-            let account_secret = account_secret::AccountSecret::from_device_copy(scalar);
-            let spend_secret = hash_ownership::SpendSecret::from_account_secret(&account_secret);
-            output[..32].copy_from_slice(&field::fr_to_be_32(&spend_secret.pk_hash()));
-            output[32..64].copy_from_slice(&spend_secret.nullifier_key().to_bytes()[..]);
-            None
-        }
-        15 => {
-            let nullifier_key = hash_ownership::NullifierKey::from_bytes(scalar).unwrap();
-            let nullifier = nullifier_key.nullifier(field::Fr::from(42_u8));
-            output[..32].copy_from_slice(&field::fr_to_be_32(&nullifier));
-            None
-        }
-        16 => {
-            let amount = u128::from_be_bytes(input[32..48].try_into().unwrap());
-            let note = hash_ownership::delivered_note(
-                field::Fr::from(7_u8),
-                scalar,
-                amount,
-                field::Fr::from(1_u8),
-            )
-            .unwrap();
-            output[..32].copy_from_slice(&field::fr_to_be_32(&note.note_id));
-            None
-        }
-        17 => {
-            let key = mlkem_delivery::ChannelKey::from_bytes(scalar);
-            let mut amount = [0_u8; 16];
-            amount[4..].copy_from_slice(&input[32..44]);
-            let payment = mlkem_delivery::PaymentOutput {
-                amount: u128::from_be_bytes(amount),
-                token_id: 1,
-            };
-            let sent = key.send_tagged_output(0, &payment).unwrap();
-            let opened = key.open_tagged_output(0, &sent.tagged_output).unwrap();
-            output[..24].copy_from_slice(&sent.tagged_output);
-            output[32..48].copy_from_slice(&opened.amount.to_be_bytes());
-            None
-        }
-        #[cfg(feature = "jubjub")]
-        18 => {
-            use crate::jubjub::{JubjubPoint, JubjubSecretScalar, secret::ct_fq_to_le_bytes};
-            let key = JubjubSecretScalar::try_from_le_bytes(scalar).unwrap();
-            let point = JubjubPoint::generator().mul_secret(&key);
-            output[..32].copy_from_slice(&ct_fq_to_le_bytes(point.x()));
-            output[32..64].copy_from_slice(&ct_fq_to_le_bytes(point.y()));
             None
         }
         _ => panic!("unknown leakage case"),

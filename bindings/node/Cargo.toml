@@ -18,14 +18,12 @@ compact-matrix = ["curvy-prover/compact-matrix"]
 poseidon-optimized = ["curvy-core/poseidon-optimized"]
 
 [dependencies]
-ark-bn254 = { workspace = true, features = ["curve"] }
-curvy-core = { version = "=0.1.5", path = "../../crates/core", features = ["bls12-381"] }
-curvy-prover = { version = "=0.1.5", path = "../../crates/prover", features = ["parallel", "signet-v2", "sage", "zkey-manifest", "bls12-381"] }
-curvy-witness = { version = "=0.1.5", path = "../../crates/witness", features = ["sage", "bls12-381"] }
+curvy-core = { version = "=0.1.5", path = "../../crates/core" }
+curvy-prover = { version = "=0.1.5", path = "../../crates/prover", features = ["parallel", "signet-v2", "sage", "zkey-manifest"] }
+curvy-witness = { version = "=0.1.5", path = "../../crates/witness", features = ["sage"] }
 napi.workspace = true
 napi-derive.workspace = true
 rayon.workspace = true
-serde.workspace = true
 serde_json.workspace = true
 zeroize.workspace = true
 

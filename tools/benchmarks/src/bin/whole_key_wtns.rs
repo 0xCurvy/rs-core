@@ -1,5 +1,4 @@
 //! Measure the ordinary whole-key native prover with a precomputed WTNS.
-#![allow(deprecated)]
 
 use std::{env, fs, fs::File, io::BufReader, time::Instant};
 

@@ -5,7 +5,7 @@
 //!
 //! Graph bytes are deployment artifacts, not executable code. The parser hashes
 //! the complete artifact before decoding and validates every size and reference.
-//! Use this crate when an integration needs a full witness assignment but
+//! Use this crate when an integration needs a full BN254 witness assignment but
 //! performs proving elsewhere. [`curvy-prover`](https://docs.rs/curvy-prover)
 //! builds on this evaluator when local Groth16 proving is required.
 //!
@@ -30,16 +30,10 @@
 //!   encoding. It remains opt-in so deployments roll out v2 artifacts explicitly.
 //! - `sage` - add [`sage::SageGraph`], a second evaluator over the same artifacts.
 
-#[cfg(feature = "bls12-381")]
-pub mod bls12_381;
-mod field;
 #[cfg(feature = "sage")]
 pub mod sage;
 
-pub use field::GraphField;
 mod workspace;
-pub use workspace::FieldWorkspace;
-#[allow(deprecated)]
 pub use workspace::WitnessWorkspace;
 
 use std::cmp::Ordering;
@@ -47,7 +41,7 @@ use std::collections::HashSet;
 use std::io::{Cursor, Read};
 
 use ark_bn254::Fr;
-use ark_ff::{BigInt, BigInteger};
+use ark_ff::{BigInt, BigInteger, Field, PrimeField, Zero};
 use num_bigint::BigUint;
 mod input;
 use input::build_input_buffer;
@@ -148,11 +142,7 @@ pub mod wire {
     pub const MAGIC: &[u8; 8] = b"SIGNET01";
     pub const FORMAT_VERSION_V1: u16 = 1;
     pub const FORMAT_VERSION_V2: u16 = 2;
-    #[deprecated(
-        note = "BN254 is removed in a future release; use `curvy_witness::wire::FIELD_BLS12_381_FR`"
-    )]
     pub const FIELD_BN254_FR: u16 = 1;
-    pub const FIELD_BLS12_381_FR: u16 = 2;
     pub const HEADER_SIZE: u32 = 64;
     pub const V2_INPUT_TAG: u8 = 0x80;
     pub const V2_CONSTANT_TAG: u8 = 0x81;
@@ -209,11 +199,8 @@ pub mod wire {
     ];
 }
 
-#[cfg(test)]
-#[allow(deprecated)]
-use wire::FIELD_BN254_FR;
 use wire::MAGIC;
-use wire::{FORMAT_VERSION_V1, HEADER_SIZE};
+use wire::{FIELD_BN254_FR, FORMAT_VERSION_V1, HEADER_SIZE};
 #[cfg(feature = "signet-v2")]
 use wire::{FORMAT_VERSION_V2, V2_CONSTANT_TAG, V2_INPUT_TAG, V2_INVERSE_TAG};
 
@@ -280,7 +267,7 @@ pub enum WitnessError {
         input: usize,
         length: usize,
     },
-    #[error("constant at node {0} is not a canonical scalar of the graph's field")]
+    #[error("constant at node {0} is not a canonical BN254 scalar")]
     NonCanonicalConstant(usize),
     #[error("witness output {index} references missing node {reference}")]
     OutputReference { index: usize, reference: usize },
@@ -417,19 +404,19 @@ impl Operation {
         }
     }
 
-    fn evaluate<F: GraphField>(self, index: usize, left: F, right: F) -> Result<F, WitnessError> {
+    fn evaluate(self, index: usize, left: Fr, right: Fr) -> Result<Fr, WitnessError> {
         let value = match self {
             Self::Mul | Self::MontgomeryMul => left * right,
             Self::Add => left + right,
             Self::Sub => left - right,
-            Self::Eq => F::from(left == right),
-            Self::Neq => F::from(left != right),
-            Self::Lt => F::from(compare_balanced(left, right).is_lt()),
-            Self::Gt => F::from(compare_balanced(left, right).is_gt()),
-            Self::Leq => F::from(compare_balanced(left, right).is_le()),
-            Self::Geq => F::from(compare_balanced(left, right).is_ge()),
-            Self::LogicalOr => F::from(!left.is_zero() || !right.is_zero()),
-            Self::LogicalAnd => F::from(!left.is_zero() && !right.is_zero()),
+            Self::Eq => Fr::from(left == right),
+            Self::Neq => Fr::from(left != right),
+            Self::Lt => Fr::from(compare_balanced(left, right).is_lt()),
+            Self::Gt => Fr::from(compare_balanced(left, right).is_gt()),
+            Self::Leq => Fr::from(compare_balanced(left, right).is_le()),
+            Self::Geq => Fr::from(compare_balanced(left, right).is_ge()),
+            Self::LogicalOr => Fr::from(!left.is_zero() || !right.is_zero()),
+            Self::LogicalAnd => Fr::from(!left.is_zero() && !right.is_zero()),
             Self::Neg => -left,
             Self::Inv => left.inverse().ok_or(WitnessError::DivisionByZero(index))?,
             Self::Div => left * right.inverse().ok_or(WitnessError::DivisionByZero(index))?,
@@ -450,7 +437,7 @@ impl Operation {
                 } else {
                     left / right
                 };
-                F::from_le_bytes_mod_order(&value.to_bytes_le())
+                Fr::from_le_bytes_mod_order(&value.to_bytes_le())
             }
         };
         Ok(value)
@@ -458,9 +445,9 @@ impl Operation {
 }
 
 #[derive(Debug, Clone)]
-enum Node<F> {
+enum Node {
     Input(usize),
-    Constant(F),
+    Constant(Fr),
     Operation(Operation, usize, usize),
     Inverse(usize),
 }
@@ -508,14 +495,10 @@ enum FormatVersion {
     V2,
 }
 
-/// Parsed, reusable graph for one circuit revision over the field `F`.
-///
-/// [`WitnessGraph`] is the BN254 graph; with the `bls12-381` feature,
-/// [`bls12_381::WitnessGraph`] is the BLS12-381 one. A graph loads only as the
-/// field its header names.
-pub struct FieldGraph<F: GraphField> {
+/// Parsed, reusable graph for one circuit revision.
+pub struct WitnessGraph {
     limits: Limits,
-    nodes: Vec<Node<F>>,
+    nodes: Vec<Node>,
     signals: Vec<usize>,
     input_mapping: Vec<InputMapping>,
     input_buffer_len: usize,
@@ -523,12 +506,6 @@ pub struct FieldGraph<F: GraphField> {
     magic: [u8; 8],
     format_version: u16,
 }
-
-/// The BN254 witness graph for one circuit revision.
-#[deprecated(
-    note = "BN254 is removed in a future release; use `curvy_witness::bls12_381::WitnessGraph`"
-)]
-pub type WitnessGraph = FieldGraph<Fr>;
 
 /// Metadata from a fully parsed graph, independent of artifact compression.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -543,7 +520,7 @@ pub struct GraphMetadata {
     pub input_buffer_len: usize,
 }
 
-impl<F: GraphField> FieldGraph<F> {
+impl WitnessGraph {
     /// Authenticate and parse an immutable raw or zstd-compressed graph artifact.
     ///
     /// `expected_sha256` authenticates the bytes supplied to this method: the raw
@@ -571,7 +548,7 @@ impl<F: GraphField> FieldGraph<F> {
     }
 
     /// Evaluate JSON circuit signals directly into the arkworks assignment.
-    pub fn calculate_json(&self, input_json: &str) -> Result<Vec<F>, WitnessError> {
+    pub fn calculate_json(&self, input_json: &str) -> Result<Vec<Fr>, WitnessError> {
         let mut values = zeroize::Zeroizing::new(Vec::new());
         let mut assignment = zeroize::Zeroizing::new(Vec::new());
         self.calculate_json_into(input_json, &mut values, &mut assignment)?;
@@ -583,8 +560,8 @@ impl<F: GraphField> FieldGraph<F> {
     pub fn with_witness_json<T>(
         &self,
         input_json: &str,
-        workspace: &mut crate::FieldWorkspace<F>,
-        consume: impl FnOnce(&[F]) -> T,
+        workspace: &mut crate::WitnessWorkspace,
+        consume: impl FnOnce(&[Fr]) -> T,
     ) -> Result<T, WitnessError> {
         let lease = crate::workspace::Lease(workspace);
         self.calculate_json_into(input_json, &mut lease.0.values, &mut lease.0.assignment)?;
@@ -594,8 +571,8 @@ impl<F: GraphField> FieldGraph<F> {
     fn calculate_json_into(
         &self,
         input_json: &str,
-        values: &mut Vec<F>,
-        assignment: &mut Vec<F>,
+        values: &mut Vec<Fr>,
+        assignment: &mut Vec<Fr>,
     ) -> Result<(), WitnessError> {
         let inputs = zeroize::Zeroizing::new(self.parse_inputs(input_json)?);
         values
@@ -610,7 +587,7 @@ impl<F: GraphField> FieldGraph<F> {
                 Node::Operation(operation, left, right) => {
                     operation.evaluate(index, values[left], values[right])?
                 }
-                Node::Inverse(source) => values[source].inverse().unwrap_or_else(F::zero),
+                Node::Inverse(source) => values[source].inverse().unwrap_or_else(Fr::zero),
             };
             values.push(value);
         }
@@ -624,7 +601,7 @@ impl<F: GraphField> FieldGraph<F> {
                 section: "witness assignment",
             })?;
         assignment.extend(self.signals.iter().map(|index| values[*index]));
-        if assignment.first().copied() != Some(F::one()) {
+        if assignment.first().copied() != Some(Fr::from(1_u64)) {
             return Err(WitnessError::InvalidAssignmentOne);
         }
         Ok(())
@@ -643,7 +620,7 @@ impl<F: GraphField> FieldGraph<F> {
         GraphMetadata {
             magic: self.magic,
             format_version: self.format_version,
-            field_identifier: F::FIELD_ID,
+            field_identifier: FIELD_BN254_FR,
             r1cs_sha256: self.r1cs_sha256,
             node_count: self.nodes.len(),
             signal_count: self.signals.len(),
@@ -652,7 +629,7 @@ impl<F: GraphField> FieldGraph<F> {
         }
     }
 
-    fn parse_inputs(&self, input_json: &str) -> Result<Vec<F>, WitnessError> {
+    fn parse_inputs(&self, input_json: &str) -> Result<Vec<Fr>, WitnessError> {
         build_input_buffer(
             &self.input_mapping,
             self.input_buffer_len,
@@ -885,8 +862,8 @@ fn reserved_vec<T>(section: &'static str, capacity: usize) -> Result<Vec<T>, Wit
     Ok(values)
 }
 
-fn parse_graph<F: GraphField>(bytes: &[u8], limits: Limits) -> Result<FieldGraph<F>, WitnessError> {
-    let (header, mut reader) = read_header::<F>(bytes, &limits)?;
+fn parse_graph(bytes: &[u8], limits: Limits) -> Result<WitnessGraph, WitnessError> {
+    let (header, mut reader) = read_header(bytes, &limits)?;
     preflight_body_size(&header, Reader::len(&reader))?;
 
     let mut nodes = reserved_vec("nodes", header.node_count)?;
@@ -912,7 +889,7 @@ fn parse_graph<F: GraphField>(bytes: &[u8], limits: Limits) -> Result<FieldGraph
         return Err(WitnessError::TrailingBytes);
     }
 
-    Ok(FieldGraph {
+    Ok(WitnessGraph {
         limits,
         nodes,
         signals,
@@ -930,11 +907,7 @@ fn parse_graph<F: GraphField>(bytes: &[u8], limits: Limits) -> Result<FieldGraph
 
 /// Decode and range-check the fixed 64-byte header, returning a reader positioned
 /// at the first node record.
-/// The header must name `F`'s field.
-fn read_header<'a, F: GraphField>(
-    bytes: &'a [u8],
-    limits: &Limits,
-) -> Result<(Header, Reader<'a>), WitnessError> {
+fn read_header<'a>(bytes: &'a [u8], limits: &Limits) -> Result<(Header, Reader<'a>), WitnessError> {
     let mut reader = Reader::new(bytes);
     // Version 1 accepts the standard `SIGNET01` envelope and the supported
     // `CVYWIT01` compatibility envelope. Version 2 remains feature-gated so a
@@ -951,7 +924,7 @@ fn read_header<'a, F: GraphField>(
         version => return Err(WitnessError::UnsupportedVersion(version)),
     };
     let field = reader.u16()?;
-    if field != F::FIELD_ID {
+    if field != FIELD_BN254_FR {
         return Err(WitnessError::UnsupportedField(field));
     }
     let header_size = reader.u32()?;
@@ -1147,8 +1120,8 @@ fn checked_input(input: usize, index: usize, length: usize) -> Result<NodeRecord
     Ok(NodeRecord::Input(input))
 }
 
-fn constant_from_bytes<F: GraphField>(encoded: [u8; 32], index: usize) -> Result<F, WitnessError> {
-    F::from_bigint(bigint_from_le_bytes(encoded)).ok_or(WitnessError::NonCanonicalConstant(index))
+fn constant_from_bytes(encoded: [u8; 32], index: usize) -> Result<Fr, WitnessError> {
+    Fr::from_bigint(bigint_from_le_bytes(encoded)).ok_or(WitnessError::NonCanonicalConstant(index))
 }
 
 #[cfg(feature = "signet-v2")]
@@ -1205,10 +1178,10 @@ fn validate_reference(index: usize, reference: usize) -> Result<(), WitnessError
     Ok(())
 }
 
-fn compare_balanced<F: GraphField>(left: F, right: F) -> Ordering {
+fn compare_balanced(left: Fr, right: Fr) -> Ordering {
     let left_integer = left.into_bigint();
     let right_integer = right.into_bigint();
-    let half = F::MODULUS >> 1_u32;
+    let half = Fr::MODULUS >> 1_u32;
     match (left_integer > half, right_integer > half) {
         (false, true) => Ordering::Greater,
         (true, false) => Ordering::Less,
@@ -1217,7 +1190,7 @@ fn compare_balanced<F: GraphField>(left: F, right: F) -> Ordering {
     }
 }
 
-fn shift<F: GraphField>(index: usize, left: F, right: F, is_left: bool) -> Result<F, WitnessError> {
+fn shift(index: usize, left: Fr, right: Fr, is_left: bool) -> Result<Fr, WitnessError> {
     let shift = right.into_bigint();
     if shift.0[1..].iter().any(|limb| *limb != 0) || shift.0[0] >= 256 {
         return Err(WitnessError::InvalidShift(index));
@@ -1225,9 +1198,8 @@ fn shift<F: GraphField>(index: usize, left: F, right: F, is_left: bool) -> Resul
     let shift = shift.0[0] as u32;
     let value = if is_left {
         let mut value = left.into_bigint() << shift;
-        // Circom masks a left shift to the modulus's bit length (254 bits for
-        // BN254, 255 for BLS12-381) before reducing it into the field.
-        field::mask_to_field_bits::<F>(&mut value);
+        // Circom masks left shifts to 254 bits before reducing into BN254 Fr.
+        value.0[3] &= (1_u64 << 62) - 1;
         value
     } else {
         left.into_bigint() >> shift
@@ -1235,11 +1207,11 @@ fn shift<F: GraphField>(index: usize, left: F, right: F, is_left: bool) -> Resul
     Ok(bigint_to_field(value))
 }
 
-fn bigint_to_field<F: GraphField>(value: BigInt<4>) -> F {
-    F::from_le_bytes_mod_order(&value.to_bytes_le())
+fn bigint_to_field(value: BigInt<4>) -> Fr {
+    Fr::from_le_bytes_mod_order(&value.to_bytes_le())
 }
 
-fn field_to_biguint<F: GraphField>(value: F) -> BigUint {
+fn field_to_biguint(value: Fr) -> BigUint {
     BigUint::from_bytes_le(&value.into_bigint().to_bytes_le())
 }
 
@@ -1362,7 +1334,6 @@ impl<'a> Reader<'a> {
 }
 
 #[cfg(test)]
-#[allow(deprecated)]
 mod tests {
     use ark_ff::PrimeField;
     use sha2::{Digest, Sha256};

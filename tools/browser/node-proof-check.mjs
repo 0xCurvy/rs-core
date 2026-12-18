@@ -1,26 +1,16 @@
-// Prove the fixtures through a wasm-bindgen prover package in Node.
+// Prove the multiplier fixture through a wasm-bindgen prover package in Node.
 //
-// Usage: node tools/browser/node-proof-check.mjs [path/to/curvy_prover.js]
-//        [--compact-zkey] [--signet-v2] [--sparrow] [--bls12-381]
+// Usage: node tools/browser/node-proof-check.mjs [path/to/curvy_prover.js] [--compact-zkey] [--signet-v2]
 //
-// The default is the `scripts/build.sh wasm-nodejs` output. The options say what
-// the module was built with, and the check then expects exactly that:
-//
-//   --compact-zkey  compact zkeys prove, and are otherwise refused
-//   --signet-v2     SIGNET version-2 graphs, raw and zstd-compressed, prove, and
-//                   are otherwise refused (`--sparrow` implies it)
-//   --sparrow       the streaming provers exist and prove
-//   --bls12-381     the BLS12-381 classes exist and prove
-//
-// `checkResidentProver` pins the BN254 fixture's digests and its verifying key
-// against the snarkjs export, proves `a=3, b=11` to public signal `33` and shows
-// that wrong pins, malformed input and a corrupted proving key are refused.
+// The default is the `scripts/build.sh wasm-nodejs` output. scripts/lib/smoke-npm.mjs
+// reuses `checkResidentProver` for the portable entry of the packed npm tarball.
+// `--compact-zkey` says the module was built with it: the compact copy of the
+// fixture must then prove, and is otherwise refused. `--signet-v2` does the same
+// for the fixture's graph as a SIGNET version-2 artifact, raw and zstd-compressed.
 // `prove` only returns after the proof verifies against the key's own verifying
-// key, so a returned bundle is a self-verified proof. `checkSuite` then runs
-// proof-suite.mjs over every class the build exports (BN254 and, with
-// `--bls12-381`, BLS12-381) and verifies each proof with snarkjs when it is
-// installed (verify-proofs.mjs). scripts/lib/smoke-npm.mjs reuses both for the
-// portable entry of the packed npm tarball.
+// key, so a returned bundle is a self-verified proof. The checks below pin that
+// verifying key to the snarkjs export and show that a proof which fails
+// verification is refused rather than returned.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -28,8 +18,6 @@ import { createRequire } from 'node:module';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { fixture } from './fixture.mjs';
-import { MemoryCache, runSuite } from './proof-suite.mjs';
-import { verifyProofs } from './verify-proofs.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const testdata = resolve(root, 'crates/prover/testdata');
@@ -151,35 +139,12 @@ function checkCompactZkey(wasm, graph, enabled) {
   return 'proved';
 }
 
-/** The files of crates/prover/testdata and an in-memory cache, for `runSuite`. */
-export const nodeIo = {
-  read: async path => new Uint8Array(readFileSync(resolve(testdata, path))),
-  cache: () => new MemoryCache(),
-};
-
-/**
- * Run proof-suite.mjs over `wasm` and verify its proofs with snarkjs (see
- * verify-proofs.mjs). `features` are `runSuite`'s.
- */
-export async function checkSuite(wasm, features) {
-  const suite = await runSuite(wasm, nodeIo, features);
-  if (!suite.proofs?.length) throw new Error('the proof suite recorded no proofs');
-  const verification = await verifyProofs(suite.proofs);
-  return { checks: suite.checks, curves: suite.curves, snarkjs: verification.snarkjs, verified: verification.verified };
-}
-
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   const args = process.argv.slice(2);
-  const known = ['--compact-zkey', '--signet-v2', '--sparrow', '--bls12-381'];
-  for (const option of args.filter(arg => arg.startsWith('--'))) assert.ok(known.includes(option), `unknown option ${option}`);
   const compactZkey = args.includes('--compact-zkey');
-  const sparrow = args.includes('--sparrow');
-  const signetV2 = args.includes('--signet-v2') || sparrow;
-  const bls12381 = args.includes('--bls12-381');
+  const signetV2 = args.includes('--signet-v2');
   const path = args.find(arg => !arg.startsWith('--'));
   const entry = resolve(path ?? resolve(root, 'crates/prover/pkg-node/curvy_prover.js'));
   const wasm = createRequire(import.meta.url)(entry);
-  const resident = checkResidentProver(wasm, { compactZkey, signetV2 });
-  const suite = await checkSuite(wasm, { compactZkey, signetV2, sparrow, bls12381 });
-  console.log(JSON.stringify({ package: entry, ...resident, suite }));
+  console.log(JSON.stringify({ package: entry, ...checkResidentProver(wasm, { compactZkey, signetV2 }) }));
 }

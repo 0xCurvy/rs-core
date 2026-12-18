@@ -6,18 +6,13 @@ Workflows**) is the opt-in bounded-memory Groth16 prover in `curvy-prover`.
 key sequentially, so the host never holds the complete zkey or a complete query
 section. Every returned proof is verified with arkworks first.
 
-The BN254 names in this guide (`StreamingProver`, `ResidentProver`, `Prover`,
-`SageGraph`, `WasmStreamingProver`) are deprecated and removed in a future
-release; the BLS12-381 types in `curvy_prover::bls12_381`,
-`curvy_witness::bls12_381` and `WasmBls12381StreamingProver` have the same API.
-
 Use SPARROW when peak memory matters more than latency. Use the HAWK
 `ResidentProver` when the host can hold the full proving key and reuse it. Use
 the lower-level `Prover` only when the host already has a `.wtns` assignment.
 
 ## Enable SPARROW
 
-SPARROW and SAGE are not in the default crate features or default WASM builds.
+SPARROW and SAGE are not in the default crate features or WASM builds.
 
 For native Rust:
 
@@ -38,16 +33,13 @@ curvy-witness = { version = "=0.1.5", features = ["sage", "signet-v2"] }
 For direct WASM builds:
 
 ```bash
-scripts/build.sh wasm-web --sparrow --bls12-381
-scripts/build.sh wasm-web-threads --sparrow --bls12-381
+scripts/build.sh wasm-web --sparrow
+scripts/build.sh wasm-web-threads --sparrow
 ```
 
-`--sparrow` adds `WasmStreamingProver` (BN254, deprecated) and `--bls12-381`
-adds `WasmBls12381StreamingProver`, which has the same methods over BLS12-381.
-The `prover` entries of `@0xcurvy/rs-core-wasm` are built with both.
-
 The threaded build requires a cross-origin-isolated page and an initialized
-`wasm-bindgen-rayon` pool.
+`wasm-bindgen-rayon` pool. The published WASM packages do not include SPARROW;
+applications that ship it should load it from a separate opt-in entry.
 
 ## Artifact set
 
@@ -137,8 +129,7 @@ On first use, a host should:
 1. Load the SIGNET bytes through `SageGraph::from_bytes_with_limits`, which
    authenticates the pinned source digest before parsing.
 2. Serialize the compiled evaluator with `to_compiled_bytes` or
-   `compiledSageProgram()` of `WasmStreamingProver` or
-   `WasmBls12381StreamingProver`.
+   `WasmStreamingProver.compiledSageProgram()`.
 3. Hash the program bytes.
 4. Release the compiler-produced evaluator.
 5. Reload the bytes through the normal compiled-program decoder.
@@ -191,8 +182,7 @@ release the compiled SAGE program after successful witness calculation, so the
 QAP and MSM phases can reuse its memory. Invalid input leaves the prover
 reusable.
 
-`WasmStreamingProver` and `WasmBls12381StreamingProver` also expose recovery for
-interrupted streams:
+`WasmStreamingProver` also exposes recovery for interrupted streams:
 
 - `abortProof()` clears an active proof after a failed or aborted stream; it is
   idempotent;

@@ -240,8 +240,7 @@ publish_wasm() {
   step "Building the browser modules and the package"
   scripts/build.sh npm
   step "Packing the package, installing it and proving with it"
-  npm ci --prefix tools/artifacts --ignore-scripts
-  CURVY_REQUIRE_SNARKJS=1 scripts/check.sh npm
+  scripts/check.sh npm
   [[ -f "$tarball" ]] || fail "no $tarball"
   echo "$tarball: sha256 $(shasum -a 256 "$tarball" | cut -d' ' -f1), dist-tag $dist_tag"
   ((dry_run)) && return

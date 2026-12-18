@@ -13,12 +13,6 @@
 //! artifact   ──transcode─► the same graph in the other body version
 //! ```
 //!
-//! # Deprecated: BN254
-//!
-//! The BN254 API is deprecated and is removed in a future release:
-//! [`Field::Bn254`], [`encode()`], [`wtns::read`] and [`wtns::decimal`]. Use
-//! [`Field::Bls12_381`], [`encode_for`] and [`wtns::read_reference`].
-//!
 //! # Why it lives beside the evaluator
 //!
 //! Operation tags, node tags and header layout come from [`curvy_witness::wire`],
@@ -52,9 +46,7 @@ pub mod wtns;
 use curvy_witness::wire;
 use thiserror::Error;
 
-#[allow(deprecated)]
 pub use encode::encode;
-pub use encode::encode_for;
 pub use postcard::{Graph, OperationSchema};
 pub use reseal::{reseal, to_raw};
 pub use transcode::transcode;
@@ -213,66 +205,6 @@ mod compression_tests {
     }
 }
 
-/// The scalar field a graph is evaluated over, named in the artifact header.
-#[allow(deprecated)]
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum Field {
-    /// BN254's scalar field: what `curvy-witness` loads as `WitnessGraph`.
-    #[default]
-    #[deprecated(
-        note = "BN254 is removed in a future release; use `curvy_signet::Field::Bls12_381`"
-    )]
-    Bn254,
-    /// BLS12-381's scalar field: what `curvy-witness` loads as
-    /// `bls12_381::WitnessGraph` (feature `bls12-381`).
-    Bls12_381,
-}
-
-#[allow(deprecated)]
-impl Field {
-    /// The header's field identifier.
-    pub fn tag(self) -> u16 {
-        match self {
-            Self::Bn254 => wire::FIELD_BN254_FR,
-            Self::Bls12_381 => wire::FIELD_BLS12_381_FR,
-        }
-    }
-
-    /// The field a header identifier names.
-    pub fn from_tag(tag: u16) -> Option<Self> {
-        match tag {
-            wire::FIELD_BN254_FR => Some(Self::Bn254),
-            wire::FIELD_BLS12_381_FR => Some(Self::Bls12_381),
-            _ => None,
-        }
-    }
-
-    pub fn parse(value: &str) -> Result<Self, SignetError> {
-        match value {
-            "bn254" => Ok(Self::Bn254),
-            "bls12-381" => Ok(Self::Bls12_381),
-            other => Err(SignetError::UnknownField(other.to_owned())),
-        }
-    }
-
-    /// The scalar modulus, little-endian.
-    pub fn modulus_le(self) -> [u8; 32] {
-        use ark_ff::{BigInteger, PrimeField};
-        let bytes = match self {
-            Self::Bn254 => ark_bn254::Fr::MODULUS.to_bytes_le(),
-            Self::Bls12_381 => ark_bls12_381::Fr::MODULUS.to_bytes_le(),
-        };
-        bytes.try_into().expect("both moduli are 32 bytes")
-    }
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Bn254 => "bn254",
-            Self::Bls12_381 => "bls12-381",
-        }
-    }
-}
-
 /// Which body encoding the artifact uses.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum FormatVersion {
@@ -309,7 +241,7 @@ pub enum SignetError {
     TooLarge { what: &'static str },
     #[error("node {index}: {what} does not point at a prior node")]
     NotAPriorNode { what: &'static str, index: usize },
-    #[error("node {index}: constant is not below the scalar modulus of the graph's field")]
+    #[error("node {index}: constant is not below the BN254 scalar modulus")]
     NonCanonicalConstant { index: usize },
     #[error(
         "unsupported black-box node {name:?} with {arity} arguments; only \
@@ -322,8 +254,6 @@ pub enum SignetError {
     UnknownSchema(String),
     #[error("unknown format version {0:?}, expected `1` or `2`")]
     UnknownVersion(String),
-    #[error("unknown field {0:?}, expected `bn254` or `bls12-381`")]
-    UnknownField(String),
     #[error("unknown compression {0:?}, expected `none` or `zstd`")]
     UnknownCompression(String),
     #[error("R1CS SHA-256 must be 64 hexadecimal characters")]

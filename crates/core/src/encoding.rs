@@ -6,7 +6,7 @@ use core::str::FromStr;
 use std::fmt;
 
 use num_bigint::BigUint;
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroizing;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DecimalU256Error {
@@ -35,21 +35,6 @@ pub fn try_dec_to_le_32(s: &str) -> Result<Zeroizing<[u8; 32]>, DecimalU256Error
 
 /// Decodes ASCII decimal digits into a raw 256-bit little-endian integer.
 pub fn try_decimal_bytes_to_le_32(s: &[u8]) -> Result<Zeroizing<[u8; 32]>, DecimalU256Error> {
-    let mut bytes = Zeroizing::new([0_u8; 32]);
-    try_decimal_bytes_into_le_32(s, &mut bytes)?;
-    Ok(bytes)
-}
-
-/// [`try_dec_to_le_32`] into `out`, which holds the integer on success and is
-/// all zeroes on failure.
-pub fn try_dec_into_le_32(s: &str, out: &mut [u8; 32]) -> Result<(), DecimalU256Error> {
-    try_decimal_bytes_into_le_32(s.as_bytes(), out)
-}
-
-/// [`try_decimal_bytes_to_le_32`] into `out`, which holds the integer on
-/// success and is all zeroes on failure. No copy of the integer is returned.
-pub fn try_decimal_bytes_into_le_32(s: &[u8], out: &mut [u8; 32]) -> Result<(), DecimalU256Error> {
-    out.fill(0);
     if s.is_empty() {
         return Err(DecimalU256Error::InvalidDecimal);
     }
@@ -58,13 +43,14 @@ pub fn try_decimal_bytes_into_le_32(s: &[u8], out: &mut [u8; 32]) -> Result<(), 
     }
     let mut padded = Zeroizing::new([b'0'; 78]);
     padded[78 - s.len()..].copy_from_slice(s);
+    let mut bytes = Zeroizing::new([0_u8; 32]);
     let mut invalid = 0_u8;
     let mut overflow = 0_u16;
     for character in padded.iter() {
         let digit = character.wrapping_sub(b'0');
         invalid |= u8::from(digit > 9);
         let mut carry = u16::from(digit);
-        for byte in out.iter_mut() {
+        for byte in bytes.iter_mut() {
             carry += u16::from(*byte) * 10;
             *byte = carry as u8;
             carry >>= 8;
@@ -78,15 +64,13 @@ pub fn try_decimal_bytes_into_le_32(s: &[u8], out: &mut [u8; 32]) -> Result<(), 
         crate::leakage::public_flag(invalid),
         crate::leakage::public_flag(overflow),
     );
-    if invalid || overflow {
-        out.zeroize();
-        return Err(if invalid {
-            DecimalU256Error::InvalidDecimal
-        } else {
-            DecimalU256Error::OutOfRange
-        });
+    if invalid {
+        return Err(DecimalU256Error::InvalidDecimal);
     }
-    Ok(())
+    if overflow {
+        return Err(DecimalU256Error::OutOfRange);
+    }
+    Ok(bytes)
 }
 
 /// Parses a non-negative decimal integer without field reduction.
@@ -164,18 +148,6 @@ impl std::error::Error for HexDecodeError {}
 
 /// Decodes exactly `N` bytes of unprefixed hex.
 pub fn from_hex_exact<const N: usize>(s: &str) -> Result<[u8; N], HexDecodeError> {
-    let mut decoded = zeroize::Zeroizing::new([0u8; N]);
-    from_hex_exact_into(s, &mut decoded)?;
-    Ok(*decoded)
-}
-
-/// [`from_hex_exact`] into `out`, which holds the bytes on success and is all
-/// zeroes on failure. No copy of the bytes is returned.
-pub fn from_hex_exact_into<const N: usize>(
-    s: &str,
-    out: &mut [u8; N],
-) -> Result<(), HexDecodeError> {
-    out.fill(0);
     let bytes = s.as_bytes();
     if !bytes.len().is_multiple_of(2) {
         return Err(HexDecodeError::OddLength {
@@ -195,30 +167,21 @@ pub fn from_hex_exact_into<const N: usize>(
             actual: bytes.len() / 2,
         });
     }
+    let mut decoded = zeroize::Zeroizing::new([0u8; N]);
     for (pair_index, pair) in bytes.as_chunks::<2>().0.iter().enumerate() {
         let index = pair_index * 2;
-        let decoded = hex_nibble(pair[0])
-            .ok_or(HexDecodeError::InvalidCharacter {
-                character: pair[0] as char,
-                index,
-            })
-            .and_then(|hi| {
-                hex_nibble(pair[1])
-                    .ok_or(HexDecodeError::InvalidCharacter {
-                        character: pair[1] as char,
-                        index: index + 1,
-                    })
-                    .map(|lo| (hi << 4) | lo)
-            });
-        match decoded {
-            Ok(byte) => out[pair_index] = byte,
-            Err(error) => {
-                out.zeroize();
-                return Err(error);
-            }
-        }
+        let hi = hex_nibble(pair[0]).ok_or(HexDecodeError::InvalidCharacter {
+            character: pair[0] as char,
+            index,
+        })?;
+        let lo = hex_nibble(pair[1]).ok_or(HexDecodeError::InvalidCharacter {
+            character: pair[1] as char,
+            index: index + 1,
+        })?;
+        decoded[pair_index] = (hi << 4) | lo;
     }
-    Ok(())
+
+    Ok(*decoded)
 }
 
 fn hex_nibble(b: u8) -> Option<u8> {
@@ -307,36 +270,6 @@ mod tests {
                 try_dec_to_le_32(std::str::from_utf8(&input).unwrap()).unwrap_err(),
                 DecimalU256Error::InvalidDecimal
             );
-        }
-    }
-
-    #[test]
-    fn decimal_and_hex_decode_in_place() {
-        let mut out = [0xaa_u8; 32];
-        try_dec_into_le_32("123456789", &mut out).unwrap();
-        assert_eq!(out, *try_dec_to_le_32("123456789").unwrap());
-        for (input, error) in [
-            ("12x", DecimalU256Error::InvalidDecimal),
-            ("", DecimalU256Error::InvalidDecimal),
-            (&"9".repeat(78), DecimalU256Error::OutOfRange),
-            (&"1".repeat(79), DecimalU256Error::OutOfRange),
-        ] {
-            out = [0xaa; 32];
-            assert_eq!(try_dec_into_le_32(input, &mut out), Err(error));
-            assert_eq!(out, [0; 32], "a refused decimal leaves zeroes");
-        }
-
-        let mut bytes = [0xaa_u8; 4];
-        from_hex_exact_into("00ff10ab", &mut bytes).unwrap();
-        assert_eq!(bytes, from_hex_exact::<4>("00ff10ab").unwrap());
-        for hex in ["00ff10zz", "00ff", "00ff10a", "0x00ff10"] {
-            bytes = [0xaa; 4];
-            assert_eq!(
-                from_hex_exact_into(hex, &mut bytes),
-                from_hex_exact::<4>(hex).map(|_| ())
-            );
-            assert!(from_hex_exact_into(hex, &mut bytes).is_err());
-            assert_eq!(bytes, [0; 4], "refused hex leaves zeroes");
         }
     }
 

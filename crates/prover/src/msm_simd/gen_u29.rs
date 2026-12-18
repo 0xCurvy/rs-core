@@ -2,13 +2,13 @@
 //! Regenerate with `python3 crates/prover/scripts/gen_simd_u29.py`; CI runs it with `--check`.
 //! Field preset `fq`: BN254 base field Fq,
 //! p = 0x30644e72e131a029b85045b68181585d97816a916871ca8d3c208c16d87cfd47,
-//! limb constants from `crate::msm_simd::bn254` (checked against p).
+//! limb constants from `crate::msm_simd::u29x9` (checked against p).
 //!
 //! Fully unrolled 9x29 Montgomery kernels: `mont_mul`, `mont_sqr`, `mul4`, `sqr4`
 //! (scalar, and 4-way simd128 for wasm32).
 #![allow(unused_mut, unused_assignments, clippy::all)]
 
-use crate::msm_simd::bn254::{MASK, MU, P, W};
+use crate::msm_simd::u29x9::{MASK, MU, P, W};
 const MASK64: u64 = MASK as u64;
 
 const P0: u64 = P[0] as u64;

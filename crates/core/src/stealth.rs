@@ -15,81 +15,256 @@
 //! Parity hazard (validated by golden vectors): gnark's GT field
 //! tower `C0.B0.A0` must equal arkworks' `Fq12.c0.c0.c0`, and the BN254 G1/G2 + the
 //! secp256k1 generators must match gnark's.
-//!
-//! The algorithm is the one in `stealth_bls12_381::generic`, instantiated with the
-//! BN254 pairing.
 
-#[cfg(test)]
-use ark_bn254::Fr as BnFr;
-use ark_bn254::{Bn254, Fq as BnFq, G1Affine as BnG1};
-#[cfg(test)]
-use ark_ec::AffineRepr;
-#[cfg(test)]
-use ark_secp256k1::Affine as SecpG1;
-#[cfg(test)]
+use ark_bn254::{Bn254, Fq as BnFq, Fq12, Fr as BnFr, G1Affine as BnG1, G2Affine as BnG2};
+use ark_ec::pairing::Pairing;
+use ark_ec::{AffineRepr, CurveGroup};
+use ark_ff::{BigInteger, PrimeField, Zero};
+use ark_secp256k1::{Affine as SecpG1, Fq as SecpFq, Fr as SecpFr};
 use num_bigint::BigUint;
+#[cfg(feature = "parallel")]
+use rayon::prelude::*;
 
-use crate::field::{Bn254Fr, Fr as Bn254Scalar};
-use crate::stealth_bls12_381::generic::{self, DEFAULT_STRATEGY, Suite};
-pub use crate::stealth_bls12_381::{ScanMatch, SendOutput, StealthError, ViewerMatch};
+use crate::encoding::from_hex_exact;
+use crate::field::Bn254Fr;
 
-/// BN254 parameters of the generic stealth algorithm. BN254 G1 has cofactor 1,
-/// so on-curve already implies the prime-order subgroup.
-struct Bn254Suite;
-
-impl Suite for Bn254Suite {
-    type Pairing = Bn254;
-    const G1_NAME: &'static str = "BN254 G1";
-    const MAX_COORD_DIGITS: usize = 78;
-    const CANONICAL_SCALARS: bool = false;
-
-    fn g1_new_unchecked(x: BnFq, y: BnFq) -> BnG1 {
-        BnG1::new_unchecked(x, y)
-    }
-    fn g1_is_on_curve(p: &BnG1) -> bool {
-        p.is_on_curve()
-    }
-    fn g1_in_subgroup(_p: &BnG1) -> bool {
-        true
-    }
-    fn parse_ephemeral_scalar(dec: &str) -> Result<Bn254Scalar, String> {
-        Bn254Fr::try_from_dec(dec)
-            .map(Bn254Fr::into_inner)
-            .map_err(|error| error.to_string())
-    }
+// Map announcements → the SPARSE list of matches (the closure returns
+// `Option<Match>`), in input order. With the `parallel` feature the work fans
+// out over rayon (each item is an independent G1 mul +, on a tag match, one
+// pairing - embarrassingly parallel); rayon's `collect` preserves the input
+// order even through `filter_map`, so both arms are output-identical.
+macro_rules! map_announcements {
+    ($rs:expr, $tags:expr, $f:expr) => {{
+        #[cfg(feature = "parallel")]
+        {
+            $rs.par_iter()
+                .zip($tags.par_iter())
+                .enumerate()
+                .filter_map($f)
+                .collect::<Vec<_>>()
+        }
+        #[cfg(not(feature = "parallel"))]
+        {
+            $rs.iter()
+                .zip($tags.iter())
+                .enumerate()
+                .filter_map($f)
+                .collect::<Vec<_>>()
+        }
+    }};
 }
 
-#[cfg(test)]
+/// Boundary-validation failure: malformed, off-curve, or degenerate input to the
+/// stealth core. Own-key problems are hard errors; per-announcement problems in
+/// [`scan`]/[`viewer_scan`] are treated as non-matches instead (see there).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StealthError(String);
+
+impl core::fmt::Display for StealthError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "stealth core: {}", self.0)
+    }
+}
+impl std::error::Error for StealthError {}
+
+fn err(msg: impl Into<String>) -> StealthError {
+    StealthError(msg.into())
+}
+
+fn fp_to_biguint<F: PrimeField>(x: F) -> BigUint {
+    BigUint::from_bytes_be(&x.into_bigint().to_bytes_be())
+}
+fn fp_dec<F: PrimeField>(x: F) -> String {
+    fp_to_biguint(x).to_str_radix(10)
+}
+
+// The identity has no affine `"X.Y"` encoding, so these return `None` for it
+// rather than panicking; callers decide whether that is an error or a skip.
 fn xy_bn(p: &BnG1) -> Option<String> {
-    generic::xy_g1::<Bn254Suite>(p)
+    p.xy().map(|(x, y)| format!("{}.{}", fp_dec(x), fp_dec(y)))
 }
-#[cfg(test)]
 fn xy_secp(p: &SecpG1) -> Option<String> {
-    generic::xy_secp(p)
+    p.xy().map(|(x, y)| format!("{}.{}", fp_dec(x), fp_dec(y)))
 }
-#[cfg(test)]
-fn view_tag(p: &BnG1) -> Option<String> {
-    generic::view_tag::<Bn254Suite>(p)
+fn identity_err(what: &str) -> StealthError {
+    err(format!("{what} is the point at infinity"))
 }
-#[cfg(test)]
-fn tag_matches(vri: &BnG1, vt: &str) -> bool {
-    generic::tag_matches::<Bn254Suite>(vri, vt)
+
+fn parse_xy<F: PrimeField>(s: &str) -> Result<(F, F), StealthError> {
+    if s.len() > 160 {
+        return Err(err("point encoding exceeds 160 characters"));
+    }
+    let (x, y) = s.split_once('.').ok_or_else(|| err("point must be X.Y"))?;
+    let coordinate = |s: &str| {
+        if s.is_empty()
+            || s.len() > 78
+            || !s.bytes().all(|b| b.is_ascii_digit())
+            || (s.len() > 1 && s.starts_with('0'))
+        {
+            return Err(err("point coordinates must be unsigned canonical decimals"));
+        }
+        let value = BigUint::parse_bytes(s.as_bytes(), 10)
+            .ok_or_else(|| err("invalid point coordinate"))?;
+        if value >= BigUint::from_bytes_le(&F::MODULUS.to_bytes_le()) {
+            return Err(err("point coordinate exceeds field modulus"));
+        }
+        F::from_str(s).map_err(|_| err("invalid point coordinate"))
+    };
+    Ok((coordinate(x)?, coordinate(y)?))
 }
-#[cfg(test)]
+
+// Both BN254 G1 and secp256k1 have cofactor 1, so on-curve already implies the
+// prime-order subgroup - no separate subgroup check is needed. arkworks encodes
+// the identity of both curves as affine (0, 0) and `is_on_curve` ACCEPTS it, so
+// the identity must be rejected explicitly: it is never a valid key or
+// announcement point, and it has no affine coordinates to format.
+fn parse_bn(s: &str, what: &str) -> Result<BnG1, StealthError> {
+    let (x, y) = parse_xy::<BnFq>(s)?;
+    let p = BnG1::new_unchecked(x, y);
+    if p.is_zero() {
+        return Err(identity_err(what));
+    }
+    if !p.is_on_curve() {
+        return Err(err(format!("{what} is not on BN254 G1")));
+    }
+    Ok(p)
+}
+fn parse_secp(s: &str, what: &str) -> Result<SecpG1, StealthError> {
+    let (x, y) = parse_xy::<SecpFq>(s)?;
+    let p = SecpG1::new_unchecked(x, y);
+    if p.is_zero() {
+        return Err(identity_err(what));
+    }
+    if !p.is_on_curve() {
+        return Err(err(format!("{what} is not on secp256k1")));
+    }
+    Ok(p)
+}
+
+/// Private scalar from big-endian hex, rejecting a zero reduction (a zero spend or
+/// view key would put every derived point at the identity).
+fn parse_secp_scalar(hex: &str, what: &str) -> Result<SecpFr, StealthError> {
+    let s = SecpFr::from_be_bytes_mod_order(
+        &zeroize::Zeroizing::new(
+            from_hex_exact::<32>(hex)
+                .map_err(|_| err(format!("{what} must be exactly 32 bytes of unprefixed hex")))?,
+        )[..],
+    );
+    if s.is_zero() {
+        return Err(err(format!("{what} reduces to zero")));
+    }
+    Ok(s)
+}
+fn parse_bn_scalar(hex: &str, what: &str) -> Result<BnFr, StealthError> {
+    let v = BnFr::from_be_bytes_mod_order(
+        &zeroize::Zeroizing::new(
+            from_hex_exact::<32>(hex)
+                .map_err(|_| err(format!("{what} must be exactly 32 bytes of unprefixed hex")))?,
+        )[..],
+    );
+    if v.is_zero() {
+        return Err(err(format!("{what} reduces to zero")));
+    }
+    Ok(v)
+}
+
 fn bn_mul(p: BnG1, scalar: BnFr) -> BnG1 {
-    generic::g1_mul::<Bn254Suite>(p, scalar)
+    (p.into_group() * scalar).into_affine()
+}
+fn secp_mul(p: SecpG1, scalar: SecpFr) -> SecpG1 {
+    (p.into_group() * scalar).into_affine()
+}
+
+/// `compute_b_asElement`: `e(rV, G2).c0.c0.c0` reduced into the secp256k1 scalar field.
+fn compute_b(secret: &Fq12) -> SecpFr {
+    let a0: BnFq = secret.c0.c0.c0; // gnark GT.C0.B0.A0
+    SecpFr::from_le_bytes_mod_order(&a0.into_bigint().to_bytes_le())
+}
+
+/// `viewTag` ("v1-1byte"): first 2 hex chars of the point's X coordinate, or
+/// `None` for the identity (which has no X coordinate).
+fn view_tag(p: &BnG1) -> Option<String> {
+    p.x()
+        .map(|x| fp_to_biguint(x).to_str_radix(16).chars().take(2).collect())
+}
+
+/// Compare a computed `v·R` tag against an announcement's tag. Matching means the
+/// tag's first 2 chars equal the computed tag exactly (a computed 1-char tag - a
+/// tiny X coordinate - never matches a 2-char one, same as before). A malformed
+/// tag (shorter than 2 chars, or a non-char-boundary prefix) is a NON-MATCH, not
+/// a panic - the Go core panicked here on 1-char tags, which turned one bad
+/// announcement into a dead scan.
+fn tag_matches(vri: &BnG1, vt: &str) -> bool {
+    vt.get(..2)
+        .is_some_and(|prefix| view_tag(vri).is_some_and(|tag| tag == prefix))
 }
 
 /// `get_meta`: derive the public meta-keys `(K, V)` from the private `(k, v)` hex.
 pub fn get_meta(k_hex: &str, v_hex: &str) -> Result<(String, String), StealthError> {
-    generic::get_meta::<Bn254Suite>(k_hex, v_hex)
+    let s = parse_secp_scalar(k_hex, "spend private key")?;
+    let big_s = secp_mul(SecpG1::generator(), s);
+    let v = parse_bn_scalar(v_hex, "view private key")?;
+    let big_v = bn_mul(BnG1::generator(), v);
+    Ok((
+        xy_secp(&big_s).ok_or_else(|| identity_err("spend public key"))?,
+        xy_bn(&big_v).ok_or_else(|| identity_err("view public key"))?,
+    ))
 }
 
-/// `send` for a **given** ephemeral `r` (canonical decimal in `[1, p)` of the
-/// BN254 scalar field). The Go `send` picks `r` randomly; pass the recorded `r`
-/// to reproduce.
+/// `send` output `{R, viewTag, spendingPubKey}` for a **given** ephemeral `r`
+/// (canonical decimal in `[1, p)` of the BN254 scalar field). The Go `send`
+/// picks `r` randomly; pass the recorded `r` to reproduce.
+pub struct SendOutput {
+    pub big_r: String,
+    pub view_tag: String,
+    pub spending_pub_key: String,
+}
+
 pub fn send_with_r(r_dec: &str, big_k: &str, big_v: &str) -> Result<SendOutput, StealthError> {
-    generic::send_with_r::<Bn254Suite>(r_dec, big_k, big_v)
+    // Canonical BN254 scalar: no leading zeros and no reduction of values at or
+    // above the group order, so each ephemeral `r` has exactly one encoding.
+    let r = Bn254Fr::try_from_dec(r_dec)
+        .map_err(|error| err(format!("invalid ephemeral scalar r: {error}")))?
+        .into_inner();
+    if r.is_zero() {
+        return Err(err("ephemeral r must be nonzero"));
+    }
+    // The recipient meta-keys come from the registry - validate hard. A send
+    // computed from an off-curve K/V would announce a garbage spendingPubKey:
+    // funds committed to an address nobody can ever derive the key for.
+    let big_v_pt = parse_bn(big_v, "recipient view key V")?;
+    let big_k_pt = parse_secp(big_k, "recipient spend key K")?;
+    let big_r = bn_mul(BnG1::generator(), r);
+    let rv = bn_mul(big_v_pt, r);
+    let secret = Bn254::pairing(rv, BnG2::generator());
+    let b = compute_b(&secret.0);
+    let spk = secp_mul(big_k_pt, b);
+    // r ≠ 0 and V ≠ O in a prime-order group, so R and r·V are never the
+    // identity; b·K is the identity only if b reduces to zero. Error rather
+    // than panic either way.
+    Ok(SendOutput {
+        big_r: xy_bn(&big_r).ok_or_else(|| identity_err("ephemeral R"))?,
+        view_tag: view_tag(&rv).ok_or_else(|| identity_err("shared point r·V"))?,
+        spending_pub_key: xy_secp(&spk).ok_or_else(|| identity_err("spending public key"))?,
+    })
+}
+
+/// One matched announcement: `index` into the input `rs`/`view_tags` arrays,
+/// plus the derived one-time keys. A tag match is a CANDIDATE, not proof of
+/// ownership - the 1-byte viewTag false-positives at ~1/256, and the caller's
+/// note-commitment recompute (`discoverOwnedNotes`) is what confirms.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScanMatch {
+    pub index: u32,
+    pub spending_pub_key: String,
+    pub spending_priv_key: String,
+}
+
+/// A viewer-scan candidate: derived spending PUBLIC key only (no spend key).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ViewerMatch {
+    pub index: u32,
+    pub spending_pub_key: String,
 }
 
 /// Returns the SPARSE, input-ordered list of tag-matching announcements.
@@ -103,7 +278,37 @@ pub fn scan(
     rs: &[String],
     view_tags: &[String],
 ) -> Result<Vec<ScanMatch>, StealthError> {
-    generic::scan::<Bn254Suite>(DEFAULT_STRATEGY, k_hex, v_hex, rs, view_tags)
+    if rs.len() != view_tags.len() {
+        return Err(err(format!(
+            "Rs.len ({}) != viewTags.len ({})",
+            rs.len(),
+            view_tags.len()
+        )));
+    }
+    let s = parse_secp_scalar(k_hex, "spend private key")?;
+    let big_s = secp_mul(SecpG1::generator(), s);
+    let v = parse_bn_scalar(v_hex, "view private key")?;
+
+    Ok(map_announcements!(rs, view_tags, |(i, (ri_str, vt)): (
+        usize,
+        (&String, &String)
+    )| {
+        let ri = parse_bn(ri_str, "announcement R").ok()?;
+        // v ≠ 0 and parse_bn rejects the identity, so in the prime-order G1 v·R
+        // is never the identity. An identity v·R (tag) or b·S (b reducing to
+        // zero) would be skipped as a non-match rather than panic.
+        let vri = bn_mul(ri, v);
+        if !tag_matches(&vri, vt) {
+            return None;
+        }
+        let b = compute_b(&Bn254::pairing(vri, BnG2::generator()).0);
+        let sb = s * b;
+        Some(ScanMatch {
+            index: i as u32,
+            spending_pub_key: xy_secp(&secp_mul(big_s, b))?,
+            spending_priv_key: format!("0x{:064x}", fp_to_biguint(sb)),
+        })
+    }))
 }
 
 /// `viewerScan`: like [`scan`] but the viewer holds only `v` + the spend pubkey `S`
@@ -115,29 +320,93 @@ pub fn viewer_scan(
     rs: &[String],
     view_tags: &[String],
 ) -> Result<Vec<ViewerMatch>, StealthError> {
-    generic::viewer_scan::<Bn254Suite>(DEFAULT_STRATEGY, v_hex, big_s, rs, view_tags)
+    if rs.len() != view_tags.len() {
+        return Err(err(format!(
+            "Rs.len ({}) != viewTags.len ({})",
+            rs.len(),
+            view_tags.len()
+        )));
+    }
+    let v = parse_bn_scalar(v_hex, "view private key")?;
+    let s = parse_secp(big_s, "spend public key S")?;
+    Ok(map_announcements!(rs, view_tags, |(i, (ri_str, vt)): (
+        usize,
+        (&String, &String)
+    )| {
+        let ri = parse_bn(ri_str, "announcement R").ok()?;
+        let vri = bn_mul(ri, v);
+        if !tag_matches(&vri, vt) {
+            return None;
+        }
+        let b = compute_b(&Bn254::pairing(vri, BnG2::generator()).0);
+        Some(ViewerMatch {
+            index: i as u32,
+            spending_pub_key: xy_secp(&secp_mul(s, b))?,
+        })
+    }))
+}
+
+fn random_scalar_bytes() -> Result<[u8; 32], StealthError> {
+    let mut b = [0u8; 32];
+    getrandom::getrandom(&mut b)
+        .map_err(|error| err(format!("secure randomness unavailable: {error}")))?;
+    Ok(b)
+}
+
+fn random_nonzero<F: PrimeField>() -> Result<F, StealthError> {
+    // A zero draw has probability ~2⁻²⁵⁴; redraw rather than emit a degenerate key.
+    loop {
+        let mut bytes = zeroize::Zeroizing::new(random_scalar_bytes()?);
+        // Mask unused top bits, then reject rather than reduce: every accepted
+        // nonzero field element has exactly one equally likely encoding.
+        let bits = F::MODULUS_BIT_SIZE as usize;
+        if bits < 256 {
+            bytes[bits / 8] &= (1u8 << (bits % 8)) - 1;
+            bytes[bits / 8 + 1..].fill(0);
+        }
+        let x = F::from_le_bytes_mod_order(&bytes[..]);
+        if x.into_bigint().to_bytes_le() != bytes[..] {
+            continue;
+        }
+        if !x.is_zero() {
+            return Ok(x);
+        }
+    }
 }
 
 /// `new_meta`: generate a fresh random meta-key pair. Returns `(k, v, K, V)` -
 /// private keys as big-endian hex, public keys as `"X.Y"` decimal.
 pub fn new_meta() -> Result<(String, String, String, String), StealthError> {
-    generic::new_meta::<Bn254Suite>()
+    let s = random_nonzero::<SecpFr>()?;
+    let v = random_nonzero::<BnFr>()?;
+    let k_hex = format!("{:064x}", fp_to_biguint(s));
+    let v_hex = format!("{:064x}", fp_to_biguint(v));
+    Ok((
+        k_hex,
+        v_hex,
+        xy_secp(&secp_mul(SecpG1::generator(), s))
+            .ok_or_else(|| identity_err("spend public key"))?,
+        xy_bn(&bn_mul(BnG1::generator(), v)).ok_or_else(|| identity_err("view public key"))?,
+    ))
 }
 
 /// `send`: pick a fresh ephemeral `r` and produce the announcement.
 /// Returns `(r_dec, output)`. Errors on malformed / off-curve / identity recipient keys.
 pub fn send(big_k: &str, big_v: &str) -> Result<(String, SendOutput), StealthError> {
-    generic::send::<Bn254Suite>(big_k, big_v)
+    let r = random_nonzero::<BnFr>()?;
+    let r_dec = fp_to_biguint(r).to_str_radix(10);
+    let out = send_with_r(&r_dec, big_k, big_v)?;
+    Ok((r_dec, out))
 }
 
 /// `dbg_isValidBN254Point`: is `"X.Y"` a valid point on BN254 G1?
 pub fn is_valid_bn254_point(point: &str) -> bool {
-    generic::is_valid_g1_point::<Bn254Suite>(point)
+    parse_bn(point, "point").is_ok()
 }
 
 /// `dbg_isValidSECP256k1Point`: is `"X.Y"` a valid point on secp256k1?
 pub fn is_valid_secp256k1_point(point: &str) -> bool {
-    generic::is_valid_secp256k1_point(point)
+    parse_secp(point, "point").is_ok()
 }
 
 #[cfg(test)]
@@ -205,33 +474,6 @@ mod tests {
         assert_eq!(
             (seen[0].index, seen[0].spending_pub_key.as_str()),
             (2, sent.spending_pub_key.as_str())
-        );
-    }
-
-    #[test]
-    fn non_canonical_private_keys_give_the_keys_of_their_reduction() {
-        use ark_ff::{BigInteger, PrimeField};
-
-        let order = |bytes: Vec<u8>| BigUint::from_bytes_be(&bytes);
-        let secp_order = order(ark_secp256k1::Fr::MODULUS.to_bytes_be());
-        let bn254_order = order(BnFr::MODULUS.to_bytes_be());
-        let hex = |value: &BigUint| format!("{value:064x}");
-        let max = (BigUint::from(1u8) << 256usize) - 1u8;
-
-        for (k, v) in [
-            (&secp_order + 5u8, BigUint::from(7u8)),
-            (BigUint::from(5u8), &bn254_order + 7u8),
-            (&secp_order + 5u8, &bn254_order + 7u8),
-            (max.clone(), max.clone()),
-        ] {
-            let reduced = get_meta(&hex(&(&k % &secp_order)), &hex(&(&v % &bn254_order)));
-            let given = get_meta(&hex(&k), &hex(&v));
-            assert!(given.is_ok(), "a key at or above the order is reduced");
-            assert_eq!(given, reduced);
-        }
-        assert_ne!(
-            get_meta(&hex(&(&secp_order + 5u8)), &hex(&BigUint::from(7u8))),
-            get_meta(&hex(&BigUint::from(6u8)), &hex(&BigUint::from(7u8))),
         );
     }
 

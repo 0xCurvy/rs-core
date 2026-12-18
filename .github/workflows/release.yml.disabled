@@ -180,8 +180,7 @@ jobs:
       - name: Pack and smoke-test
         id: pack
         run: |
-          npm ci --prefix tools/artifacts --ignore-scripts
-          CURVY_REQUIRE_SNARKJS=1 scripts/check.sh npm
+          scripts/check.sh npm
           shopt -s nullglob
           tarballs=(0xcurvy-rs-core-wasm-*.tgz)
           if [ "${#tarballs[@]}" -ne 1 ]; then

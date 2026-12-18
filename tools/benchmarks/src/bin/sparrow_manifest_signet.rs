@@ -1,5 +1,4 @@
 //! End-to-end one-pass SPARROW proving from an authenticated SIGNET source graph.
-#![allow(deprecated)]
 
 use std::{env, fs, fs::File, time::Instant};
 

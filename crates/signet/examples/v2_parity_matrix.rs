@@ -4,7 +4,6 @@
 //! graphs and their private test inputs do not belong in this crate. Paths are
 //! resolved relative to the manifest so the same checked-in inventory works on
 //! developer machines and CI artifact jobs.
-#![allow(deprecated)]
 
 use std::env;
 use std::error::Error;

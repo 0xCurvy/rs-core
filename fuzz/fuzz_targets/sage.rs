@@ -1,5 +1,4 @@
 #![no_main]
-#![allow(deprecated)]
 use curvy_witness::{Limits, WitnessError, sage::SageGraph};
 use libfuzzer_sys::fuzz_target;
 use sha2::{Digest, Sha256};

@@ -1,5 +1,4 @@
 //! Measure the two-pass SPARROW fallback from a SIGNET source graph.
-#![allow(deprecated)]
 
 use std::{env, fs, fs::File, time::Instant};
 

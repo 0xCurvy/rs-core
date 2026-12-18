@@ -10,7 +10,6 @@
 //! ```
 //!
 //! The printed `result` is the affine MSM value, for comparing builds.
-#![allow(deprecated)]
 
 use std::{env, hint::black_box, sync::Arc, time::Instant};
 

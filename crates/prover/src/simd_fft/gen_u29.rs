@@ -2,13 +2,13 @@
 //! Regenerate with `python3 crates/prover/scripts/gen_simd_u29.py`; CI runs it with `--check`.
 //! Field preset `fr`: BN254 scalar field Fr,
 //! p = 0x30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000001,
-//! limb constants from `super::bn254` (checked against p).
+//! limb constants from `super::fr29` (checked against p).
 //!
 //! Fully unrolled 9x29 Montgomery kernels: `mont_mul`, `mul4`
 //! (scalar, and 4-way simd128 for wasm32).
 #![allow(unused_mut, unused_assignments, clippy::all)]
 
-use super::bn254::{MASK, MU, P, W};
+use super::fr29::{MASK, MU, P, W};
 const MASK64: u64 = MASK as u64;
 
 const P0: u64 = P[0] as u64;

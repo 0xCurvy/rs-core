@@ -1,14 +1,8 @@
-// Cache API adapter for the SPARROW streaming provers, `WasmStreamingProver`
-// (BN254) and `WasmBls12381StreamingProver` (BLS12-381). The large zkey paths
-// never call Response.arrayBuffer(): only framing records or browser-supplied
-// body chunks cross the JS/WASM boundary. Small graphs, derived SAGE programs,
-// and manifests are passed as byte slices, which their Rust parsers take;
+// Cache API adapter for WasmStreamingProver. The large zkey paths never
+// call Response.arrayBuffer(): only framing records or browser-supplied body
+// chunks cross the JS/WASM boundary. Small graphs, derived SAGE programs, and
+// manifests use byte slices because their Rust parsers currently do the same;
 // source artifacts are buffered only up to ARTIFACT_BYTE_LIMITS.
-//
-// Every function but `loadOrCompileStreamingProver` takes an already
-// constructed prover and serves either class. `loadOrCompileStreamingProver`
-// takes the curve (`"bn254"`, the default, or `"bls12-381"`) and constructs
-// that curve's class.
 
 const SAGE_CACHE_LAYOUT_VERSION = 1;
 const SAGE_CACHE_PREFIX = "/__curvy_derived/sage/";
@@ -18,12 +12,6 @@ const PROGRAM_BYTES_HEADER = "x-curvy-sage-program-bytes";
 const COMPILER_VERSION_HEADER = "x-curvy-sage-compiler-version";
 const PROFILE_HEADER = "x-curvy-sage-limits-profile";
 const MIB = 1024 * 1024;
-
-/** The streaming prover class each supported curve's WASM module exports. */
-export const STREAMING_PROVER_CLASSES = Object.freeze({
-  bn254: "WasmStreamingProver",
-  "bls12-381": "WasmBls12381StreamingProver",
-});
 
 /**
  * Ceilings for artifacts this adapter reads into memory. They mirror the Rust
@@ -81,20 +69,15 @@ export async function authenticatedCachedArtifact(
   cache,
   url,
   authenticate,
-  { maxBytes = DEFAULT_ARTIFACT_MAX_BYTES, expectedSha256 = null, onStatus = () => {} } = {},
+  { maxBytes = DEFAULT_ARTIFACT_MAX_BYTES, onStatus = () => {} } = {},
 ) {
   const limit = byteLimit(maxBytes);
   const request = new Request(url);
   const cached = await cache.match(request);
   if (cached) {
-    let bytes = null;
     try {
-      bytes = await boundedBytes(cached, limit, url);
-      return await authenticate(bytes);
+      return await authenticate(await boundedBytes(cached, limit, url));
     } catch (error) {
-      // Cached bytes with the pinned digest are the bytes a refetch returns:
-      // the error stands and the entry stays.
-      if (bytes && expectedSha256 && (await sha256Hex(bytes)) === expectedSha256) throw error;
       onStatus(`Cached artifact was rejected; refetching (${errorMessage(error)}): ${url}`);
       await cache.delete(request);
     }
@@ -191,13 +174,7 @@ function byteLimit(maxBytes) {
  *
  * A cached source graph that fails SIGNET authentication or `graphMaxBytes`
  * (by default the Rust graph limit for the selected profile) is evicted and
- * fetched once from the network. A cached graph or pinned SAGE program with its
- * pinned digest is kept when the prover class rejects it, for example for a
- * `curve` that does not match the graph.
- *
- * `curve` selects the prover class: `"bn254"` (`WasmStreamingProver`, the
- * default; deprecated with BN254) or `"bls12-381"` (`WasmBls12381StreamingProver`). The source graph
- * digest identifies the graph's field, so one cache serves both curves.
+ * fetched once from the network.
  */
 export async function loadOrCompileStreamingProver({
   wasm,
@@ -206,14 +183,12 @@ export async function loadOrCompileStreamingProver({
   expectedSourceGraphSha256,
   expectedZkeySha256,
   expectedSageProgramSha256 = null,
-  curve = "bn254",
   batchProfile = false,
   windowBits = 13,
   msmChunkPoints = 65_536,
   graphMaxBytes = batchProfile ? ARTIFACT_BYTE_LIMITS.batchGraph : ARTIFACT_BYTE_LIMITS.clientGraph,
   onStatus = () => {},
 }) {
-  const proverClass = streamingProverClass(wasm, curve);
   const sourceHash = normalizeSha256(expectedSourceGraphSha256, "source graph SHA-256");
   // Validated up front so a malformed pin is not mistaken for a rejected graph
   // and does not evict a good cached copy.
@@ -236,7 +211,7 @@ export async function loadOrCompileStreamingProver({
       if (metadata.bytes === program.byteLength && metadata.programHash === actualHash && actualHash === trustedProgramHash) {
         try {
           const prover = constructCompiledProver({
-            proverClass,
+            wasm,
             program,
             programHash: actualHash,
             sourceHash,
@@ -255,10 +230,7 @@ export async function loadOrCompileStreamingProver({
             compilerVersion,
           };
         } catch (error) {
-          // The program has its trusted digest, so recompiling yields the same
-          // bytes: the error stands and the entry stays (for example a `curve`
-          // that does not match the graph).
-          throw new Error(`the pinned cached SAGE program was rejected: ${errorMessage(error)}`);
+          onStatus(`Cached SAGE program was rejected; recompiling (${errorMessage(error)})`);
         }
       } else {
         onStatus("Cached SAGE program failed its stored digest or size; recompiling");
@@ -274,7 +246,7 @@ export async function loadOrCompileStreamingProver({
     cache,
     graphUrl,
     (graphBytes) =>
-      proverClass.fromSignetWithConfig(
+      wasm.WasmStreamingProver.fromSignetWithConfig(
         graphBytes,
         sourceHash,
         expectedZkeySha256,
@@ -282,7 +254,7 @@ export async function loadOrCompileStreamingProver({
         windowBits,
         msmChunkPoints,
       ),
-    { maxBytes: graphMaxBytes, expectedSha256: sourceHash, onStatus },
+    { maxBytes: graphMaxBytes, onStatus },
   );
 
   let program;
@@ -303,7 +275,7 @@ export async function loadOrCompileStreamingProver({
   // retained together on memory-constrained devices.
   prover.free?.();
   prover = constructCompiledProver({
-    proverClass,
+    wasm,
     program,
     programHash,
     sourceHash,
@@ -382,7 +354,7 @@ export async function cachedSageProgramMetadata(
 }
 
 function constructCompiledProver({
-  proverClass,
+  wasm,
   program,
   programHash,
   sourceHash,
@@ -391,7 +363,7 @@ function constructCompiledProver({
   windowBits,
   msmChunkPoints,
 }) {
-  return proverClass.fromCompiledSageWithConfig(
+  return wasm.WasmStreamingProver.fromCompiledSageWithConfig(
     program,
     programHash,
     sourceHash,
@@ -400,17 +372,6 @@ function constructCompiledProver({
     windowBits,
     msmChunkPoints,
   );
-}
-
-function streamingProverClass(wasm, curve) {
-  const name = Object.hasOwn(STREAMING_PROVER_CLASSES, curve) ? STREAMING_PROVER_CLASSES[curve] : null;
-  if (!name) {
-    throw new Error(`unknown curve ${String(curve)}; use one of ${Object.keys(STREAMING_PROVER_CLASSES).join(", ")}`);
-  }
-  if (typeof wasm[name] !== "function") {
-    throw new Error(`the WASM module does not export ${name}; build it with SPARROW${curve === "bn254" ? "" : " and BLS12-381"}`);
-  }
-  return wasm[name];
 }
 
 function sageCacheRequest(sourceHash, compilerVersion, profile) {

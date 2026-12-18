@@ -5,7 +5,6 @@
 //! shipped evaluator and computes what the graph says it computes. Without it, a
 //! header field written at the wrong offset or a varint emitted with the wrong sign
 //! would pass every unit test and fail only when a real artifact is published.
-#![allow(deprecated)]
 
 use ark_bn254::Fr;
 use ark_ff::PrimeField;

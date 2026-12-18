@@ -9,7 +9,6 @@
 //! of whatever is still live after each outcome. Those allocations are exactly
 //! the workspaces' retained buffers, and every byte of them must be zero.
 #![cfg(feature = "scratch")]
-#![allow(deprecated)]
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;

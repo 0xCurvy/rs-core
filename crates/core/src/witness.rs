@@ -4,56 +4,37 @@
 
 use ark_ff::AdditiveGroup;
 use num_bigint::BigUint;
+use serde::Serialize;
 use zeroize::Zeroize;
 
 use crate::cipher::encrypt_amount_token;
 use crate::eddsa::{ScalarSignatureError, ScalarSigningKey, Signature, derive_public_key};
 use crate::encoding::{HexDecodeError, from_hex_exact};
 use crate::field::{Bn254Fr, Fr, fr_to_biguint, fr_to_dec};
+use crate::hash_utils::sha256_bigint;
 use crate::imt::Imt;
+use crate::note as commitments;
 use crate::poseidon::poseidon;
-use crate::protocol::witness as generic;
+
+mod bound_pending;
 
 pub use crate::imt::AppendableNotesTree;
-pub use crate::protocol::bound_pending::{BoundPendingCommitmentInput, PendingCommitmentError};
-pub use generic::{
-    AggregationWitness, MAX_PENDING_BATCH_SIZE, PendingCommitmentWitness, WithdrawalWitness,
+pub use bound_pending::{
+    BoundPendingCommitment, BoundPendingCommitmentInput, PendingCommitmentError,
+    build_bound_pending_commitment, build_bound_pending_commitment_packed,
 };
 
 /// A note as the witness builders see it. `shared_secret`/`ephemeral_key` are
 /// BabyJubjub field coordinates (`< r`); they convert to raw `BigUint` for the
 /// cipher (where `< r` values pack identically).
-pub type Note = generic::Note<Fr>;
-
-/// One pending batch as the calldata-bound circuit and `commitPendingNotes` see it.
-pub type BoundPendingCommitment = crate::protocol::bound_pending::BoundPendingCommitment<Fr>;
-
-/// Append `note_ids` to `tree` and build the calldata-bound circuit's input for
-/// it. See [`crate::protocol::bound_pending::build_bound_pending_commitment`].
-pub fn build_bound_pending_commitment<T: AppendableNotesTree>(
-    tree: &mut T,
-    batch_size: usize,
-    note_ids: &[Fr],
-) -> Result<BoundPendingCommitment, PendingCommitmentError> {
-    crate::protocol::bound_pending::build_bound_pending_commitment(
-        &mut crate::imt::Bn254Tree(tree),
-        batch_size,
-        note_ids,
-    )
-}
-
-/// [`build_bound_pending_commitment`] over note ids packed as canonical 32-byte
-/// big-endian values, as the bindings pass them.
-pub fn build_bound_pending_commitment_packed<T: AppendableNotesTree>(
-    tree: &mut T,
-    batch_size: usize,
-    packed_note_ids: &[u8],
-) -> Result<BoundPendingCommitment, PendingCommitmentError> {
-    crate::protocol::bound_pending::build_bound_pending_commitment_packed(
-        &mut crate::imt::Bn254Tree(tree),
-        batch_size,
-        packed_note_ids,
-    )
+#[derive(Clone)]
+pub struct Note {
+    pub amount: Fr,
+    pub token: Fr,
+    pub owner_pub: (Fr, Fr),
+    pub shared_secret: Fr,
+    pub ephemeral_key: (Fr, Fr),
+    pub view_tag: Fr,
 }
 
 /// Explicit note-owner construction for profiles that already know the checked
@@ -86,6 +67,25 @@ impl KnownOwner {
 }
 
 impl Note {
+    pub fn owner_hash(&self) -> Fr {
+        commitments::owner_hash(self.owner_pub, self.shared_secret)
+    }
+    pub fn id(&self) -> Fr {
+        commitments::note_id(self.owner_hash(), self.amount, self.token)
+    }
+    pub fn nullifier(&self) -> Fr {
+        commitments::nullifier(self.shared_secret, self.owner_pub)
+    }
+    /// `flatNote`: `[owner.x, owner.y, sharedSecret, amount, token]`.
+    fn flat(&self) -> Vec<String> {
+        vec![
+            fr_to_dec(&self.owner_pub.0),
+            fr_to_dec(&self.owner_pub.1),
+            fr_to_dec(&self.shared_secret),
+            fr_to_dec(&self.amount),
+            fr_to_dec(&self.token),
+        ]
+    }
     /// `(encryptedAmount, encryptedToken)` for this note's amount/token.
     fn encrypted(&self) -> (Fr, Fr) {
         let out = encrypt_amount_token(
@@ -113,7 +113,19 @@ impl Note {
 }
 
 /// A supplied inclusion proof: `(leaf_index, siblings)`.
-pub type Proof = generic::Proof<Fr>;
+pub struct Proof {
+    pub leaf_index: u64,
+    pub siblings: Vec<Fr>,
+}
+
+impl Proof {
+    /// `flatInclusion`: `[leafIndex, ...siblings]`.
+    fn flat(&self) -> Vec<String> {
+        let mut out = vec![self.leaf_index.to_string()];
+        out.extend(self.siblings.iter().map(fr_to_dec));
+        out
+    }
+}
 
 fn flat_signature(r8: (Fr, Fr), s: &BigUint) -> [String; 3] {
     [s.to_string(), fr_to_dec(&r8.0), fr_to_dec(&r8.1)]
@@ -201,6 +213,23 @@ impl NoteSigner for ScalarSigningKey {
 
 // Withdrawal
 
+#[derive(Serialize, PartialEq, Eq, Debug)]
+pub struct WithdrawalWitness {
+    #[serde(rename = "inputNotes")]
+    pub input_notes: Vec<Vec<String>>,
+    #[serde(rename = "publicKey")]
+    pub public_key: [String; 2],
+    #[serde(rename = "inputNoteInclusionProofs")]
+    pub input_note_inclusion_proofs: Vec<Vec<String>>,
+    pub signature: [String; 3],
+    #[serde(rename = "notesRoot")]
+    pub notes_root: String,
+    #[serde(rename = "destinationAddress")]
+    pub destination_address: String,
+    #[serde(rename = "tokenId")]
+    pub token_id: String,
+}
+
 /// Largest input-note count a withdrawal witness can sign.
 ///
 /// The signing message is `[..nullifiers, destinationAddress, withdrawnAmount,
@@ -282,6 +311,31 @@ pub fn build_withdrawal_with_signer(
 }
 
 // Aggregation
+
+#[derive(Serialize, PartialEq, Eq, Debug)]
+pub struct AggregationWitness {
+    #[serde(rename = "inputNotes")]
+    pub input_notes: Vec<Vec<String>>,
+    #[serde(rename = "inputNoteInclusionProofs")]
+    pub input_note_inclusion_proofs: Vec<Vec<String>>,
+    #[serde(rename = "outputNotes")]
+    pub output_notes: Vec<Vec<String>>,
+    #[serde(rename = "publicKey")]
+    pub public_key: [String; 2],
+    pub signature: [String; 3],
+    #[serde(rename = "feeNote")]
+    pub fee_note: Vec<String>,
+    #[serde(rename = "encryptedNoteData")]
+    pub encrypted_note_data: Vec<Vec<String>>,
+    #[serde(rename = "notesRoot")]
+    pub notes_root: String,
+    #[serde(rename = "protocolFeePerThousand")]
+    pub protocol_fee_per_thousand: String,
+    #[serde(rename = "gasFee")]
+    pub gas_fee: String,
+    #[serde(rename = "feeNotePublicKey")]
+    pub fee_note_public_key: [String; 2],
+}
 
 /// `buildAggregationWitnessBundle` (deterministic tail) + `flattenAggregationCircuitInputs`.
 /// `input_notes`/`output_notes` are already resolved + padded (no randomness here).
@@ -377,6 +431,27 @@ pub fn build_aggregation_with_signer(
 
 // Pending-notes commitment
 
+/// Resource ceiling for one pending batch, padding included, for both
+/// pending-notes circuits: well above the batch sizes they are built for.
+/// [`build_bound_pending_commitment`] refuses a larger batch size, and the
+/// bindings refuse one before they parse anything.
+pub const MAX_PENDING_BATCH_SIZE: usize = 4096;
+
+#[derive(Serialize, PartialEq, Eq, Debug)]
+pub struct PendingCommitmentWitness {
+    #[serde(rename = "currentNoteIndex")]
+    pub current_note_index: String,
+    #[serde(rename = "inputHash")]
+    pub input_hash: String,
+    #[serde(rename = "currentNotesRoot")]
+    pub current_notes_root: String,
+    #[serde(rename = "pendingNoteIds")]
+    pub pending_note_ids: Vec<String>,
+    pub siblings: Vec<Vec<String>>,
+    #[serde(rename = "newNotesRoot")]
+    pub new_notes_root: String,
+}
+
 /// `generatePendingNotesCommitmentCircuitInputs`. Mutates a copy of the tree: each
 /// non-zero pending id is inserted (zero ids are skip slots with zero siblings).
 /// `inputHash = sha256BigInt([...paddedIds, currentRoot, newRoot, currentIndex, newIndex])`.
@@ -395,7 +470,66 @@ pub fn build_pending_commitment(
     batch_size: usize,
     pending_note_ids: &[Fr],
 ) -> PendingCommitmentWitness {
-    generic::build_pending_commitment(tree, tree_depth, batch_size, pending_note_ids)
+    assert!(
+        batch_size <= MAX_PENDING_BATCH_SIZE,
+        "batch size exceeds {MAX_PENDING_BATCH_SIZE}"
+    );
+    assert!(
+        pending_note_ids.len() <= batch_size,
+        "pending ids exceed batch size"
+    );
+    assert_eq!(
+        tree_depth,
+        tree.depth(),
+        "tree_depth is not the tree's depth"
+    );
+    let inserted = pending_note_ids
+        .iter()
+        .filter(|id| **id != Fr::ZERO)
+        .count();
+    assert!(
+        inserted <= tree.capacity().expect("imt: capacity overflow") - tree.leaf_count(),
+        "imt: tree is full"
+    );
+    let current_notes_root = tree.root();
+    let current_note_index = tree.leaf_count() as u64;
+
+    let mut padded = pending_note_ids.to_vec();
+    padded.resize(batch_size, Fr::ZERO);
+
+    let mut work = tree.clone();
+    let mut siblings: Vec<Vec<Fr>> = Vec::with_capacity(batch_size);
+    for &id in &padded {
+        if id == Fr::ZERO {
+            siblings.push(vec![Fr::ZERO; tree_depth]);
+            continue;
+        }
+        work.insert(id);
+        let idx = work.leaf_count() - 1;
+        siblings.push(work.create_proof(idx).siblings);
+    }
+
+    let new_notes_root = work.root();
+    let new_note_index = work.leaf_count() as u64;
+
+    let mut hash_inputs: Vec<BigUint> = padded.iter().map(fr_to_biguint).collect();
+    hash_inputs.push(fr_to_biguint(&current_notes_root));
+    hash_inputs.push(fr_to_biguint(&new_notes_root));
+    hash_inputs.push(BigUint::from(current_note_index));
+    hash_inputs.push(BigUint::from(new_note_index));
+    let input_hash = sha256_bigint(&hash_inputs);
+
+    PendingCommitmentWitness {
+        current_note_index: current_note_index.to_string(),
+        input_hash: input_hash.to_string(),
+        current_notes_root: fr_to_dec(&current_notes_root),
+        pending_note_ids: padded.iter().map(fr_to_dec).collect(),
+        siblings: siblings
+            .iter()
+            .map(|row| row.iter().map(fr_to_dec).collect())
+            .collect(),
+        new_notes_root: fr_to_dec(&new_notes_root),
+    }
 }
 
 #[cfg(test)]

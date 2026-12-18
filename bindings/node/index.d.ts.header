@@ -8,11 +8,3 @@ export interface ResidentProver {
   [Symbol.asyncDispose](): Promise<void>
 }
 
-/** Installed by index.js; both delegate to `close()`. */
-export interface Bls12381ResidentProver {
-  /** `using`: starts `close()` without waiting for the release. */
-  [Symbol.dispose](): void
-  /** `await using`: resolves once `close()` has released the key. */
-  [Symbol.asyncDispose](): Promise<void>
-}
-

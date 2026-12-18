@@ -2,25 +2,15 @@
 use ark_bn254::Fr;
 use zeroize::Zeroize;
 
-use crate::GraphField;
-
-/// Optional retained witness buffers over the field `F`. The limit bounds idle
-/// capacity, not peak calculation memory. Retained storage is zeroized even if
-/// evaluation or the consumer fails or panics. Caller-owned inputs and copies
-/// are not cleared.
-pub struct FieldWorkspace<F: GraphField> {
-    pub(crate) values: Vec<F>,
-    pub(crate) assignment: Vec<F>,
+/// Optional retained witness buffers. The limit bounds idle capacity, not peak
+/// calculation memory. Retained storage is zeroized even if evaluation or the
+/// consumer fails or panics. Caller-owned inputs and copies are not cleared.
+pub struct WitnessWorkspace {
+    pub(crate) values: Vec<Fr>,
+    pub(crate) assignment: Vec<Fr>,
     limit: usize,
 }
-
-/// Retained buffers for BN254 witness graphs.
-#[deprecated(
-    note = "BN254 is removed in a future release; use `curvy_witness::bls12_381::WitnessWorkspace`"
-)]
-pub type WitnessWorkspace = FieldWorkspace<Fr>;
-
-impl<F: GraphField> FieldWorkspace<F> {
+impl WitnessWorkspace {
     pub fn new(max_retained_bytes: usize) -> Self {
         Self {
             values: Vec::new(),
@@ -29,7 +19,7 @@ impl<F: GraphField> FieldWorkspace<F> {
         }
     }
     pub fn retained_bytes(&self) -> usize {
-        (self.values.capacity() + self.assignment.capacity()) * size_of::<F>()
+        (self.values.capacity() + self.assignment.capacity()) * size_of::<Fr>()
     }
     pub fn clear(&mut self) {
         self.values.zeroize();
@@ -40,20 +30,19 @@ impl<F: GraphField> FieldWorkspace<F> {
         }
     }
 }
-impl<F: GraphField> Drop for FieldWorkspace<F> {
+impl Drop for WitnessWorkspace {
     fn drop(&mut self) {
         self.clear();
     }
 }
-pub(crate) struct Lease<'a, F: GraphField>(pub(crate) &'a mut FieldWorkspace<F>);
-impl<F: GraphField> Drop for Lease<'_, F> {
+pub(crate) struct Lease<'a>(pub(crate) &'a mut WitnessWorkspace);
+impl Drop for Lease<'_> {
     fn drop(&mut self) {
         self.0.clear();
     }
 }
 
 #[cfg(test)]
-#[allow(deprecated)]
 mod tests {
     use super::*;
     // This only shows the lease empties the buffers, which `Vec::clear` would

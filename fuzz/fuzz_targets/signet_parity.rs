@@ -4,7 +4,6 @@
 //! The two encodings must transcode into each other byte for byte, be accepted or
 //! refused together with the same error, and evaluate to the same assignment - or
 //! fail at the same node - in both evaluators, raw and zstd-compressed.
-#![allow(deprecated)]
 use ark_bn254::Fr;
 use ark_ff::{BigInteger, PrimeField};
 use curvy_signet::postcard::{ALL_OPERATIONS, Graph, InputMapping, Node};

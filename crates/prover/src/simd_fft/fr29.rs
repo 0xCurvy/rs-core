@@ -1,8 +1,6 @@
-//! A scalar field Fr in nine 29-bit limbs (same algorithm and bounds as
-//! `msm_simd::u29` for n = 9; both curves' scalar fields are below 2^255, so
-//! R = 2^261 > 4r and every bound carries over). [`Fr29`] is implemented by
-//! `bn254` and `bls12_381`, with constants derived by
-//! `scripts/gen_simd_u29.py`.
+//! BN254 scalar field Fr in nine 29-bit limbs (same algorithm and bounds as
+//! `msm_simd::u29x9` for Fq; r < 2^254 as well, so every bound carries over). Constants derived with Python from
+//! r = 0x30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000001.
 //!
 //! Data trick: an arkworks Fr stores x * 2^256 mod r. Reinterpreting that
 //! integer in 29-bit limbs and multiplying it by a constant held in *this*
@@ -11,48 +9,30 @@
 //! never needs a conversion multiply: only the limb repacking, plus a final
 //! conditional subtraction (values are kept below 2r).
 
-use ark_ff::PrimeField;
+use ark_bn254::Fr;
+use ark_ff::BigInt;
+
+pub use super::gen_u29::mont_mul;
 
 pub const W: u32 = 29;
 pub const MASK: u32 = (1 << W) - 1;
 const MASK64: u64 = MASK as u64;
 
-/// A 4-lane vector of limbs: limb `i` of four elements in its u32 lanes.
-#[cfg(target_arch = "wasm32")]
-pub type V = [core::arch::wasm32::v128; 9];
-
-/// A scalar field with nine-limb Montgomery kernels.
-pub trait Fr29: 'static + Copy + Send + Sync {
-    /// The arkworks scalar field.
-    type Fr: PrimeField;
-    /// r in 29-bit limbs.
-    const P: [u32; 9];
-    /// 2r in 29-bit limbs.
-    const P2: [u32; 9];
-    /// 2^266 mod r: `mont_mul(x * 2^256, TO) = x * 2^261`.
-    const TO: [u32; 9];
-
-    fn mont_mul(a: &[u32; 9], b: &[u32; 9]) -> [u32; 9];
-    #[cfg(target_arch = "wasm32")]
-    fn mul4(a: &V, b: &V) -> V;
-
-    /// arkworks Fr -> raw limbs of its Montgomery integer (x * 2^256).
-    fn raw_from_ark(x: &Self::Fr) -> [u32; 9];
-    /// Raw limbs (value < r) -> arkworks Fr.
-    fn raw_to_ark_canonical(a: &[u32; 9]) -> Self::Fr;
-
-    /// Raw limbs (value < 2r) -> arkworks Fr.
-    #[inline(always)]
-    fn raw_to_ark(a: &[u32; 9]) -> Self::Fr {
-        Self::raw_to_ark_canonical(&sub_if_geq(*a, &Self::P))
-    }
-
-    /// arkworks Fr -> this crate's Montgomery form (x * 2^261), for constants.
-    #[inline(always)]
-    fn const_from_ark(x: &Self::Fr) -> [u32; 9] {
-        Self::mont_mul(&Self::raw_from_ark(x), &Self::TO)
-    }
-}
+pub const P: [u32; 9] = [
+    0x10000001, 0x1f0fac9f, 0x0e5c2450, 0x07d090f3, 0x1585d283, 0x02db40c0, 0x00a6e141, 0x0e5c2634,
+    0x0030644e,
+];
+pub const P2: [u32; 9] = [
+    0x00000002, 0x1e1f593f, 0x1cb848a1, 0x0fa121e6, 0x0b0ba506, 0x05b68181, 0x014dc282, 0x1cb84c68,
+    0x0060c89c,
+];
+/// -r^-1 mod 2^29.
+pub const MU: u32 = 0x0fffffff;
+/// 2^266 mod r: mont_mul(x * 2^256, TO) = x * 2^261.
+pub const TO: [u32; 9] = [
+    0x0fffead7, 0x1d5444f4, 0x04438aa5, 0x03b4d096, 0x134c84da, 0x0e92d304, 0x14cb95b3, 0x041b9d3d,
+    0x00058003,
+];
 
 #[inline(always)]
 pub fn sub_if_geq(a: [u32; 9], m: &[u32; 9]) -> [u32; 9] {
@@ -98,4 +78,22 @@ pub fn to_u64x4(a: &[u32; 9]) -> [u64; 4] {
         }
     }
     out
+}
+
+/// arkworks Fr -> raw limbs of its Montgomery integer (x * 2^256).
+#[inline(always)]
+pub fn raw_from_ark(x: &Fr) -> [u32; 9] {
+    from_u64x4(&(x.0).0)
+}
+
+/// Raw limbs (value < 2r) -> arkworks Fr.
+#[inline(always)]
+pub fn raw_to_ark(a: &[u32; 9]) -> Fr {
+    Fr::new_unchecked(BigInt::new(to_u64x4(&sub_if_geq(*a, &P))))
+}
+
+/// arkworks Fr -> this crate's Montgomery form (x * 2^261), for constants.
+#[inline(always)]
+pub fn const_from_ark(x: &Fr) -> [u32; 9] {
+    mont_mul(&raw_from_ark(x), &TO)
 }

@@ -1,13 +1,10 @@
-//! ML-KEM-1024 note delivery: view keys, announcements, portal records and
-//! channels.
+//! ML-KEM-1024 note delivery: view keys, announcements and portal records.
 //!
 //! A recipient's view key is an ML-KEM-1024 key pair built from the 64-byte
 //! seed `d ‖ z` that [`AccountSecret::mlkem1024_view_key_seed`] derives. A
 //! payer encapsulates to the recipient's [`MlKem1024ViewPublicKey`] with
 //! [`send_payment`] or [`send_portal_record`]; the recipient finds its
-//! announcements and portal records with [`MlKem1024ViewKey`]. An announcement
-//! opens a channel between payer and recipient ([`ChannelKey`]): later payments
-//! on it are tagged outputs the recipient finds by lookup tag.
+//! announcements and portal records with [`MlKem1024ViewKey`].
 //!
 //! ## Wire formats
 //!
@@ -16,8 +13,6 @@
 //! | announcement | `kem_ciphertext ‖ scan_tag ‖ output_0 ‖ … ‖ output_{n-1}`, n ≥ 1 | 1576 + 16·n B |
 //! | portal record | `kem_ciphertext ‖ scan_tag` | 1576 B |
 //! | output | `(amount ‖ token_id) XOR output_keystream`: amount 12 B big-endian (below 2^96), token id 4 B big-endian | 16 B |
-//! | tagged output | `lookup_tag ‖ output` | 24 B |
-//! | re-key | `lookup_tag ‖ kem_ciphertext ‖ scan_tag ‖ output_0 ‖ … ‖ output_{n-1}`, n ≥ 1 | 1584 + 16·n B |
 //!
 //! ## Constructions
 //!
@@ -33,11 +28,6 @@
 //! | output keys | `HKDF(payment_secret, "output-keys" ‖ 0x00 ‖ be32(output_index))`: output payload key, then note secret | 32 + 30 B |
 //! | output keystream | `HKDF(output_payload_key, "output-keystream")` | 16 B |
 //! | portal owner blinding | `HKDF(payment_secret, "portal-owner-blinding")` | 30 B |
-//! | channel key | `HKDF(payment_secret, "channel-key")` | 32 B |
-//! | re-keyed channel key | `HKDF(payment_secret ‖ channel_key, "channel-rekey")`: the re-key's payment secret, then the key it replaces | 32 B |
-//! | self channel key | `HKDF(view_key_seed, "self-channel-key")` | 32 B |
-//! | lookup tag | `HKDF(channel_key, "channel-lookup-tag" ‖ 0x00 ‖ be32(payment_index))` | 8 B |
-//! | channel output keys | `HKDF(channel_key, "channel-output-keys" ‖ 0x00 ‖ be32(payment_index))`: output payload key, then note secret | 32 + 30 B |
 //!
 //! Note secrets and portal owner blindings are returned as 32 big-endian bytes
 //! whose first two bytes are zero (240-bit values), below the BN254 and
@@ -46,37 +36,18 @@
 //! The salt and the labels are part of every delivery made with them. They
 //! never change; a different scheme uses a new salt.
 //!
-//! ## Channels
-//!
-//! - An announcement opens a channel: the payer gets its key in
-//!   [`SentPayment::channel_key`], the recipient in
-//!   [`ReceivedPayment::channel_key`].
-//! - Each later payment on the channel is one tagged output at a payment index
-//!   `n`, counted from 0. The payer uses each index once; the recipient keeps
-//!   the lookup tags of the next indexes ([`ChannelKey::lookup_tags`]) and opens
-//!   a tagged output whose tag it finds with [`ChannelKey::open_tagged_output`].
-//! - A re-key at index `n` carries that index's lookup tag in front of an
-//!   announcement to the recipient's view public key. It opens with one
-//!   decapsulation ([`ChannelKey::open_rekey`]) and replaces the channel key
-//!   with the re-keyed key; the next tagged output uses index 0 of the new key.
-//!   The caller decides when to re-key.
-//! - Each view key has a self channel ([`MlKem1024ViewKey::self_channel_key`])
-//!   for the account's own outputs, such as change: a channel key derived from
-//!   the view key seed of that key version, used like any other channel key.
-//!
 //! ## Contracts
 //!
-//! - A scan result is a candidate, and so is an opened tagged output or
-//!   re-key. Outputs carry no authentication tag: the caller recomputes each
-//!   note id from (note secret, amount, token id) and compares it with the note
-//!   id on chain before treating the output as a note. An altered output byte
-//!   opens to a different amount.
+//! - A scan result is a candidate. Outputs carry no authentication tag: the
+//!   caller recomputes each note id from (note secret, amount, token id) and
+//!   compares it with the note id on chain before treating the output as a
+//!   note. An altered output byte opens to a different amount.
 //! - Scanning runs on the user's own device. Nothing observable outside the
 //!   device (a network request, notification, log line or UI change) depends
 //!   on a single announcement before its note id is confirmed on chain, and the
 //!   next network request after a scan is scheduled by the clock, not by when
 //!   the scan finished.
-//! - Scan tags and lookup tags are compared in constant time. Decapsulation is
+//! - The scan tag is compared in constant time. Decapsulation is
 //!   `libcrux-ml-kem`'s, with the expanded matrix kept in the view key.
 //!
 //! ## Scan modes
@@ -108,11 +79,8 @@ use zeroize::Zeroizing;
 
 use crate::account_secret::{self, AccountSecret, MLKEM_SEED_LEN, RandomnessError};
 
-mod channel;
 #[cfg(feature = "mlkem-fast-scan")]
 mod fast_scan;
-
-pub use channel::{ChannelKey, InvalidRekeyLength, SentRekey, SentTaggedOutput};
 
 /// Length of a view public key (an ML-KEM-1024 encapsulation key) in bytes.
 pub const VIEW_PUBLIC_KEY_LEN: usize = 1568;
@@ -129,15 +97,6 @@ pub const PORTAL_RECORD_LEN: usize = KEM_CIPHERTEXT_LEN + SCAN_TAG_LEN;
 pub const MIN_ANNOUNCEMENT_LEN: usize = PORTAL_RECORD_LEN + OUTPUT_LEN;
 /// The largest amount an output carries: `2^96 - 1`.
 pub const MAX_AMOUNT: u128 = (1 << 96) - 1;
-/// Length of a channel key in bytes.
-pub const CHANNEL_KEY_LEN: usize = 32;
-/// Length of a lookup tag in bytes.
-pub const LOOKUP_TAG_LEN: usize = 8;
-/// Length of a tagged output in bytes.
-pub const TAGGED_OUTPUT_LEN: usize = LOOKUP_TAG_LEN + OUTPUT_LEN;
-/// Length of a re-key with one output; each further output adds
-/// [`OUTPUT_LEN`] bytes.
-pub const MIN_REKEY_LEN: usize = LOOKUP_TAG_LEN + MIN_ANNOUNCEMENT_LEN;
 
 /// The HKDF salt of every delivery derivation.
 pub const DELIVERY_SALT: &[u8] = b"curvy/mlkem1024/delivery/v1";
@@ -148,11 +107,6 @@ const LABEL_SCAN_TAG: &[u8] = b"scan-tag";
 const LABEL_OUTPUT_KEYS: &[u8] = b"output-keys";
 const LABEL_OUTPUT_KEYSTREAM: &[u8] = b"output-keystream";
 const LABEL_PORTAL_OWNER_BLINDING: &[u8] = b"portal-owner-blinding";
-const LABEL_CHANNEL_KEY: &[u8] = b"channel-key";
-const LABEL_CHANNEL_REKEY: &[u8] = b"channel-rekey";
-const LABEL_SELF_CHANNEL_KEY: &[u8] = b"self-channel-key";
-const LABEL_CHANNEL_LOOKUP_TAG: &[u8] = b"channel-lookup-tag";
-const LABEL_CHANNEL_OUTPUT_KEYS: &[u8] = b"channel-output-keys";
 
 const AMOUNT_LEN: usize = 12;
 const BLINDED_VALUE_LEN: usize = 30;
@@ -364,7 +318,6 @@ impl DecapsulationKey {
 pub struct MlKem1024ViewKey {
     decapsulation_key: Box<DecapsulationKey>,
     view_public_key: MlKem1024ViewPublicKey,
-    self_channel_key: ChannelKey,
     #[cfg(feature = "mlkem-fast-scan")]
     fast_scan: Option<fast_scan::FastScanKey>,
 }
@@ -393,7 +346,6 @@ impl MlKem1024ViewKey {
         Self {
             decapsulation_key,
             view_public_key,
-            self_channel_key: ChannelKey::self_channel(view_key_seed),
             #[cfg(feature = "mlkem-fast-scan")]
             fast_scan: None,
         }
@@ -433,13 +385,6 @@ impl MlKem1024ViewKey {
     /// The view public key payers send to.
     pub fn view_public_key(&self) -> &MlKem1024ViewPublicKey {
         &self.view_public_key
-    }
-
-    /// The key of this view key's self channel, for the account's own
-    /// outputs: `HKDF(view_key_seed, "self-channel-key")`. Every holder of the
-    /// view key derives it.
-    pub fn self_channel_key(&self) -> &ChannelKey {
-        &self.self_channel_key
     }
 
     /// Scans one announcement. Returns `Ok(None)` when it is not addressed to
@@ -522,10 +467,13 @@ impl MlKem1024ViewKey {
 
     fn scan_parts(&self, parts: &AnnouncementParts<'_>) -> Option<ReceivedPayment> {
         let payment_secret = self.match_payment_secret(parts.kem_ciphertext, parts.scan_tag)?;
-        Some(ReceivedPayment {
-            outputs: open_outputs(&payment_secret, parts.outputs),
-            channel_key: ChannelKey::from_payment_secret(&payment_secret),
-        })
+        let outputs = parts
+            .outputs
+            .iter()
+            .enumerate()
+            .map(|(output_index, sealed)| open_output(&payment_secret, output_index, sealed))
+            .collect();
+        Some(ReceivedPayment { outputs })
     }
 
     /// Decapsulates, compares the scan tag in constant time, and returns the
@@ -656,25 +604,21 @@ impl fmt::Debug for ReceivedOutput {
     }
 }
 
-/// The outputs of an announcement or re-key addressed to the recipient, in
-/// output order, and the key of the channel it opens.
+/// The outputs of an announcement addressed to the scanning view key, in
+/// output order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReceivedPayment {
     /// The opened outputs.
     pub outputs: Vec<ReceivedOutput>,
-    /// The key of the payer's later tagged outputs and re-keys.
-    pub channel_key: ChannelKey,
 }
 
-/// What [`send_payment`] built: the announcement to post, the note secret of
-/// each output, in output order, and the key of the channel it opens.
+/// What [`send_payment`] built: the announcement to post and the note secret
+/// of each output, in output order.
 pub struct SentPayment {
     /// `kem_ciphertext ‖ scan_tag ‖ output_0 ‖ …`.
     pub announcement: Vec<u8>,
     /// The note secret of each output: 32 big-endian bytes, the first two zero.
     pub note_secrets: Vec<Zeroizing<[u8; 32]>>,
-    /// The key of later tagged outputs and re-keys to this recipient.
-    pub channel_key: ChannelKey,
 }
 
 impl fmt::Debug for SentPayment {
@@ -707,52 +651,29 @@ pub fn send_payment(
     recipient: &MlKem1024ViewPublicKey,
     outputs: &[PaymentOutput],
 ) -> Result<SentPayment, SendError> {
-    let mut announcement = Vec::with_capacity(PORTAL_RECORD_LEN + OUTPUT_LEN * outputs.len());
-    let (note_secrets, payment_secret) =
-        append_announcement(&mut announcement, recipient, outputs)?;
-    Ok(SentPayment {
-        announcement,
-        note_secrets,
-        channel_key: ChannelKey::from_payment_secret(&payment_secret),
-    })
-}
-
-/// Checks that a payment has outputs and that every amount is at most
-/// [`MAX_AMOUNT`].
-fn check_outputs(outputs: &[PaymentOutput]) -> Result<(), SendError> {
     if outputs.is_empty() {
         return Err(SendError::NoOutputs);
     }
     if let Some(output_index) = outputs.iter().position(|o| o.amount > MAX_AMOUNT) {
         return Err(SendError::AmountTooLarge { output_index });
     }
-    Ok(())
-}
-
-/// The note secrets of a payment's outputs, in output order.
-type NoteSecrets = Vec<Zeroizing<[u8; 32]>>;
-
-/// Encapsulates to `recipient` and appends `kem_ciphertext ‖ scan_tag ‖
-/// output_0 ‖ …` to `record`. Returns the note secrets and the payment secret.
-fn append_announcement(
-    record: &mut Vec<u8>,
-    recipient: &MlKem1024ViewPublicKey,
-    outputs: &[PaymentOutput],
-) -> Result<(NoteSecrets, Zeroizing<[u8; 32]>), SendError> {
-    check_outputs(outputs)?;
     let (kem_ciphertext, shared_secret) = encapsulate(recipient)?;
     let view_public_key_hash = recipient.hash();
     let payment_secret = payment_secret(&shared_secret, &view_public_key_hash, &kem_ciphertext);
 
-    record.extend_from_slice(&kem_ciphertext);
-    record.extend_from_slice(&scan_tag(&shared_secret, &view_public_key_hash));
+    let mut announcement = Vec::with_capacity(PORTAL_RECORD_LEN + OUTPUT_LEN * outputs.len());
+    announcement.extend_from_slice(&kem_ciphertext);
+    announcement.extend_from_slice(&scan_tag(&shared_secret, &view_public_key_hash));
     let mut note_secrets = Vec::with_capacity(outputs.len());
     for (output_index, output) in outputs.iter().enumerate() {
         let keys = OutputKeys::derive(&payment_secret, output_index);
-        record.extend_from_slice(&keys.seal(output));
+        announcement.extend_from_slice(&keys.seal(output));
         note_secrets.push(keys.note_secret);
     }
-    Ok((note_secrets, payment_secret))
+    Ok(SentPayment {
+        announcement,
+        note_secrets,
+    })
 }
 
 /// Encapsulates to `recipient` and builds a portal record. Returns the record
@@ -864,32 +785,14 @@ struct OutputKeys {
 }
 
 impl OutputKeys {
-    /// The keys of output `output_index` of an announcement.
     fn derive(payment_secret: &[u8; 32], output_index: usize) -> Self {
         let index = u32::try_from(output_index).expect("output index fits in 32 bits");
-        Self::expand(
+        let mut okm = Zeroizing::new([0_u8; 32 + BLINDED_VALUE_LEN]);
+        hkdf_into(
             payment_secret,
             &[LABEL_OUTPUT_KEYS, &[0], &index.to_be_bytes()],
-        )
-    }
-
-    /// The keys of the tagged output at `payment_index` of a channel.
-    fn derive_tagged(channel_key: &[u8; CHANNEL_KEY_LEN], payment_index: u32) -> Self {
-        Self::expand(
-            channel_key,
-            &[
-                LABEL_CHANNEL_OUTPUT_KEYS,
-                &[0],
-                &payment_index.to_be_bytes(),
-            ],
-        )
-    }
-
-    /// `HKDF(ikm, info)`: 32 bytes of output payload key, then 30 bytes of
-    /// note secret.
-    fn expand(ikm: &[u8], info_parts: &[&[u8]]) -> Self {
-        let mut okm = Zeroizing::new([0_u8; 32 + BLINDED_VALUE_LEN]);
-        hkdf_into(ikm, info_parts, &mut okm[..]);
+            &mut okm[..],
+        );
         let mut output_payload_key = Zeroizing::new([0_u8; 32]);
         output_payload_key.copy_from_slice(&okm[..32]);
         let mut note_secret = Zeroizing::new([0_u8; 32]);
@@ -919,30 +822,26 @@ impl OutputKeys {
         }
         sealed
     }
-
-    fn open(self, sealed: &[u8; OUTPUT_LEN]) -> ReceivedOutput {
-        let mut plain = Zeroizing::new(*sealed);
-        for (byte, key) in plain.iter_mut().zip(self.keystream().iter()) {
-            *byte ^= key;
-        }
-        let mut amount = [0_u8; 16];
-        amount[16 - AMOUNT_LEN..].copy_from_slice(&plain[..AMOUNT_LEN]);
-        let token_id = u32::from_be_bytes(plain[AMOUNT_LEN..].try_into().expect("4 bytes"));
-        ReceivedOutput {
-            amount: u128::from_be_bytes(amount),
-            token_id,
-            note_secret: self.note_secret,
-        }
-    }
 }
 
-/// Opens the outputs of an announcement under its payment secret.
-fn open_outputs(payment_secret: &[u8; 32], outputs: &[[u8; OUTPUT_LEN]]) -> Vec<ReceivedOutput> {
-    outputs
-        .iter()
-        .enumerate()
-        .map(|(output_index, sealed)| OutputKeys::derive(payment_secret, output_index).open(sealed))
-        .collect()
+fn open_output(
+    payment_secret: &[u8; 32],
+    output_index: usize,
+    sealed: &[u8; OUTPUT_LEN],
+) -> ReceivedOutput {
+    let keys = OutputKeys::derive(payment_secret, output_index);
+    let mut plain = Zeroizing::new(*sealed);
+    for (byte, key) in plain.iter_mut().zip(keys.keystream().iter()) {
+        *byte ^= key;
+    }
+    let mut amount = [0_u8; 16];
+    amount[16 - AMOUNT_LEN..].copy_from_slice(&plain[..AMOUNT_LEN]);
+    let token_id = u32::from_be_bytes(plain[AMOUNT_LEN..].try_into().expect("4 bytes"));
+    ReceivedOutput {
+        amount: u128::from_be_bytes(amount),
+        token_id,
+        note_secret: keys.note_secret,
+    }
 }
 
 fn sha3_256(parts: &[&[u8]]) -> [u8; 32] {

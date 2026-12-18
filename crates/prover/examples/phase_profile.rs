@@ -10,7 +10,6 @@
 //! Prints one JSON line for the load, one per proof (after one warm-up), and
 //! a summary with each phase's median. Phase names are documented on
 //! `curvy_prover::phase_timing`; nested phases are included in their parents.
-#![allow(deprecated)]
 
 use std::{collections::BTreeMap, error::Error, fs, time::Instant};
 

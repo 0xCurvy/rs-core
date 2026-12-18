@@ -7,13 +7,12 @@
 use std::io::{Cursor, Read, Seek, SeekFrom};
 
 use ark_bn254::Fr;
-use ark_ff::{BigInt, PrimeField};
+use ark_ff::{BigInteger256, PrimeField};
 use byteorder::{LittleEndian, ReadBytesExt};
 use thiserror::Error;
 
 const WTNS_VERSION: u32 = 2;
-/// Bytes per scalar: BN254 and BLS12-381 scalars both fit in 32.
-const FIELD_BYTES: usize = 32;
+const BN254_FIELD_BYTES: usize = 32;
 
 #[derive(Debug, Error)]
 pub enum WtnsError {
@@ -31,24 +30,15 @@ pub enum WtnsError {
     DuplicateSection(u32),
     #[error("witness section exceeds the artifact length")]
     SectionOutOfBounds,
-    #[error("witness field modulus does not match the proving curve's scalar field")]
+    #[error("witness field modulus does not match BN254")]
     WrongField,
-    #[error("witness element {0} is not a canonical scalar")]
+    #[error("witness element {0} is not a canonical BN254 scalar")]
     NonCanonicalField(usize),
 }
 
-/// Decode a complete snarkjs BN254 witness assignment, including the leading
-/// constant signal at index zero.
-#[deprecated(
-    note = "BN254 is removed in a future release; use `curvy_prover::bls12_381::read_wtns`"
-)]
+/// Decode a complete snarkjs witness assignment, including the leading constant
+/// signal at index zero.
 pub fn read_wtns(bytes: &[u8]) -> Result<Vec<Fr>, WtnsError> {
-    read_wtns_for::<Fr>(bytes)
-}
-
-/// [`read_wtns`] for a witness over the scalar field `F`, whose modulus the
-/// header must name.
-pub fn read_wtns_for<F: PrimeField<BigInt = BigInt<4>>>(bytes: &[u8]) -> Result<Vec<F>, WtnsError> {
     let mut reader = Cursor::new(bytes);
     let mut magic = [0_u8; 4];
     reader.read_exact(&mut magic)?;
@@ -81,7 +71,7 @@ pub fn read_wtns_for<F: PrimeField<BigInt = BigInt<4>>>(bytes: &[u8]) -> Result<
                     return Err(WtnsError::DuplicateSection(section_id));
                 }
                 let n8 = reader.read_u32::<LittleEndian>()? as usize;
-                if n8 != FIELD_BYTES {
+                if n8 != BN254_FIELD_BYTES {
                     return Err(WtnsError::WrongField);
                 }
                 let expected_header_size = 8_u64
@@ -91,7 +81,7 @@ pub fn read_wtns_for<F: PrimeField<BigInt = BigInt<4>>>(bytes: &[u8]) -> Result<
                     return Err(WtnsError::InvalidHeader);
                 }
                 let modulus = read_big_integer(&mut reader)?;
-                if modulus != F::MODULUS {
+                if modulus != Fr::MODULUS {
                     return Err(WtnsError::WrongField);
                 }
                 let count = reader.read_u32::<LittleEndian>()? as usize;
@@ -124,13 +114,13 @@ pub fn read_wtns_for<F: PrimeField<BigInt = BigInt<4>>>(bytes: &[u8]) -> Result<
     let mut assignment = Vec::with_capacity(count);
     for index in 0..count {
         let value = read_big_integer(&mut reader)?;
-        assignment.push(F::from_bigint(value).ok_or(WtnsError::NonCanonicalField(index))?);
+        assignment.push(Fr::from_bigint(value).ok_or(WtnsError::NonCanonicalField(index))?);
     }
     Ok(assignment)
 }
 
-fn read_big_integer<R: Read>(reader: &mut R) -> Result<BigInt<4>, std::io::Error> {
-    Ok(BigInt::new([
+fn read_big_integer<R: Read>(reader: &mut R) -> Result<BigInteger256, std::io::Error> {
+    Ok(BigInteger256::new([
         reader.read_u64::<LittleEndian>()?,
         reader.read_u64::<LittleEndian>()?,
         reader.read_u64::<LittleEndian>()?,

@@ -2,12 +2,11 @@ use std::env;
 use std::error::Error;
 use std::ffi::OsString;
 use std::fs::{self, File};
-use std::io::{BufReader, Read, Take, Write};
+use std::io::{BufReader, Read, Take};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use ark_bn254::Bn254;
-use curvy_prover::ResidentGroth16Prover;
+use curvy_prover::ResidentProver;
 
 const DEFAULT_THREADS: usize = 1;
 const MAX_THREADS: usize = 64;
@@ -28,11 +27,6 @@ struct Arguments {
 
 fn main() -> Result<(), Box<dyn Error>> {
     let arguments = parse_arguments()?;
-    // A closed stderr does not stop the proof.
-    let _ = writeln!(
-        std::io::stderr(),
-        "warning: BN254 is deprecated and is removed in a future release"
-    );
     let rayon_threads = configure_rayon()?;
 
     let load_started = Instant::now();
@@ -52,7 +46,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let artifact_load = load_started.elapsed();
 
     let initialization_started = Instant::now();
-    let prover = ResidentGroth16Prover::<Bn254>::from_artifacts_reader_with_limits(
+    let prover = ResidentProver::from_artifacts_reader_with_limits(
         &mut zkey,
         &arguments.zkey_sha256,
         &graph,

@@ -1,5 +1,4 @@
 #![no_main]
-#![allow(deprecated)]
 use std::io::Cursor;
 use std::sync::LazyLock;
 use curvy_prover::artifacts::manifest::ZkeyChunkManifest;

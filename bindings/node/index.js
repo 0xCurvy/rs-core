@@ -28,28 +28,21 @@ if (existsSync(local)) {
 if (binding.rsCoreVersion() !== version) {
   throw new Error("rs-core native binary version mismatch; rebuild or reinstall dependencies");
 }
-const { ResidentProver, Bls12381ResidentProver } = binding;
+const { ResidentProver } = binding;
 // Explicit resource management: `await using` waits for close() to release
 // the key; `using` starts the same release without waiting for it.
-for (const Prover of [ResidentProver, Bls12381ResidentProver]) {
-  if (typeof Symbol.asyncDispose === "symbol") {
-    Prover.prototype[Symbol.asyncDispose] = function asyncDispose() {
-      return this.close();
-    };
-  }
-  if (typeof Symbol.dispose === "symbol") {
-    Prover.prototype[Symbol.dispose] = function dispose() {
-      void this.close();
-    };
-  }
+if (typeof Symbol.asyncDispose === "symbol") {
+  ResidentProver.prototype[Symbol.asyncDispose] = function asyncDispose() {
+    return this.close();
+  };
+}
+if (typeof Symbol.dispose === "symbol") {
+  ResidentProver.prototype[Symbol.dispose] = function dispose() {
+    void this.close();
+  };
 }
 module.exports = binding;
 module.exports.ResidentProver = ResidentProver;
 module.exports.IndexedMerkleTree = binding.IndexedMerkleTree;
 module.exports.NotesFrontier = binding.NotesFrontier;
-module.exports.Bls12381ResidentProver = Bls12381ResidentProver;
-module.exports.Bls12381IndexedMerkleTree = binding.Bls12381IndexedMerkleTree;
-module.exports.Bls12381NotesFrontier = binding.Bls12381NotesFrontier;
-module.exports.bls12381BindCalldata = binding.bls12381BindCalldata;
-module.exports.bls12381BindCalldataPacked = binding.bls12381BindCalldataPacked;
 module.exports.rsCoreVersion = binding.rsCoreVersion;

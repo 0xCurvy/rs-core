@@ -1,5 +1,4 @@
 //! Cross-checks Rust crypto primitives against the SDK's reference libraries.
-#![allow(deprecated)]
 
 use std::str::FromStr;
 

@@ -1,5 +1,4 @@
 #![no_main]
-#![allow(deprecated)]
 use std::sync::{LazyLock, Mutex, PoisonError};
 use curvy_witness::{Limits, WitnessGraph, WitnessWorkspace, sage::SageGraph};
 use libfuzzer_sys::fuzz_target;

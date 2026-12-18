@@ -1,7 +1,7 @@
 import http from 'node:http';
 import { createReadStream } from 'node:fs';
 import { readFile, stat, realpath } from 'node:fs/promises';
-import { basename, dirname, extname, resolve, sep } from 'node:path';
+import { dirname, extname, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const port = Number(process.env.PORT || 8127);
@@ -11,28 +11,15 @@ const cases = artifactFile ? JSON.parse(await readFile(artifactFile, 'utf8')) : 
 // SPARROW pages.
 const artifacts = new Map(cases.flatMap(c => [[c.zkeyUrl, c.zkeyPath], [c.graphUrl, c.graphPath],
   ...(c.manifestUrl ? [[c.manifestUrl, c.manifestPath]] : [])]));
-// The pages always import the prover and the core module from these URLs.
-// CURVY_BROWSER_PKG_WEB and CURVY_BROWSER_PKG_WEB_THREADS serve a prover package
-// directory built elsewhere (scripts/build.sh wasm-* with CURVY_WASM_OUT_DIR) in
-// place of crates/prover/pkg-web*, and CURVY_BROWSER_CORE_PKG_WEB and
-// CURVY_BROWSER_CORE_PKG_WEB_THREADS the core module's. A core directory not named
-// is the `wasm/` sibling of the prover directory that is, when that one is laid
-// out as `<out>/prover/pkg-*`.
-const packageDirectory = (proverVariable, coreVariable, name) => {
-  if (process.env[coreVariable]) return process.env[coreVariable];
-  const prover = process.env[proverVariable];
-  if (prover && basename(dirname(resolve(prover))) === 'prover') return resolve(prover, '../../wasm', name);
-  return resolve(root, 'crates/wasm', name);
-};
+// The page always imports the prover from these URLs. CURVY_BROWSER_PKG_WEB and
+// CURVY_BROWSER_PKG_WEB_THREADS serve a prover package directory built
+// elsewhere (scripts/build.sh wasm-* with CURVY_WASM_OUT_DIR) in their place.
 const sources = await Promise.all([
   ['/crates/prover/pkg-web/', process.env.CURVY_BROWSER_PKG_WEB || resolve(root, 'crates/prover/pkg-web')],
   ['/crates/prover/pkg-web-threads/', process.env.CURVY_BROWSER_PKG_WEB_THREADS || resolve(root, 'crates/prover/pkg-web-threads')],
-  ['/crates/wasm/pkg-web/', packageDirectory('CURVY_BROWSER_PKG_WEB', 'CURVY_BROWSER_CORE_PKG_WEB', 'pkg-web')],
-  ['/crates/wasm/pkg-web-threads/', packageDirectory('CURVY_BROWSER_PKG_WEB_THREADS', 'CURVY_BROWSER_CORE_PKG_WEB_THREADS', 'pkg-web-threads')],
   ['/tools/browser/', resolve(root, 'tools/browser')],
   ['/crates/prover/testdata/', resolve(root, 'crates/prover/testdata')],
   ['/crates/prover/js/', resolve(root, 'crates/prover/js')],
-  ['/crates/core/testdata/', resolve(root, 'crates/core/testdata')],
 ].map(async ([prefix, dir]) => [prefix, await realpath(resolve(dir)).catch(() => resolve(dir))]));
 const types = {'.html':'text/html', '.js':'text/javascript', '.mjs':'text/javascript', '.wasm':'application/wasm', '.json':'application/json'};
 export const server = http.createServer(async (request, response) => {
@@ -49,7 +36,6 @@ export const server = http.createServer(async (request, response) => {
     // wasm-bindgen-rayon imports its package directory. Bundlers resolve this
     // through package.json; direct web serving needs the equivalent entry URL.
     if (pathname === '/crates/prover/pkg-web-threads/') pathname += 'curvy_prover.js';
-    if (pathname === '/crates/wasm/pkg-web-threads/') pathname += 'curvy_wasm.js';
     if (pathname === '/benchmark/config.json') {
       response.setHeader('Content-Type', 'application/json');
       response.end(JSON.stringify(cases.map(({zkeyPath, graphPath, manifestPath, ...config}) => config)));

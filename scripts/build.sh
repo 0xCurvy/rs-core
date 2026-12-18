@@ -11,8 +11,7 @@
 #   wasm-web-threads    threaded modules for browsers  crates/{wasm,prover}/pkg-web-threads
 #   all-portable        native, wasm-nodejs, wasm-web and wasm-bundler
 #   npm-web             the portable modules @0xcurvy/rs-core-wasm ships: wasm-web
-#                       with --sparrow --compact-zkey --bls12-381 (the `core` entry
-#                       carries the BLS12-381 exports), post-optimized
+#                       with --signet-v2 --compact-zkey, post-optimized
 #   npm-web-threads     the threaded modules it ships: wasm-web-threads with the
 #                       same options, post-optimized
 #   npm [--pack]        @0xcurvy/rs-core-wasm from npm-web and npm-web-threads:
@@ -28,9 +27,7 @@
 #                       CIRCUITS_DIR and PROVING_KEY_R1CS)
 #
 # The wasm-* targets take the options of scripts/lib/build-wasm.sh, for example
-# `scripts/build.sh wasm-web-threads --simd`. `--bls12-381` adds the BLS12-381
-# exports of the core module (`bls12381*` functions, `Bls12381*` classes) and the
-# BLS12-381 prover classes; without it the core module has no BLS12-381 export.
+# `scripts/build.sh wasm-web-threads --simd`.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -45,8 +42,8 @@ wasm() {
 
 # The options of the modules @0xcurvy/rs-core-wasm ships. CI proves and the
 # release workflow publishes exactly these builds (npm-web, npm-web-threads), and
-# scripts/lib/smoke-npm.mjs checks the packed tarball for every feature.
-npm_wasm_options=(--sparrow --compact-zkey --bls12-381)
+# scripts/lib/smoke-npm.mjs checks the packed tarball for both features.
+npm_wasm_options=(--signet-v2 --compact-zkey)
 
 native() {
   cargo build --locked --release \

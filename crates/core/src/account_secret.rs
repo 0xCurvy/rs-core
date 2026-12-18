@@ -25,11 +25,6 @@
 //! | passkey blob | AES-256-KW (RFC 3394) of the secret under the wrap key | 40 B |
 //! | account check id | `HKDF(secret, "account-check-id")` | 32 B |
 //! | ML-KEM-1024 view key seed | `HKDF(secret, "mlkem1024-view-key" ‖ 0x00 ‖ be32(key_version))` | 64 B (`d ‖ z`) |
-//! | spend secret | `HKDF(secret, "spend-secret")`, read as a big-endian integer | 30 B (240 bits) |
-//!
-//! The spend secret is returned as 32 big-endian bytes whose first two bytes are
-//! zero: a 240-bit value, below the BN254 and BLS12-381 scalar field moduli, so
-//! it is a field element of either without reduction. It has no key version.
 //!
 //! The recovery phrase is only an encoding of the secret bytes: no BIP-39 seed
 //! (PBKDF2), passphrase or BIP-32 derivation is involved, and only 24 English
@@ -71,10 +66,6 @@ const LABEL_ACCOUNT_SECRET: &[u8] = b"account-secret";
 const LABEL_PASSKEY_WRAP_KEY: &[u8] = b"passkey-wrap-key";
 const LABEL_ACCOUNT_CHECK_ID: &[u8] = b"account-check-id";
 const LABEL_MLKEM1024_VIEW_KEY: &[u8] = b"mlkem1024-view-key";
-const LABEL_SPEND_SECRET: &[u8] = b"spend-secret";
-
-/// Length of the spend secret's HKDF output: 240 bits.
-const SPEND_SECRET_HKDF_LEN: usize = 30;
 
 /// Where an account secret came from. The origin is public; the SDK records it
 /// at creation.
@@ -321,20 +312,6 @@ impl AccountSecret {
             &mut seed[..],
         );
         seed
-    }
-
-    /// The account's spend secret: 32 big-endian bytes whose first two bytes
-    /// are zero (a 240-bit field element). The recovery phrase restores it.
-    /// It is the spend credential of every note the account owns; the caller
-    /// must erase every copy after use.
-    pub fn spend_secret(&self) -> Zeroizing<[u8; 32]> {
-        let mut spend_secret = Zeroizing::new([0_u8; 32]);
-        hkdf_into(
-            &self.0[..],
-            &[LABEL_SPEND_SECRET],
-            &mut spend_secret[32 - SPEND_SECRET_HKDF_LEN..],
-        );
-        spend_secret
     }
 
     /// Hands out the secret bytes for a device copy. This is the only call

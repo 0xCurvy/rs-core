@@ -58,19 +58,19 @@
 use std::io::{BufReader, Cursor, Read};
 
 use ark_bn254::Fr;
-use ark_ff::BigInteger;
+use ark_ff::{BigInteger, Field, PrimeField, Zero};
 
 use crate::{
-    Artifact, CostMeter, GraphField, INVERSE_COST, InputMapping, LOAD_COST, Limits, NodeRecord,
-    Operation, WitnessError, authenticate, build_input_buffer, check_input_ranges,
-    constant_from_bytes, preflight_body_size, read_header, read_input_mappings, read_node_record,
+    Artifact, CostMeter, INVERSE_COST, InputMapping, LOAD_COST, Limits, NodeRecord, Operation,
+    WitnessError, authenticate, build_input_buffer, check_input_ranges, constant_from_bytes,
+    preflight_body_size, read_header, read_input_mappings, read_node_record,
     read_output_references, reserved_vec, verify_sha256,
 };
 use crate::{ZSTD_MAGIC, decompress_graph};
 
-// SAGE PreCompiled program, wire revision 1: `SAGEPC01` over BN254 and
-// `SAGEPB01` over BLS12-381 (`GraphField::SAGE_PROGRAM_MAGIC`). Cache
-// invalidation for compiler semantic changes is separate in `CACHE_VERSION`.
+// SAGE PreCompiled program, wire revision 1. Cache invalidation for compiler
+// semantic changes is deliberately separate in `CACHE_VERSION` below.
+const PROGRAM_MAGIC: &[u8; 8] = b"SAGEPC01";
 const PROGRAM_VERSION: u32 = 1;
 /// Version of the deterministic SAGE compiler output cached by hosts.
 ///
@@ -111,17 +111,15 @@ struct OutputWrite {
     signal: u32,
 }
 
-/// A graph over the field `F` compiled for slot-allocated evaluation.
+/// A graph compiled for slot-allocated evaluation.
 ///
 /// Construction cost is one extra pass over the wire bytes to compute liveness;
 /// after that the graph is immutable and evaluation allocates only the value slots
-/// and the assignment. [`SageGraph`] is the BN254 graph; with `bls12-381`,
-/// [`crate::bls12_381::SageGraph`] is the BLS12-381 one. A compiled program
-/// loads only as the field it was compiled for.
-pub struct FieldSageGraph<F: GraphField> {
+/// and the assignment.
+pub struct SageGraph {
     limits: Limits,
     instructions: Vec<Instruction>,
-    constants: Vec<F>,
+    constants: Vec<Fr>,
     outputs: Vec<OutputWrite>,
     input_mapping: Vec<InputMapping>,
     input_buffer_len: usize,
@@ -131,13 +129,7 @@ pub struct FieldSageGraph<F: GraphField> {
     source_graph_sha256: [u8; 32],
 }
 
-/// SAGE over a BN254 graph.
-#[deprecated(
-    note = "BN254 is removed in a future release; use `curvy_witness::bls12_381::SageGraph`"
-)]
-pub type SageGraph = FieldSageGraph<Fr>;
-
-impl<F: GraphField> FieldSageGraph<F> {
+impl SageGraph {
     /// Authenticate, decode, and compile an immutable graph artifact.
     ///
     /// Accepts exactly the artifacts [`WitnessGraph::from_bytes`](crate::WitnessGraph::from_bytes)
@@ -225,7 +217,7 @@ impl<F: GraphField> FieldSageGraph<F> {
     ///
     /// Produces the identical assignment to
     /// [`WitnessGraph::calculate_json`](crate::WitnessGraph::calculate_json).
-    pub fn calculate_json(&self, input_json: &str) -> Result<Vec<F>, WitnessError> {
+    pub fn calculate_json(&self, input_json: &str) -> Result<Vec<Fr>, WitnessError> {
         let mut values = zeroize::Zeroizing::new(Vec::new());
         let mut assignment = zeroize::Zeroizing::new(Vec::new());
         self.calculate_json_into(input_json, &mut values, &mut assignment)?;
@@ -237,8 +229,8 @@ impl<F: GraphField> FieldSageGraph<F> {
     pub fn with_witness_json<T>(
         &self,
         input_json: &str,
-        workspace: &mut crate::FieldWorkspace<F>,
-        consume: impl FnOnce(&[F]) -> T,
+        workspace: &mut crate::WitnessWorkspace,
+        consume: impl FnOnce(&[Fr]) -> T,
     ) -> Result<T, WitnessError> {
         let lease = crate::workspace::Lease(workspace);
         self.calculate_json_into(input_json, &mut lease.0.values, &mut lease.0.assignment)?;
@@ -248,8 +240,8 @@ impl<F: GraphField> FieldSageGraph<F> {
     fn calculate_json_into(
         &self,
         input_json: &str,
-        values: &mut Vec<F>,
-        assignment: &mut Vec<F>,
+        values: &mut Vec<Fr>,
+        assignment: &mut Vec<Fr>,
     ) -> Result<(), WitnessError> {
         let inputs = zeroize::Zeroizing::new(build_input_buffer(
             &self.input_mapping,
@@ -262,13 +254,13 @@ impl<F: GraphField> FieldSageGraph<F> {
             .map_err(|_| WitnessError::AllocationFailed {
                 section: "evaluation slots",
             })?;
-        values.resize(self.slots, F::zero());
+        values.resize(self.slots, Fr::zero());
         assignment
             .try_reserve(self.signal_count)
             .map_err(|_| WitnessError::AllocationFailed {
                 section: "witness assignment",
             })?;
-        assignment.resize(self.signal_count, F::zero());
+        assignment.resize(self.signal_count, Fr::zero());
         let mut output_index = 0_usize;
 
         for (index, instruction) in self.instructions.iter().copied().enumerate() {
@@ -278,7 +270,7 @@ impl<F: GraphField> FieldSageGraph<F> {
                 Kind::Constant => *slot(&self.constants, instruction.left, "constant")?,
                 Kind::Inverse => slot(values, instruction.left, "inverse source")?
                     .inverse()
-                    .unwrap_or_else(F::zero),
+                    .unwrap_or_else(Fr::zero),
                 Kind::Operation(operation) => {
                     let left = *slot(values, instruction.left, "left source")?;
                     let right = *slot(values, instruction.right, "right source")?;
@@ -307,7 +299,7 @@ impl<F: GraphField> FieldSageGraph<F> {
                 what: "output write",
             });
         }
-        if assignment.first().copied() != Some(F::one()) {
+        if assignment.first().copied() != Some(Fr::from(1_u64)) {
             return Err(WitnessError::InvalidAssignmentOne);
         }
         Ok(())
@@ -328,12 +320,12 @@ impl<F: GraphField> FieldSageGraph<F> {
     }
 }
 
-fn compile<F: GraphField>(
+fn compile(
     bytes: &[u8],
     limits: Limits,
     source_graph_sha256: [u8; 32],
-) -> Result<FieldSageGraph<F>, WitnessError> {
-    let (header, mut reader) = read_header::<F>(bytes, &limits)?;
+) -> Result<SageGraph, WitnessError> {
+    let (header, mut reader) = read_header(bytes, &limits)?;
 
     // Pass one: the last instruction that reads each node. A node nobody reads
     // keeps its own index, so its slot is released immediately after it is written.
@@ -381,7 +373,7 @@ fn compile<F: GraphField>(
     drop(signals);
 
     // Pass two: assign slots, recycling one as soon as its last reader has run.
-    let (_, mut reader) = read_header::<F>(bytes, &limits)?;
+    let (_, mut reader) = read_header(bytes, &limits)?;
     let mut instructions = reserved_vec("instructions", header.node_count)?;
     let mut constants = Vec::new();
     let mut node_slots = reserved_vec("node slots", header.node_count)?;
@@ -471,7 +463,7 @@ fn compile<F: GraphField>(
         ));
     }
 
-    Ok(FieldSageGraph {
+    Ok(SageGraph {
         limits,
         instructions,
         constants,
@@ -485,7 +477,7 @@ fn compile<F: GraphField>(
     })
 }
 
-fn encode_program<F: GraphField>(graph: &FieldSageGraph<F>) -> Result<Vec<u8>, WitnessError> {
+fn encode_program(graph: &SageGraph) -> Result<Vec<u8>, WitnessError> {
     let instruction_count = index_u32(graph.instructions.len(), "instruction count")?;
     let constant_count = index_u32(graph.constants.len(), "constant count")?;
     let output_count = index_u32(graph.outputs.len(), "output count")?;
@@ -510,7 +502,7 @@ fn encode_program<F: GraphField>(graph: &FieldSageGraph<F>) -> Result<Vec<u8>, W
         .map_err(|_| WitnessError::AllocationFailed {
             section: "compiled SAGE program",
         })?;
-    bytes.extend_from_slice(&F::SAGE_PROGRAM_MAGIC);
+    bytes.extend_from_slice(PROGRAM_MAGIC);
     bytes.extend_from_slice(&PROGRAM_VERSION.to_le_bytes());
     bytes.extend_from_slice(&(PROGRAM_HEADER_BYTES as u32).to_le_bytes());
     bytes.extend_from_slice(&graph.source_graph_sha256);
@@ -544,7 +536,7 @@ fn encode_program<F: GraphField>(graph: &FieldSageGraph<F>) -> Result<Vec<u8>, W
         let encoded = constant.into_bigint().to_bytes_le();
         if encoded.len() != PROGRAM_CONSTANT_BYTES {
             return Err(WitnessError::Invariant(
-                "scalar serialization changed width",
+                "BN254 scalar serialization changed width",
             ));
         }
         bytes.extend_from_slice(&encoded);
@@ -567,14 +559,14 @@ fn encode_program<F: GraphField>(graph: &FieldSageGraph<F>) -> Result<Vec<u8>, W
     Ok(bytes)
 }
 
-fn decode_program<F: GraphField, R: Read>(
+fn decode_program<R: Read>(
     source: R,
     declared_size: Option<usize>,
     expected_source_graph_sha256: &str,
     limits: Limits,
-) -> Result<FieldSageGraph<F>, WitnessError> {
+) -> Result<SageGraph, WitnessError> {
     let mut reader = ProgramReader::new(source);
-    if reader.array::<8>()? != F::SAGE_PROGRAM_MAGIC {
+    if reader.array::<8>()? != *PROGRAM_MAGIC {
         return Err(WitnessError::InvalidSageProgram("invalid header"));
     }
     if reader.u32()? != PROGRAM_VERSION || reader.u32()? as usize != PROGRAM_HEADER_BYTES {
@@ -751,7 +743,7 @@ fn decode_program<F: GraphField, R: Read>(
         return Err(WitnessError::InvalidSageProgram("trailing bytes"));
     }
 
-    Ok(FieldSageGraph {
+    Ok(SageGraph {
         limits,
         instructions,
         constants,
@@ -765,11 +757,11 @@ fn decode_program<F: GraphField, R: Read>(
     })
 }
 
-fn decode_compressed_program<F: GraphField>(
+fn decode_compressed_program(
     bytes: &[u8],
     expected_source_graph_sha256: &str,
     limits: Limits,
-) -> Result<FieldSageGraph<F>, WitnessError> {
+) -> Result<SageGraph, WitnessError> {
     use ruzstd::decoding::StreamingDecoder;
     use ruzstd::decoding::errors::FrameDecoderError;
 
@@ -974,11 +966,9 @@ fn slot_mut<'a, T>(
 }
 
 #[cfg(test)]
-#[allow(deprecated)]
 mod differential;
 
 #[cfg(test)]
-#[allow(deprecated)]
 mod tests {
     use super::{CACHE_VERSION, SageGraph};
     use crate::WitnessGraph;

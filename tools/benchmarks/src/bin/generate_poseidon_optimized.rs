@@ -1,60 +1,20 @@
 //! Regenerate the optimized Poseidon tables from curvy-core's canonical C/M
-//! parameters, one artifact per field. The output is deterministic; pass
-//! `--check` to make drift a failing CI check instead of rewriting the committed
-//! artifact.
-//!
-//! ```text
-//! generate_poseidon_optimized [--check] [--field bn254|bls12-381] [OUTPUT]
-//! ```
-//!
-//! | Argument | Meaning |
-//! |---|---|
-//! | `--check` | Compare the regenerated tables with the committed artifact and fail when they differ. |
-//! | `--field NAME` | Process one field. Without it every field is processed at its default path. |
-//! | `OUTPUT` | Artifact path to write or check; requires `--field`. |
-//!
+//! parameters. The output is deterministic; pass `--check` to make drift a
+//! failing CI check instead of rewriting the committed artifact.
 //! The algebraic construction follows the Poseidon efficient-implementation
-//! appendix. The BN254 tables were cross-checked against circomlibjs commit
-//! `48b3ab37013c5ed21e9ff8a80a5b010795c97094`, and the BLS12-381 tables against
-//! the curvy monorepo's `zk-circuits` `poseidon-constants-opt.json`, for every
-//! arity.
+//! appendix and was cross-checked against circomlibjs commit
+//! `48b3ab37013c5ed21e9ff8a80a5b010795c97094` for every arity.
 
 use std::{collections::BTreeMap, env, fs, path::PathBuf};
 
-use ark_ff::{BigInteger, PrimeField};
+use ark_bn254::Fr;
+use ark_ff::{BigInteger, Field, One, PrimeField, Zero};
+use curvy_core::field::fr_from_dec;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
-/// A field whose canonical Poseidon parameters have an optimized artifact.
-struct Profile {
-    name: &'static str,
-    /// Canonical constants JSON, compiled into the generator.
-    input: &'static str,
-    default_output: &'static str,
-    /// Encodes the optimized tables of `input`.
-    encode: fn(&str) -> Encoded,
-}
-
-/// A generated artifact and the number of arities it holds.
-struct Encoded {
-    bytes: Vec<u8>,
-    arities: usize,
-}
-
-const PROFILES: [Profile; 2] = [
-    Profile {
-        name: "bn254",
-        input: include_str!("../../../../crates/core/testdata/poseidon_constants.json"),
-        default_output: "crates/core/testdata/poseidon_constants_optimized.bin",
-        encode: encode_field::<ark_bn254::Fr>,
-    },
-    Profile {
-        name: "bls12-381",
-        input: include_str!("../../../../crates/core/testdata/poseidon_bls12_381_constants.json"),
-        default_output: "crates/core/testdata/poseidon_bls12_381_constants_optimized.bin",
-        encode: encode_field::<curvy_core::poseidon_bls12_381::Fr>,
-    },
-];
+const INPUT: &str = include_str!("../../../../crates/core/testdata/poseidon_constants.json");
+const DEFAULT_OUTPUT: &str = "crates/core/testdata/poseidon_constants_optimized.bin";
 
 #[derive(Deserialize)]
 struct SourceFile {
@@ -75,89 +35,31 @@ struct SourceArity {
     m: Vec<Vec<String>>,
 }
 
-struct OptimizedArity<F> {
+struct OptimizedArity {
     t: usize,
     n_rounds_p: usize,
-    c: Vec<F>,
-    m: Vec<Vec<F>>,
-    p: Vec<Vec<F>>,
-    s: Vec<F>,
+    c: Vec<Fr>,
+    m: Vec<Vec<Fr>>,
+    p: Vec<Vec<Fr>>,
+    s: Vec<Fr>,
 }
 
 fn main() {
     let mut check = false;
-    let mut field = None;
-    let mut output = None;
-    let mut arguments = env::args().skip(1);
-    while let Some(argument) = arguments.next() {
-        match argument.as_str() {
-            "--check" => check = true,
-            "--field" => field = Some(arguments.next().expect("--field requires a field name")),
-            option if option.starts_with('-') => panic!("unknown option {option}"),
-            _ if output.is_some() => panic!("more than one output path"),
-            _ => output = Some(PathBuf::from(argument)),
-        }
-    }
-
-    let selected = PROFILES
-        .iter()
-        .filter(|profile| field.as_deref().is_none_or(|name| name == profile.name))
-        .collect::<Vec<_>>();
-    assert!(
-        !selected.is_empty(),
-        "unknown field {:?}; expected one of {:?}",
-        field,
-        PROFILES.map(|profile| profile.name),
-    );
-    assert!(
-        output.is_none() || field.is_some(),
-        "an output path requires --field"
-    );
-
-    for profile in selected {
-        let encoded = (profile.encode)(profile.input);
-        let path = output
-            .clone()
-            .unwrap_or_else(|| PathBuf::from(profile.default_output));
-        if check {
-            let committed = fs::read(&path).unwrap_or_else(|error| {
-                panic!(
-                    "committed {} optimized constants {} must exist: {error}",
-                    profile.name,
-                    path.display()
-                )
-            });
-            assert!(
-                committed == encoded.bytes,
-                "optimized Poseidon tables for {} are stale: {}",
-                profile.name,
-                path.display(),
-            );
-            println!(
-                "{}: {} arities current in {}",
-                profile.name,
-                encoded.arities,
-                path.display()
-            );
+    let mut output = PathBuf::from(DEFAULT_OUTPUT);
+    for argument in env::args().skip(1) {
+        if argument == "--check" {
+            check = true;
         } else {
-            fs::write(&path, &encoded.bytes).expect("optimized constants must be writable");
-            println!(
-                "{}: wrote {} arities to {}",
-                profile.name,
-                encoded.arities,
-                path.display()
-            );
+            output = PathBuf::from(argument);
         }
     }
-}
 
-fn encode_field<F: PrimeField>(input: &str) -> Encoded {
-    let source: SourceFile = serde_json::from_str(input).expect("canonical constants must parse");
+    let source: SourceFile = serde_json::from_str(INPUT).expect("canonical constants must parse");
     assert_eq!(source.n_rounds_f, 8, "generator is specified for R_F=8");
     assert_eq!(
         source.field,
-        F::MODULUS.to_string(),
-        "canonical constants must be for the generator's field"
+        "21888242871839275222246405745257275088548364400416034343698204186575808495617"
     );
     let mut arities = source
         .arities
@@ -165,34 +67,32 @@ fn encode_field<F: PrimeField>(input: &str) -> Encoded {
         .map(|(arity, source)| {
             (
                 arity.parse::<usize>().expect("arity key must be numeric"),
-                optimize::<F>(source),
+                optimize(source),
             )
         })
         .collect::<Vec<_>>();
     arities.sort_by_key(|(arity, _)| *arity);
-    Encoded {
-        bytes: encode_tables(input, &arities),
-        arities: arities.len(),
+    let encoded = encode_tables(&arities);
+
+    if check {
+        let committed = fs::read(&output).expect("committed optimized constants must exist");
+        assert_eq!(committed, encoded, "optimized Poseidon tables are stale");
+    } else {
+        fs::write(&output, encoded).expect("optimized constants must be writable");
     }
 }
 
-/// Canonical decimal; a value at or above the modulus is rejected.
-fn field_element<F: PrimeField>(decimal: &str) -> F {
-    F::from_str(decimal)
-        .unwrap_or_else(|_| panic!("constant {decimal} is not a canonical field element"))
-}
-
-fn optimize<F: PrimeField>(source: SourceArity) -> OptimizedArity<F> {
+fn optimize(source: SourceArity) -> OptimizedArity {
     let t = source.t;
     let c = source
         .c
         .iter()
-        .map(|value| field_element::<F>(value))
+        .map(|value| fr_from_dec(value))
         .collect::<Vec<_>>();
     let canonical_m = source
         .m
         .iter()
-        .map(|row| row.iter().map(|value| field_element::<F>(value)).collect())
+        .map(|row| row.iter().map(|value| fr_from_dec(value)).collect())
         .collect::<Vec<Vec<_>>>();
     assert_eq!(c.len(), (8 + source.n_rounds_p) * t);
     assert_square(&canonical_m);
@@ -213,12 +113,12 @@ fn optimize<F: PrimeField>(source: SourceArity) -> OptimizedArity<F> {
     }
 }
 
-fn encode_tables<F: PrimeField>(input: &str, arities: &[(usize, OptimizedArity<F>)]) -> Vec<u8> {
+fn encode_tables(arities: &[(usize, OptimizedArity)]) -> Vec<u8> {
     let mut encoded = b"CPOS".to_vec();
     write_u32(&mut encoded, 1); // format version
     write_u32(&mut encoded, 8); // full rounds
     write_u32(&mut encoded, arities.len());
-    encoded.extend_from_slice(&Sha256::digest(input.as_bytes()));
+    encoded.extend_from_slice(&Sha256::digest(INPUT.as_bytes()));
 
     for (arity, params) in arities {
         assert_eq!(*arity + 1, params.t);
@@ -244,7 +144,7 @@ fn encode_tables<F: PrimeField>(input: &str, arities: &[(usize, OptimizedArity<F
     encoded
 }
 
-fn encode_fields<F: PrimeField>(values: &[F]) -> Vec<u8> {
+fn encode_fields(values: &[Fr]) -> Vec<u8> {
     let mut encoded = Vec::with_capacity(values.len() * 32);
     for value in values {
         let bytes = value.into_bigint().to_bytes_le();
@@ -254,7 +154,7 @@ fn encode_fields<F: PrimeField>(values: &[F]) -> Vec<u8> {
     encoded
 }
 
-fn encode_matrix<F: PrimeField>(matrix: &[Vec<F>]) -> Vec<u8> {
+fn encode_matrix(matrix: &[Vec<Fr>]) -> Vec<u8> {
     encode_fields(&matrix.iter().flatten().copied().collect::<Vec<_>>())
 }
 
@@ -266,12 +166,7 @@ fn write_u32(encoded: &mut Vec<u8>, value: usize) {
     );
 }
 
-fn fold_round_constants<F: PrimeField>(
-    t: usize,
-    partial_rounds: usize,
-    c: &[F],
-    m: &[Vec<F>],
-) -> Vec<F> {
+fn fold_round_constants(t: usize, partial_rounds: usize, c: &[Fr], m: &[Vec<Fr>]) -> Vec<Fr> {
     const HALF_FULL: usize = 4;
     let inverse = inverse(m);
     let mut folded = c[..t].to_vec();
@@ -288,7 +183,7 @@ fn fold_round_constants<F: PrimeField>(
     for round in (HALF_FULL..HALF_FULL + partial_rounds).rev() {
         let mut moved = row_vector_times_matrix(&accumulator, &inverse);
         partial_constants.push(moved[0]);
-        moved[0] = F::zero();
+        moved[0] = Fr::zero();
         for column in 0..t {
             accumulator[column] = moved[column] + c[round * t + column];
         }
@@ -306,10 +201,7 @@ fn fold_round_constants<F: PrimeField>(
     folded
 }
 
-fn derive_sparse_matrices<F: PrimeField>(
-    partial_rounds: usize,
-    m: &[Vec<F>],
-) -> (Vec<Vec<F>>, Vec<F>) {
+fn derive_sparse_matrices(partial_rounds: usize, m: &[Vec<Fr>]) -> (Vec<Vec<Fr>>, Vec<Fr>) {
     let mut dense = m.to_vec();
     let mut sparse_rounds = Vec::with_capacity(partial_rounds);
     for _ in 0..partial_rounds {
@@ -321,7 +213,7 @@ fn derive_sparse_matrices<F: PrimeField>(
     (dense, sparse)
 }
 
-fn factor_sparse<F: PrimeField>(matrix: &[Vec<F>]) -> (Vec<Vec<F>>, Vec<F>) {
+fn factor_sparse(matrix: &[Vec<Fr>]) -> (Vec<Vec<Fr>>, Vec<Fr>) {
     let t = matrix.len();
     let lower_right = (1..t)
         .map(|row| (1..t).map(|column| matrix[row][column]).collect())
@@ -329,8 +221,8 @@ fn factor_sparse<F: PrimeField>(matrix: &[Vec<F>]) -> (Vec<Vec<F>>, Vec<F>) {
     let first_column = (1..t).map(|row| matrix[row][0]).collect::<Vec<_>>();
     let adjusted_column = matrix_times_vector(&inverse(&lower_right), &first_column);
 
-    let mut factor = vec![vec![F::zero(); t]; t];
-    factor[0][0] = F::one();
+    let mut factor = vec![vec![Fr::zero(); t]; t];
+    factor[0][0] = Fr::one();
     for row in 1..t {
         for column in 1..t {
             factor[row][column] = matrix[row][column];
@@ -344,13 +236,13 @@ fn factor_sparse<F: PrimeField>(matrix: &[Vec<F>]) -> (Vec<Vec<F>>, Vec<F>) {
     (factor, sparse)
 }
 
-fn inverse<F: PrimeField>(matrix: &[Vec<F>]) -> Vec<Vec<F>> {
+fn inverse(matrix: &[Vec<Fr>]) -> Vec<Vec<Fr>> {
     assert_square(matrix);
     let n = matrix.len();
-    let mut augmented = vec![vec![F::zero(); 2 * n]; n];
+    let mut augmented = vec![vec![Fr::zero(); 2 * n]; n];
     for row in 0..n {
         augmented[row][..n].copy_from_slice(&matrix[row]);
-        augmented[row][n + row] = F::one();
+        augmented[row][n + row] = Fr::one();
     }
 
     for column in 0..n {
@@ -378,7 +270,7 @@ fn inverse<F: PrimeField>(matrix: &[Vec<F>]) -> Vec<Vec<F>> {
     augmented.into_iter().map(|row| row[n..].to_vec()).collect()
 }
 
-fn transpose<F: PrimeField>(matrix: &[Vec<F>]) -> Vec<Vec<F>> {
+fn transpose(matrix: &[Vec<Fr>]) -> Vec<Vec<Fr>> {
     assert_square(matrix);
     (0..matrix.len())
         .map(|row| {
@@ -389,36 +281,36 @@ fn transpose<F: PrimeField>(matrix: &[Vec<F>]) -> Vec<Vec<F>> {
         .collect()
 }
 
-fn row_vector_times_matrix<F: PrimeField>(vector: &[F], matrix: &[Vec<F>]) -> Vec<F> {
+fn row_vector_times_matrix(vector: &[Fr], matrix: &[Vec<Fr>]) -> Vec<Fr> {
     (0..vector.len())
         .map(|column| {
             vector
                 .iter()
                 .enumerate()
-                .fold(F::zero(), |sum, (row, value)| {
+                .fold(Fr::zero(), |sum, (row, value)| {
                     sum + *value * matrix[row][column]
                 })
         })
         .collect()
 }
 
-fn matrix_times_vector<F: PrimeField>(matrix: &[Vec<F>], vector: &[F]) -> Vec<F> {
+fn matrix_times_vector(matrix: &[Vec<Fr>], vector: &[Fr]) -> Vec<Fr> {
     matrix
         .iter()
         .map(|row| {
             row.iter()
                 .zip(vector)
-                .fold(F::zero(), |sum, (a, b)| sum + *a * b)
+                .fold(Fr::zero(), |sum, (a, b)| sum + *a * b)
         })
         .collect()
 }
 
-fn matrix_product<F: PrimeField>(left: &[Vec<F>], right: &[Vec<F>]) -> Vec<Vec<F>> {
+fn matrix_product(left: &[Vec<Fr>], right: &[Vec<Fr>]) -> Vec<Vec<Fr>> {
     (0..left.len())
         .map(|row| {
             (0..left.len())
                 .map(|column| {
-                    (0..left.len()).fold(F::zero(), |sum, inner| {
+                    (0..left.len()).fold(Fr::zero(), |sum, inner| {
                         sum + left[row][inner] * right[inner][column]
                     })
                 })
@@ -427,7 +319,7 @@ fn matrix_product<F: PrimeField>(left: &[Vec<F>], right: &[Vec<F>]) -> Vec<Vec<F
         .collect()
 }
 
-fn assert_square<F>(matrix: &[Vec<F>]) {
+fn assert_square(matrix: &[Vec<Fr>]) {
     assert!(!matrix.is_empty());
     assert!(matrix.iter().all(|row| row.len() == matrix.len()));
 }

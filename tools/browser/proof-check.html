@@ -63,25 +63,6 @@ async function checkFeatures(wasm, query) {
   }
   return features;
 }
-// `sparrow=1` and `bls12381=1` say the build has those features, as the npm-web
-// and npm-web-threads targets do, and `=0` that it does not. Either parameter
-// runs proof-suite.mjs: every class the build exports proves its curve's
-// fixture, and the proofs are returned for verification outside the browser.
-// Without them (the benchmark scenarios) the suite does not run.
-async function runProofSuite(wasm, query) {
-  if (query.has('scenario') || !(query.has('sparrow') || query.has('bls12381'))) return undefined;
-  const { runSuite } = await import('./proof-suite.mjs');
-  const enabled = name => query.get(name) === '1';
-  const cacheName = 'curvy-proof-suite';
-  await caches.delete(cacheName);
-  const suite = await runSuite(wasm, {
-    read: path => fetchBytes(`/crates/prover/testdata/${path}`),
-    cache: () => caches.open(cacheName),
-  }, { signetV2: enabled('signetV2'), compactZkey: enabled('compactZkey'),
-       sparrow: enabled('sparrow'), bls12381: enabled('bls12381') });
-  await caches.delete(cacheName);
-  return suite;
-}
 document.querySelector('#run').onclick = async () => {
   document.querySelector('#run').disabled = true;
   result.textContent = 'Running';
@@ -152,14 +133,12 @@ document.querySelector('#run').onclick = async () => {
     catch { rejected = true; }
     check(rejected, 'incorrect key pin was accepted');
     const features = await checkFeatures(wasm, query);
-    result.textContent = 'Running the proof suite';
-    const suite = await runProofSuite(wasm, query);
     const sorted = [...times].sort((a,b) => a-b);
     const report = { passed: true, mode, threads, crossOriginIsolated, userAgent: navigator.userAgent,
       scenario: query.get('scenario') || 'multiplier', selfVerified: true, publicSignals: publics,
       initMs, loadMs, fetchMs: loadMs - parseMs, parseMs, proofMs: times,
       wasmMemoryAfterParseBytes, wasmMemoryPeakBytes: memory.buffer.byteLength, medianMs: sorted[Math.floor(sorted.length / 2)],
-      p95Ms: sorted[Math.ceil(sorted.length * 0.95) - 1], ...features, ...(suite && { suite }),
+      p95Ms: sorted[Math.ceil(sorted.length * 0.95) - 1], ...features,
       ...(loadPhases && { phases: { load: loadPhases, proofs: proofPhases } }) };
     result.textContent = JSON.stringify(report, null, 2);
     result.dataset.state = 'passed';

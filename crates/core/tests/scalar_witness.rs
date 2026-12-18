@@ -1,5 +1,3 @@
-#![allow(deprecated)]
-
 use curvy_core::babyjubjub::{BabyJubPoint, BabyJubScalar};
 use curvy_core::eddsa::{ScalarSignature, ScalarSigningKey, verify_scalar_compat};
 use curvy_core::field::{Bn254Fr, Fr, fr_from_dec, fr_to_dec};
