@@ -1,6 +1,7 @@
 //! Golden-vector parity: the Rust Poseidon must reproduce `poseidon-lite@0.2.1`
 //! exactly for every fixture (all arities 1..=16, including zeros, sequential,
 //! random, and near-field-max inputs).
+#![allow(deprecated)]
 
 use curvy_core::field::fr_from_dec;
 use curvy_core::poseidon::poseidon;

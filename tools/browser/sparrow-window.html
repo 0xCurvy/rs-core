@@ -8,9 +8,10 @@
 <script type="module">
 // One-pass manifest SPARROW proofs at several fixed MSM window widths in one
 // page. Requires a `scripts/build.sh wasm-web[-threads] --sparrow` package
-// and a serve.mjs case with manifestUrl/manifestSha256. Widths are rotated per
+// (with `--bls12-381` for `curve=bls12-381`; the default curve is bn254) and a
+// serve.mjs case with manifestUrl/manifestSha256. Widths are rotated per
 // sample (and by `offset`) so every width sees each position equally often.
-import { proveManifestResponse, sha256Hex } from '/crates/prover/js/sparrow-cache-api.mjs';
+import { STREAMING_PROVER_CLASSES, proveManifestResponse, sha256Hex } from '/crates/prover/js/sparrow-cache-api.mjs';
 const query = new URLSearchParams(location.search);
 const result = document.querySelector('#result');
 const check = (condition, message) => { if (!condition) throw new Error(message); };
@@ -27,7 +28,10 @@ document.querySelector('#run').onclick = async () => {
     check(crossOriginIsolated, 'cross-origin isolation is required');
     const wasm = await import(`/crates/prover/pkg-web${mode === 'threaded' ? '-threads' : ''}/curvy_prover.js`);
     check((typeof wasm.initThreadPool === 'function') === (mode === 'threaded'), `${mode} mode loaded the wrong package build`);
-    check(typeof wasm.WasmStreamingProver === 'function', 'package was not built with --sparrow');
+    const curve = query.get('curve') || 'bn254';
+    check(Object.hasOwn(STREAMING_PROVER_CLASSES, curve), 'unknown curve');
+    const Streaming = wasm[STREAMING_PROVER_CLASSES[curve]];
+    check(typeof Streaming === 'function', `package was not built with --sparrow${curve === 'bn254' ? '' : ' --bls12-381'}`);
     const {memory} = await wasm.default();
     const threads = mode === 'threaded' ? Number(query.get('threads') || 4) : 1;
     if (mode === 'threaded') await wasm.initThreadPool(threads);
@@ -45,7 +49,7 @@ document.querySelector('#run').onclick = async () => {
     const inputJson = JSON.stringify(data.input);
     result.textContent = 'Compiling SAGE';
     const compileStarted = performance.now();
-    const compiler = wasm.WasmStreamingProver.fromSignetWithConfig(graph, data.graphSha256, data.zkeySha256, false, 13, chunkPoints);
+    const compiler = Streaming.fromSignetWithConfig(graph, data.graphSha256, data.zkeySha256, false, 13, chunkPoints);
     const program = compiler.compiledSageProgram();
     compiler.free();
     const compileMs = performance.now() - compileStarted;
@@ -53,7 +57,7 @@ document.querySelector('#run').onclick = async () => {
     // authenticated graph in this page.
     const programSha256 = await sha256Hex(program);
     const prove = async (width) => {
-      const prover = wasm.WasmStreamingProver.fromCompiledSageWithConfig(
+      const prover = Streaming.fromCompiledSageWithConfig(
         program, programSha256, data.graphSha256, data.zkeySha256, false, width, chunkPoints);
       try {
         const started = performance.now();
@@ -74,7 +78,7 @@ document.querySelector('#run').onclick = async () => {
         runs.push({sample, position: k, width, proofMs: await prove(width)});
       }
     }
-    const report = {passed: true, mode, threads, scenario: data.notes, crossOriginIsolated, userAgent: navigator.userAgent,
+    const report = {passed: true, mode, threads, curve, scenario: data.notes, crossOriginIsolated, userAgent: navigator.userAgent,
       chunkPoints, widths, samples, offset, compileMs, programBytes: program.byteLength, warmupMs, runs,
       wasmMemoryPeakBytes: memory.buffer.byteLength};
     result.textContent = JSON.stringify(report, null, 2);

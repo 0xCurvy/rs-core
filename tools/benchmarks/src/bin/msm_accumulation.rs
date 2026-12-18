@@ -8,6 +8,7 @@
 //!
 //! "Serial" is a one-worker Rayon pool with the non-`parallel` window policy:
 //! the resident window loop is the same code with or without the feature.
+#![allow(deprecated)]
 
 use std::{env, hint::black_box, time::Instant};
 
