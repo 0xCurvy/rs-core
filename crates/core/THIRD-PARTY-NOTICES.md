@@ -57,17 +57,6 @@ The Poseidon round constants and MDS matrices are parameters generated
 deterministically (Grain LFSR) from the Poseidon specification for the BN254
 scalar field.
 
-## ml-kem 0.3.7 (RustCrypto KEMs) - Apache-2.0 OR MIT, used here under MIT
-
-Copyright (c) 2024-2026 RustCrypto Developers
-
-<https://github.com/RustCrypto/KEMs>
-
-- `crates/core/src/mlkem_delivery/fast_scan.rs` - port of `ml-kem` 0.3.7's
-  ML-KEM-1024 K-PKE.Decrypt: the Barrett reduction, the base-case multiply
-  constants, `Compress` and `Decompress`, onto `module-lattice`'s public NTT
-  and Montgomery kernels
-
 ## ark-circom 0.6.0 (circom-compat) - MIT OR Apache-2.0, used here under MIT
 
 Copyright (c) 2021 Georgios Konstantopoulos

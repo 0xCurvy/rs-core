@@ -1,4 +1,3 @@
-import { readFileSync } from "node:fs";
 import * as core from "../../crates/wasm/pkg-node/curvy_wasm.js";
 
 const hex = (bytes) =>
@@ -137,51 +136,6 @@ report.account_secret_from_phrase_outcomes = JSON.stringify([
 ]);
 report.account_secret_english_words_by_prefix_ab = JSON.stringify(core.englishWordsByPrefix("ab"));
 report.account_secret_english_wordlist = JSON.stringify(core.englishWordlist());
-
-// ML-KEM-1024 delivery: view keys and scans of the committed vectors. The C ABI
-// returns scans as flat string arrays: [amount, tokenId, noteSecret, …] for one
-// announcement, [index, outputCount, amount, tokenId, noteSecret, …] for a page,
-// and [index, portalOwnerBlinding, …] for portal records.
-const delivery = JSON.parse(
-  readFileSync(new URL("../../crates/core/testdata/mlkem1024_delivery_vectors.json", import.meta.url), "utf8"),
-);
-const unhex = (text) => Uint8Array.from(text.match(/../g), (byte) => parseInt(byte, 16));
-const flatOutputs = (outputs) => outputs.flatMap((o) => [o.amount, String(o.tokenId), hex(o.noteSecret)]);
-const viewKey = core.MlKem1024ViewKey.fromViewKeySeed(unhex(delivery.viewKeys[0].viewKeySeed));
-report.mlkem1024_view_public_key_vector_key_0 = hex(viewKey.viewPublicKey());
-report.mlkem1024_view_public_key_hash_vector_key_0 = hex(viewKey.viewPublicKeyHash());
-report.mlkem1024_view_public_key_hash_of_vector_key_1 = hex(
-  core.mlkem1024ViewPublicKeyHash(unhex(delivery.viewKeys[1].viewPublicKey)),
-);
-const versionSecret = core.AccountSecret.fromPasskeyPrf(counting);
-const versioned = core.MlKem1024ViewKey.fromAccountSecret(versionSecret, 7);
-report.mlkem1024_view_public_key_hash_from_passkey_prf_0_to_31_version_7 = hex(versioned.viewPublicKeyHash());
-versioned.free();
-versionSecret.free();
-const announcements = delivery.payments.map((payment) => unhex(payment.announcement));
-report.mlkem1024_scan_announcement_vector_payments_key_0 = JSON.stringify(
-  announcements.map((announcement) => {
-    const found = viewKey.scanAnnouncement(announcement);
-    return found === undefined ? [] : flatOutputs(found.outputs);
-  }),
-);
-report.mlkem1024_scan_announcements_vector_page_key_0 = JSON.stringify(
-  viewKey
-    .scanAnnouncements([...announcements, new Uint8Array(10)])
-    .flatMap((match) => [String(match.index), String(match.outputs.length), ...flatOutputs(match.outputs)]),
-);
-report.mlkem1024_scan_portal_records_vector_page_key_0 = JSON.stringify(
-  viewKey
-    .scanPortalRecords(delivery.portalRecords.map((record) => unhex(record.portalRecord)))
-    .flatMap((match) => [String(match.index), hex(match.portalOwnerBlinding)]),
-);
-viewKey.setScanMode("fast");
-report.mlkem1024_scan_announcements_vector_page_key_0_fast = JSON.stringify(
-  viewKey
-    .scanAnnouncements([...announcements, new Uint8Array(10)])
-    .flatMap((match) => [String(match.index), String(match.outputs.length), ...flatOutputs(match.outputs)]),
-);
-viewKey.free();
 report.version = core.version();
 
 console.log(JSON.stringify(report));

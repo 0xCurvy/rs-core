@@ -5,7 +5,7 @@ use curvy_core::account_secret::{
 /// A key version is a JavaScript number and only an integer from 0 to
 /// `2 ** 32 - 1`. A `u32` parameter would wrap `2 ** 32` to 0 and truncate
 /// `1.5` to 1.
-pub(crate) fn key_version_from_js(value: &JsValue) -> Result<u32, JsError> {
+fn key_version_from_js(value: &JsValue) -> Result<u32, JsError> {
     match value.as_f64() {
         Some(value) if value.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(&value) => {
             Ok(value as u32)
@@ -44,7 +44,7 @@ export interface AccountSecretError extends Error {
 }
 "#;
 
-pub(crate) fn fixed_bytes<const N: usize>(
+fn fixed_bytes<const N: usize>(
     input: &js_sys::Uint8Array,
     what: &str,
 ) -> Result<Zeroizing<[u8; N]>, JsError> {
@@ -58,7 +58,7 @@ pub(crate) fn fixed_bytes<const N: usize>(
     Ok(bytes)
 }
 
-pub(crate) fn coded_error(message: &str, code: &str, fields: &[(&str, usize)]) -> JsValue {
+fn coded_error(message: &str, code: &str, fields: &[(&str, usize)]) -> JsValue {
     let error = js_sys::Error::new(message);
     let set = |key: &str, value: JsValue| {
         js_sys::Reflect::set(&error, &JsValue::from_str(key), &value)
@@ -110,7 +110,7 @@ fn created(secret: AccountSecret, origin: &SecretOrigin) -> JsValue {
 /// the Rust copies are erased, the JS copies belong to the caller.
 #[wasm_bindgen(js_name = AccountSecret)]
 pub struct WasmAccountSecret {
-    pub(crate) secret: AccountSecret,
+    secret: AccountSecret,
 }
 
 #[wasm_bindgen(js_class = AccountSecret)]

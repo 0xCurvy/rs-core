@@ -15,8 +15,7 @@ import xml.etree.ElementTree as ET
 ROOT = Path(__file__).resolve().parents[2]
 CASES = ['control', 'base_mul', 'reduce_wide', 'nonce_candidate', 'response',
          'sign_seed', 'sign_scalar', 'blake512', 'poseidon_secret', 'decimal',
-         'owner_hash_decimal', 'poseidon_vartime', 'mlkem_fast_filter',
-         'mlkem_fast_filter_secret']
+         'owner_hash_decimal', 'poseidon_vartime']
 
 
 def main():
@@ -24,17 +23,12 @@ def main():
     parser.add_argument('mode', choices=['dudect', 'timecop', 'phases'])
     parser.add_argument('--out', required=True, type=Path)
     parser.add_argument('--samples', type=int, default=200000)
-    parser.add_argument('--cases', nargs='+', choices=CASES,
-                        default=[case for case in CASES if case != 'poseidon_vartime'])
+    parser.add_argument('--cases', nargs='+', choices=CASES, default=CASES[:-1])
     parser.add_argument('--family', choices=['fixed-random', 'sparse-dense', 'both'], default='both')
     parser.add_argument('--allow-variable-time', nargs='*', choices=['poseidon_vartime', 'sign_scalar'], default=[])
     args = parser.parse_args()
     if not 30000 <= args.samples <= 100000000:
         parser.error('samples must be between 30000 and 100000000')
-    if args.mode == 'timecop':
-        # `mlkem_fast_filter` selects public records by input; `mlkem_fast_filter_secret`
-        # covers the same filter with every input tainted.
-        args.cases = [case for case in args.cases if case != 'mlkem_fast_filter']
     if args.mode == 'phases':
         args.cases = [case for case in args.cases if case in ['sign_seed', 'sign_scalar']]
         if not args.cases:
@@ -44,9 +38,6 @@ def main():
     if (out / 'validation.json').exists():
         parser.error('output already contains a validation report; use a fresh directory')
     env = dict(os.environ, CARGO_PROFILE_RELEASE_DEBUG='1')
-    if args.mode == 'timecop':
-        # Valgrind does not decode the Armv8 SHA3 instructions `keccak` selects at runtime.
-        env['RUSTFLAGS'] = (env.get('RUSTFLAGS', '') + ' --cfg keccak_backend="soft"').strip()
     target = Path(env.get('CARGO_TARGET_DIR', ROOT / 'target')).resolve()
     build = ['cargo', 'build', '--locked', '--release', '-p', 'curvy-leakage']
     binary = out / args.mode

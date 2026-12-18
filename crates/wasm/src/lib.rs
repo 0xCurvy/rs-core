@@ -31,7 +31,6 @@ use zeroize::Zeroizing;
 
 mod account_secret;
 mod bound;
-mod mlkem_delivery;
 mod signers;
 
 pub use bound::{WasmBoundPendingCommitment, WasmCalldataBinding, bind_calldata};

@@ -28,11 +28,7 @@ poseidon-optimized = []
 # by default - stock native + wasm builds are unchanged; wasm needs the
 # atomics/threads build (see curvy-wasm `wasm-threads`).
 parallel = ["dep:rayon"]
-leakage = ["mlkem-fast-scan"]
-# ML-KEM-1024 fast scan: `ScanMode::Fast` runs a constant-time K-PKE.Decrypt
-# filter and full decapsulation only when an announcement's scan tag matches.
-# Not a FIPS 203 algorithm; view keys start in `ScanMode::Conformant`.
-mlkem-fast-scan = ["dep:module-lattice", "dep:hybrid-array"]
+leakage = []
 
 [dependencies]
 crypto-bigint.workspace = true
@@ -54,18 +50,8 @@ serde_json.workspace = true
 sha2.workspace = true
 sha3.workspace = true
 zeroize.workspace = true
-libcrux-ml-kem.workspace = true
-module-lattice = { workspace = true, optional = true }
-hybrid-array = { workspace = true, optional = true }
-
-[target.'cfg(target_arch = "aarch64")'.dependencies]
-libcrux-ml-kem = { workspace = true, features = ["simd128"] }
-
-[target.'cfg(target_arch = "x86_64")'.dependencies]
-libcrux-ml-kem = { workspace = true, features = ["simd256"] }
 
 [dev-dependencies]
-ml-kem.workspace = true
 pso-poseidon.workspace = true
 serde.workspace = true
 serde_json.workspace = true

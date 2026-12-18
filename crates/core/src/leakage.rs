@@ -1,8 +1,6 @@
 //! Development-only operations for timing and secret-taint assessment.
 
-use crate::{
-    babyjubjub, blake512, eddsa, encoding, field, mlkem_delivery, poseidon, secret_arithmetic,
-};
+use crate::{babyjubjub, blake512, eddsa, encoding, field, poseidon, secret_arithmetic};
 use num_bigint::BigUint;
 use std::hint::black_box;
 use std::sync::OnceLock;
@@ -82,40 +80,7 @@ pub const CASES: &[&str] = &[
     "decimal",
     "owner_hash_decimal",
     "poseidon_vartime",
-    "mlkem_fast_filter",
-    "mlkem_fast_filter_secret",
 ];
-
-/// A view key in fast scan mode and 16 portal records: entries 0 and 2 are
-/// addressed to the key and pass the filter, the others are random bytes and
-/// do not. `input[0] & 0x0f` selects the record, so the fixed (0x42) and zero
-/// inputs take the passing records and the 0xff input a failing one.
-struct FastFilterFixture {
-    key: mlkem_delivery::MlKem1024ViewKey,
-    records: Vec<[u8; mlkem_delivery::PORTAL_RECORD_LEN]>,
-}
-
-fn fast_filter_fixture() -> &'static FastFilterFixture {
-    static FIXTURE: OnceLock<FastFilterFixture> = OnceLock::new();
-    FIXTURE.get_or_init(|| {
-        let mut key = mlkem_delivery::MlKem1024ViewKey::from_view_key_seed(&[0x5a; 64]);
-        key.set_scan_mode(mlkem_delivery::ScanMode::Fast);
-        let records = (0..16)
-            .map(|index| {
-                if index == 0 || index == 2 {
-                    mlkem_delivery::send_portal_record(key.view_public_key())
-                        .expect("system randomness")
-                        .portal_record
-                } else {
-                    let mut record = [0_u8; mlkem_delivery::PORTAL_RECORD_LEN];
-                    crate::account_secret::fill_random(&mut record).expect("system randomness");
-                    record
-                }
-            })
-            .collect();
-        FastFilterFixture { key, records }
-    })
-}
 
 pub fn check_poseidon_arities(input: &[u8; 32]) {
     let secret = field::fr_from_be_32_checked(input).unwrap();
@@ -197,25 +162,6 @@ pub fn run(case: usize, input: &[u8; 96]) -> [u8; 96] {
             let hash =
                 poseidon::poseidon_vartime(&[field::Fr::from(1_u8), field::Fr::from(2_u8), secret]);
             output[..32].copy_from_slice(&field::fr_to_be_32(&hash));
-            None
-        }
-        12 => {
-            let fixture = fast_filter_fixture();
-            // Loads every record first, so the selected record is cached alike
-            // in both classes.
-            let mut loaded = 0_u8;
-            for record in &fixture.records {
-                for byte in record.iter().step_by(32) {
-                    loaded ^= black_box(*byte);
-                }
-            }
-            black_box(loaded);
-            let record = &fixture.records[usize::from(input[0] & 0x0f)];
-            output[0] = u8::from(mlkem_delivery::leakage_fast_filter(&fixture.key, record));
-            None
-        }
-        13 => {
-            output[0] = u8::from(mlkem_delivery::leakage_fast_filter_from_seed(scalar));
             None
         }
         _ => panic!("unknown leakage case"),
