@@ -84,12 +84,15 @@ const accountSecrets = [
 ];
 const spendSecrets = [];
 for (const accountSecret of accountSecrets) {
-  const derived = await hkdf(unhex(accountSecret), LABELS.spendSecret, 30);
-  const spendSecretHex = `0000${hex(derived)}`;
-  const { pkHash, nullifierKey } = keys(toBigInt(unhex(spendSecretHex)));
+  const derived = await hkdf(unhex(accountSecret), LABELS.spendSecret, 32);
+  // The top two bits cleared: a 254-bit integer, which r may still be below.
+  derived[0] &= 0x3f;
+  const sk = toBigInt(derived) % R;
+  const { pkHash, nullifierKey } = keys(sk);
   spendSecrets.push({
     accountSecret,
-    spendSecret: spendSecretHex,
+    spendSecret: hex(derived),
+    sk: be32Hex(sk),
     pkHash: pkHash.toString(),
     nullifierKey: be32Hex(nullifierKey),
   });
@@ -159,7 +162,7 @@ const nullifiers = importedSpendSecrets.map((key, i) => {
 
 const out = {
   _comment:
-    "Hash note ownership vectors. domainTags: SHA-256(label) mod r over BN254, decimal. spendSecrets: 0x0000 || HKDF-SHA-256(accountSecret, salt labels.accountSalt, info labels.spendSecret, 30 bytes). pkHash = Poseidon(SK_DOMAIN, sk), nullifierKey = Poseidon(NK_DOMAIN, sk), ownerHash = Poseidon(OWNER_DOMAIN, pkHash, sharedSecret), noteId = Poseidon(NOTE_ID_DOMAIN, ownerHash, amount, token), nullifier = Poseidon(NULLIFIER_DOMAIN, nk, noteId), with circomlibjs 0.1.7 Poseidon (reference and optimized agree). deliveredNotes read sharedSecret from the note secrets of mlkem1024_delivery_vectors.json. Computed with WebCrypto, BigInt and circomlibjs by scripts/lib/hash-ownership-vectors.mjs. Field elements are decimal strings, except spendSecret and nullifierKey, which are 32-byte big-endian hex; byte strings are unprefixed lowercase hex.",
+    "Hash note ownership vectors. domainTags: SHA-256(label) mod r over BN254, decimal. spendSecrets: spendSecret = HKDF-SHA-256(accountSecret, salt labels.accountSalt, info labels.spendSecret, 32 bytes) with its top two bits cleared, sk = spendSecret mod r. pkHash = Poseidon(SK_DOMAIN, sk), nullifierKey = Poseidon(NK_DOMAIN, sk), ownerHash = Poseidon(OWNER_DOMAIN, pkHash, sharedSecret), noteId = Poseidon(NOTE_ID_DOMAIN, ownerHash, amount, token), nullifier = Poseidon(NULLIFIER_DOMAIN, nk, noteId), with circomlibjs 0.1.7 Poseidon (reference and optimized agree). deliveredNotes read sharedSecret from the note secrets of mlkem1024_delivery_vectors.json. Computed with WebCrypto, BigInt and circomlibjs by scripts/lib/hash-ownership-vectors.mjs. Field elements are decimal strings, except spendSecret, sk and nullifierKey, which are 32-byte big-endian hex; byte strings are unprefixed lowercase hex.",
   labels: LABELS,
   domainTags: Object.fromEntries(Object.entries(tags).map(([name, value]) => [name, value.toString()])),
   spendSecrets,

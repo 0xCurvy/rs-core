@@ -689,7 +689,7 @@ console.log("Calldata binding and bound pending-commitment vectors passed");
     same(hex(raw), vector.spendSecret, "AccountSecret.spendSecret");
     raw.fill(0);
     const spendSecret = wasm.SpendSecret.fromAccountSecret(account);
-    same(hex(spendSecret.toBytes()), vector.spendSecret, "SpendSecret.toBytes");
+    same(hex(spendSecret.toBytes()), vector.sk, "SpendSecret.toBytes");
     same(spendSecret.pkHash(), vector.pkHash, "pkHash");
     const nullifierKey = spendSecret.nullifierKey();
     same(hex(nullifierKey.toBytes()), vector.nullifierKey, "nullifierKey");

@@ -91,7 +91,7 @@ fn handles_and_functions_match_the_committed_vectors() {
             hex(&take_bytes(|out| unsafe {
                 curvy_spend_secret_to_bytes(spend_secret, out)
             })),
-            text(vector, "spendSecret")
+            text(vector, "sk")
         );
         assert_eq!(
             take_string(|out| unsafe { curvy_spend_secret_pk_hash(spend_secret, out) }),

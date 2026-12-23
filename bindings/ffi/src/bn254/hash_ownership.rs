@@ -13,7 +13,8 @@ use super::Bn254;
 use crate::abi::{CurvyBytes, CurvyStatus};
 use crate::ops;
 
-/// Builds the account's spend secret from an account secret handle.
+/// Builds the account's spend secret from an account secret handle: the 254-bit
+/// value `curvy_account_secret_spend_secret` writes, reduced modulo the BN254 order.
 /// # Safety
 /// `out` points to writable handle storage.
 #[deprecated(

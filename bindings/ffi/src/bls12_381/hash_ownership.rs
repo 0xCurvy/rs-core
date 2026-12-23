@@ -16,8 +16,8 @@ use crate::abi::{CurvyBytes, CurvyStatus};
 use crate::ops;
 
 /// Builds the account's spend secret from an account secret handle: the
-/// 240-bit value `curvy_account_secret_spend_secret` writes, which is the same
-/// for both curves, as a BLS12-381 field element.
+/// 254-bit value `curvy_account_secret_spend_secret` writes, as a BLS12-381
+/// field element.
 /// # Safety
 /// `out` points to writable handle storage.
 #[unsafe(no_mangle)]
