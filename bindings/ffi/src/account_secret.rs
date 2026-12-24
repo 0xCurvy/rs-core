@@ -356,10 +356,9 @@ pub unsafe extern "C" fn curvy_account_secret_mlkem1024_view_key_seed(
     })
 }
 
-/// Writes the account's 32-byte spend secret, big-endian with the first two
-/// bytes zero. It spends every note the account owns; `curvy_bytes_free`
-/// erases the output. `curvy_spend_secret_from_account_secret` keeps it behind a
-/// handle instead.
+/// Writes the account's 32-byte spend secret, a big-endian 254-bit value. It
+/// spends every note the account owns; `curvy_bytes_free` erases the output.
+/// `curvy_spend_secret_from_account_secret` keeps it behind a handle instead.
 /// # Safety
 /// `out` points to writable `CurvyBytes`. Free output with `curvy_bytes_free`.
 #[unsafe(no_mangle)]

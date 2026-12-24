@@ -25,12 +25,12 @@ candidates could break APIs from one candidate to the next.
 - `MlKem1024ViewKey::from_view_key_seed` and `MlKem1024ViewKey::from_account_secret` build a view key, erased on drop.
 - `MlKem1024ViewPublicKey`: the 1568-byte view public key, checked by `from_bytes`, with its SHA3-256 `hash`.
 - `send_payment` builds an announcement with 16-byte encrypted outputs (amount below 2^96, 4-byte token id) and returns the note secrets.
-- `send_portal_record` builds a 1576-byte portal record and returns the portal owner blinding.
+- `send_portal_record` builds a 1576-byte portal record and returns the portal owner blinding, a 254-bit value.
 - `MlKem1024ViewKey::scan_announcement`, `scan_announcements`, `scan_portal_record` and `scan_portal_records`.
 - `mlkem-fast-scan` feature: `ScanMode` and `MlKem1024ViewKey::set_scan_mode`; `ScanMode::Fast` decapsulates only announcements whose scan tag matches after K-PKE.Decrypt.
 - `@0xcurvy/rs-core-wasm`: the `MlKem1024ViewKey` class, `mlkem1024SendPayment`, `mlkem1024SendPortalRecord` and `mlkem1024ViewPublicKeyHash`, built with `mlkem-fast-scan`.
 - C ABI: `curvy_mlkem1024_*` functions and `CurvyMlKem1024ScanMode`.
-- `AccountSecret::spend_secret`: the 240-bit spend secret, HKDF label `spend-secret`.
+- `AccountSecret::spend_secret`: the 254-bit spend secret, HKDF label `spend-secret`.
 - `curvy_core::protocol::hash_ownership`: `SpendSecret` (`pk_hash`, `nullifier_key`), `NullifierKey` (`nullifier`), `owner_hash`, `note_id`, `domain_tag` and `domain_tags` over circomlib Poseidon, generic over the sealed `ProtocolField`.
 - `curvy_core::bls12_381::hash_ownership` (feature `poseidon-bls12-381`): the same items at the BLS12-381 scalar field.
 - `curvy_core::hash_ownership`: the same items at BN254.
@@ -44,6 +44,8 @@ candidates could break APIs from one candidate to the next.
 - C ABI: `curvy_bls12_381_spend_secret_*`, `curvy_bls12_381_nullifier_key_*` and `curvy_bls12_381_hash_ownership_*`, with their own handles.
 - C ABI: `curvy_mlkem1024_send_payment` writes the channel key to `out_channel_key`; announcement scans list each match's channel key.
 - Leakage cases `spend_secret`, `nullifier`, `delivered_note` and `channel_tagged_output`.
+- `curvy_core::bls12_381::v4` (feature `poseidon-bls12-381`): `build_withdrawal`, `build_aggregation` and `build_portal_recovery` build the inputs of the v4 circuits from a `SpendSecret`, with no signature, and return the calldata words and their binding.
+- `bls12_381::v4::aggregation_fee`, `delivery_hash` and `portal_recovery_words`: the fee note's amount, the word that binds an aggregation's ML-KEM deliveries, and the calldata words of a portal recovery.
 - `crates/signet/scripts/build-graph.sh` reads `CIRCOM_PRIME` (`bn128`, the default, or `bls12381`)
   and prints `prime=`. A `bls12381` graph needs a `curvy-signet-ir-builder` with `--prime`
   (circom-witness-rs 0.2.0 or later), which `ir-builder.pin` names.
