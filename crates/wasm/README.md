@@ -79,7 +79,7 @@ declarations name.
 | `bls12381BindCalldata` | the calldata binding; `[commitment, y, x]` |
 | `bls12381NewMeta`, `bls12381GetMeta`, `bls12381Send`, `bls12381Scan`, `bls12381ViewerScan`, `bls12381IsValidG1Point` | stealth addressing: secp256k1 spending keys, BLS12-381 G1 viewing and ephemeral keys |
 | `bls12381PaddingAnnouncement` | `[R, viewTag]` for a note that has no recipient, distributed as `bls12381Send`'s for a random recipient |
-| `Bls12381SpendSecret`, `Bls12381NullifierKey`, `bls12381HashOwnershipOwnerHash`, `bls12381HashOwnershipNoteId`, `bls12381HashOwnershipDeliveredNote`, `bls12381HashOwnershipDomainTags` | hash note ownership over the BLS12-381 scalar field |
+| `Bls12381SpendKey`, `Bls12381NullifierKey`, `bls12381HashOwnershipOwnerHash`, `bls12381HashOwnershipNoteId`, `bls12381HashOwnershipDeliveredNote`, `bls12381HashOwnershipDomainTags` | hash note ownership |
 
 The result classes `Bls12381NotesFrontierAppend`, `Bls12381NotesFrontierCompletedShard`,
 `Bls12381ShardedInclusionProof`, `Bls12381ShardedOwnedNoteWitness`,
@@ -116,8 +116,6 @@ ownership exports name the BLS12-381 export to use; the others name none.
 | `MerkleTree`, `OrderedMerkleTree`, `verifyMerkleProof` | `Bls12381MerkleTree`, `Bls12381OrderedMerkleTree`, `bls12381VerifyMerkleProof` |
 | `NotesFrontier`, `NotesFrontierAppend`, `NotesFrontierCompletedShard` | `Bls12381NotesFrontier`, `Bls12381NotesFrontierAppend`, `Bls12381NotesFrontierCompletedShard` |
 | `ShardedNotesTree`, `ShardedInclusionProof`, `ShardedOwnedNoteWitness` | `Bls12381ShardedNotesTree`, `Bls12381ShardedInclusionProof`, `Bls12381ShardedOwnedNoteWitness` |
-| `SpendSecret`, `NullifierKey` | `Bls12381SpendSecret`, `Bls12381NullifierKey` |
-| `hashOwnershipOwnerHash`, `hashOwnershipNoteId`, `hashOwnershipDeliveredNote`, `hashOwnershipDomainTags` | `bls12381HashOwnershipOwnerHash`, `bls12381HashOwnershipNoteId`, `bls12381HashOwnershipDeliveredNote`, `bls12381HashOwnershipDomainTags` |
 | `bindCalldata`, `CalldataBinding`, `BoundPendingCommitment` | `bls12381BindCalldata`, `Bls12381CalldataBinding`, `Bls12381BoundPendingCommitment` |
 | `new_meta`, `get_meta`, `send` | `bls12381NewMeta`, `bls12381GetMeta`, `bls12381Send` |
 | `scan`, `viewerScan` | `bls12381Scan`, `bls12381ViewerScan` |
@@ -240,8 +238,8 @@ profile mapping, storage and worker ownership, cleanup and integration checks.
 | `fromDeviceCopy(bytes)` | the secret from 32 bytes `exportForDeviceCopy()` returned |
 
 Instances have `phrase()`, `wrapForPasskey(prf)` (73-byte blob),
-`accountCheckId()` (public, 32 bytes), `mlkem1024ViewKeySeed(keyVersion)`,
-`spendSecret()` and `exportForDeviceCopy()`.
+`accountCheckId()` (public, 32 bytes), `mlkem1024ViewKeySeed(keyVersion)` and
+`exportForDeviceCopy()`.
 
 - The phrase is the BIP-39 English encoding of the secret bytes only. Input is
   trimmed, lowercased and split on any whitespace.
@@ -258,10 +256,6 @@ Instances have `phrase()`, `wrapForPasskey(prf)` (73-byte blob),
   `2 ** 32 - 1`; other values throw. Import it with WebCrypto
   `importKey("raw-seed", seed, "ML-KEM-1024", …)` or any FIPS 203 library that
   takes the 64-byte seed, then erase it.
-- `spendSecret()` returns the account's 32-byte spend secret (big-endian, a
-  254-bit value). It spends every note the account owns; erase it after use, or
-  keep it in WebAssembly memory with `Bls12381SpendSecret.fromAccountSecret`.
-  `SpendSecret.fromAccountSecret` reduces it modulo the smaller BN254 order.
 - `englishWordlist()` and `englishWordsByPrefix(prefix)` serve phrase entry.
 
 ## ML-KEM-1024 note delivery
@@ -334,36 +328,35 @@ channel key; `free()` erases it.
 
 ## Hash note ownership
 
-A note's owner is `pkHash`, a Poseidon hash of the account's spend secret.
+A note's owner is `pkHash`, a Poseidon hash of the account's spend key over the
+BLS12-381 scalar field. These calls need the feature `bls12-381`.
 
 | Call | Returns |
 |---|---|
-| `SpendSecret.fromAccountSecret(secret)` / `SpendSecret.fromBytes(bytes)` | the spend secret `sk`; `free()` erases it |
-| `spendSecret.toBytes()` | `sk` as 32 big-endian bytes, the private witness of a spend proof |
-| `spendSecret.pkHash()` | `pkHash = Poseidon(SK_DOMAIN, sk)` |
-| `spendSecret.nullifierKey()` | the `NullifierKey` `nk = Poseidon(NK_DOMAIN, sk)` |
-| `NullifierKey.fromBytes(bytes)` / `toBytes()` | imports / exports `nk`; `free()` erases it |
-| `nullifierKey.nullifier(noteId)` | `Poseidon(NULLIFIER_DOMAIN, nk, noteId)` |
-| `hashOwnershipOwnerHash(pkHash, sharedSecret)` | `Poseidon(OWNER_DOMAIN, pkHash, sharedSecret)` |
-| `hashOwnershipNoteId(ownerHash, amount, token)` | `Poseidon(NOTE_ID_DOMAIN, ownerHash, amount, token)` |
-| `hashOwnershipDeliveredNote(pkHash, noteSecret, amount, token)` | `{ sharedSecret, ownerHash, noteId }` of a delivered output |
-| `hashOwnershipDomainTags()` | `{ spendSecret, nullifierKey, owner, noteId, nullifier }` |
+| `Bls12381SpendKey.fromAccountSecret(secret)` | the spend key; `free()` erases it |
+| `spendKey.pkHash()` | `pkHash = Poseidon(OWNER_KEY, spendKey)` |
+| `spendKey.nullifierKey()` | the `Bls12381NullifierKey` `nk = Poseidon(NK, spendKey)`; `free()` erases it |
+| `nullifierKey.nullifier(noteId)` | `Poseidon(NULLIFIER, nk, noteId)` |
+| `bls12381HashOwnershipOwnerHash(pkHash, sharedSecret)` | `Poseidon(OWNER, pkHash, sharedSecret)` |
+| `bls12381HashOwnershipNoteId(ownerHash, amount, tokenId)` | `Poseidon(NOTE_ID, ownerHash, amount, token)` |
+| `bls12381HashOwnershipDeliveredNote(pkHash, noteSecret, amount, tokenId)` | `{ sharedSecret, ownerHash, noteId }` of a delivered output |
+| `bls12381HashOwnershipDomainTags()` | `{ spend, ownerKey, nullifierKey, owner, noteId, nullifier }` |
 
-- Field elements are canonical decimal strings below the BN254 order; key bytes
-  are canonical 32-byte big-endian field elements. Domain tags are
-  `SHA-256(label) mod r` of `curvy.owner.sk.v1`, `curvy.owner.nk.v1`,
-  `curvy.note.owner.v1`, `curvy.note.id.v1` and `curvy.note.nullifier.v1`.
-- `hashOwnershipDeliveredNote` reads `sharedSecret` from a delivery's 32-byte
-  note secret (the first two bytes zero) and takes `amount` as a decimal below
-  `2 ** 128` and `token` as the token's field element. A received output is a
-  note only when its `noteId` equals the note id on chain.
-- `nk` is viewing-key material: it recognizes the account's spent notes and
-  cannot spend. `sk` spends; keep it to the prover.
+- Field elements are canonical decimal strings below the BLS12-381 scalar modulus;
+  `sharedSecret` and `noteSecret` are 32-byte `Uint8Array`s, `tokenId` a number.
 - Errors carry a `code`: `"invalid-field-element"` (with `argument`),
-  `"invalid-note-secret"` or `"invalid-amount"`.
-- Over BLS12-381 (feature `bls12-381`) the calls are `Bls12381SpendSecret`,
-  `Bls12381NullifierKey` and `bls12381HashOwnership*`, with the same shapes and
-  error codes, field elements below the BLS12-381 scalar modulus, and a string
-  parameter that is not a primitive string refused. The BN254 calls above are
-  deprecated. An account's spend secret bytes are the same for both curves;
-  `pkHash`, `nk` and every hash are not.
+  `"invalid-note-secret"` or `"invalid-amount"`. A parameter of another type
+  throws an `Error` that names it.
+- The recovery phrase restores every key. No call returns `sk`, `spendKey` or
+  `nk`, and each is erased on drop.
+- `sk` is `HKDF(account_secret, "spend-secret")` with the top two bits cleared and
+  the salt `curvy/account/v1`.
+- `sharedSecret` is the 32-byte note secret of the note's delivery record, or a
+  portal record's owner blinding: a big-endian value below 2^254.
+- An amount is a decimal from 1 to 2^96 - 1, a token id a 32-bit integer. Other
+  inputs are refused.
+- Domain tags are `SHA-256(label) mod r` of `curvy.owner.spend.v1`,
+  `curvy.owner.pk.v1`, `curvy.owner.nk.v1`, `curvy.note.owner.v1`,
+  `curvy.note.id.v1` and `curvy.note.nullifier.v1`.
+- `nk` recognizes the account's spent notes and cannot spend.
+- A received output is a note only when its `noteId` equals the note id on chain.

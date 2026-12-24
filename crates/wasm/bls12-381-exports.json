@@ -30,13 +30,7 @@
     "CalldataBinding": "Bls12381CalldataBinding",
     "BoundPendingCommitment": "Bls12381BoundPendingCommitment",
     "SeedSigner": "Bls12381SeedSigner",
-    "ScalarSigner": "Bls12381ScalarSigner",
-    "SpendSecret": "Bls12381SpendSecret",
-    "NullifierKey": "Bls12381NullifierKey",
-    "hashOwnershipDomainTags": "bls12381HashOwnershipDomainTags",
-    "hashOwnershipOwnerHash": "bls12381HashOwnershipOwnerHash",
-    "hashOwnershipNoteId": "bls12381HashOwnershipNoteId",
-    "hashOwnershipDeliveredNote": "bls12381HashOwnershipDeliveredNote"
+    "ScalarSigner": "Bls12381ScalarSigner"
   },
   "withoutCounterpart": ["ephemeralPubKey", "ephemeralPubKeyBytes"],
   "shared": [
@@ -65,6 +59,12 @@
     "bls12381SharedSecret",
     "bls12381EncodeEphemeralKey",
     "bls12381DecodeEphemeralKey",
-    "bls12381PaddingAnnouncement"
+    "bls12381PaddingAnnouncement",
+    "Bls12381SpendKey",
+    "Bls12381NullifierKey",
+    "bls12381HashOwnershipDomainTags",
+    "bls12381HashOwnershipOwnerHash",
+    "bls12381HashOwnershipNoteId",
+    "bls12381HashOwnershipDeliveredNote"
   ]
 }
