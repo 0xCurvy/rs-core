@@ -21,7 +21,7 @@ use crate::registry::Registry;
 static SPEND_KEYS: Registry<Option<SpendKey>> = Registry::new();
 static NULLIFIER_KEYS: Registry<Option<NullifierKey>> = Registry::new();
 
-fn invalid_argument(message: impl Into<String>) -> CurvyStatus {
+pub(super) fn invalid_argument(message: impl Into<String>) -> CurvyStatus {
     set_last_error(message);
     CurvyStatus::InvalidArgument
 }
@@ -36,7 +36,10 @@ fn unknown_nullifier_key() -> CurvyStatus {
     CurvyStatus::InvalidHandle
 }
 
-fn with_spend_key(handle: u64, body: impl FnOnce(&SpendKey) -> CurvyStatus) -> CurvyStatus {
+pub(super) fn with_spend_key(
+    handle: u64,
+    body: impl FnOnce(&SpendKey) -> CurvyStatus,
+) -> CurvyStatus {
     SPEND_KEYS
         .with(handle, |key| match key.as_ref() {
             Some(key) => body(key),
@@ -49,7 +52,7 @@ fn with_spend_key(handle: u64, body: impl FnOnce(&SpendKey) -> CurvyStatus) -> C
 ///
 /// # Safety
 /// `ptr` is null or a NUL-terminated UTF-8 string.
-unsafe fn field_in(ptr: *const c_char, argument: &str) -> Result<Fr, CurvyStatus> {
+pub(super) unsafe fn field_in(ptr: *const c_char, argument: &str) -> Result<Fr, CurvyStatus> {
     let text = unsafe { str_in(ptr) }?;
     Bls12381Fr::try_from_dec(text)
         .map(Bls12381Fr::into_inner)
@@ -64,7 +67,7 @@ unsafe fn field_in(ptr: *const c_char, argument: &str) -> Result<Fr, CurvyStatus
 ///
 /// # Safety
 /// `ptr` is null or a NUL-terminated UTF-8 string.
-unsafe fn amount_in(ptr: *const c_char) -> Result<u128, CurvyStatus> {
+pub(super) unsafe fn amount_in(ptr: *const c_char) -> Result<u128, CurvyStatus> {
     let text = unsafe { str_in(ptr) }?;
     amount_from_dec(text).ok_or_else(|| invalid_argument(InvalidNote::Amount.to_string()))
 }
@@ -166,8 +169,8 @@ pub unsafe extern "C" fn curvy_bls12_381_nullifier_key_nullifier(
     })
 }
 
-/// Writes the six domain tags as a JSON array of decimal strings:
-/// `[spend, ownerKey, nullifierKey, owner, noteId, nullifier]`.
+/// Writes the domain tags as a JSON array of decimal strings:
+/// `[spend, ownerKey, nullifierKey, owner, noteId, nullifier, padding]`.
 /// # Safety
 /// `out` points to writable string-pointer storage. Free output with
 /// `curvy_string_free`.
@@ -185,6 +188,7 @@ pub unsafe extern "C" fn curvy_bls12_381_hash_ownership_domain_tags(
                 tags.owner,
                 tags.note_id,
                 tags.nullifier,
+                tags.padding,
             ]
             .iter()
             .map(fr_to_dec)

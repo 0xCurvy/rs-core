@@ -6,7 +6,7 @@ static const char *case_names[] = {
   "sign_seed", "sign_scalar", "blake512", "poseidon_secret", "decimal",
   "owner_hash_decimal", "poseidon_vartime", "mlkem_fast_filter",
   "mlkem_fast_filter_secret", "spend_key", "nullifier", "delivered_note",
-  "short_record", "jubjub_mul_secret"
+  "short_record", "spend_input", "jubjub_mul_secret"
 };
 extern void curvy_leakage_run(uint32_t operation, const uint8_t *input, uint8_t *output);
 
@@ -15,8 +15,8 @@ static void constrain_input(unsigned operation, uint8_t input[96]) {
   input[31] = (input[31] & 1) | 2;
   input[63] &= 0x7f;
   if (operation == 8 || operation == 11) input[0] &= 0x1f; /* Big-endian BN254 element. */
-  if (operation == 15 || operation == 16) input[0] &= 0x3f; /* Below 2^254. */
-  if (operation == 16) {
+  if (operation == 15 || operation == 16 || operation == 18) input[0] &= 0x3f; /* Below 2^254. */
+  if (operation == 16 || operation == 18) {
     /* A big-endian amount from 1 to 2^96 - 1. */
     for (unsigned j = 32; j < 36; j++) input[j] = 0;
     input[47] |= 1;

@@ -93,7 +93,11 @@ fn domain_tags_match() {
     let tags =
         strings_call(|out| unsafe { curvy_bls12_381_hash_ownership_domain_tags(out) }).unwrap();
     let names = ["SPEND", "OWNER_KEY", "NK", "OWNER", "NOTE_ID", "NULLIFIER"];
-    let expected = names.map(|name| field(&v["tags"][name], "value").to_owned());
+    let mut expected = names.map(|name| field(&v["tags"][name], "value")).to_vec();
+    let spends = json(include_str!(
+        "../../../crates/core/testdata/v4_spend_encoding.json"
+    ));
+    expected.push(field(&spends["tags"]["PADDING"], "value"));
     assert_eq!(tags, expected);
 }
 

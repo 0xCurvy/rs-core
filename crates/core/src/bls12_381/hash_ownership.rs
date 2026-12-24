@@ -77,6 +77,8 @@ pub const OWNER_DOMAIN_LABEL: &str = "curvy.note.owner.v1";
 pub const NOTE_ID_DOMAIN_LABEL: &str = "curvy.note.id.v1";
 /// Label of `NULLIFIER`, the domain tag of `nullifier`.
 pub const NULLIFIER_DOMAIN_LABEL: &str = "curvy.note.nullifier.v1";
+/// Label of `PADDING`, the domain tag of a padding slot's nullifier.
+pub const PADDING_DOMAIN_LABEL: &str = "curvy.note.padding.v1";
 
 /// The domain tag of `label`: `SHA-256(label)` read as a big-endian integer,
 /// reduced modulo the field order.
@@ -84,7 +86,7 @@ pub fn domain_tag(label: &str) -> Fr {
     Fr::from_be_bytes_mod_order(&Sha256::digest(label.as_bytes()))
 }
 
-/// The six domain tags, in table order.
+/// The domain tags, in table order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DomainTags {
     /// `SPEND`.
@@ -99,6 +101,8 @@ pub struct DomainTags {
     pub note_id: Fr,
     /// `NULLIFIER`.
     pub nullifier: Fr,
+    /// `PADDING`.
+    pub padding: Fr,
 }
 
 /// The domain tags.
@@ -110,6 +114,7 @@ pub fn domain_tags() -> &'static DomainTags {
         owner: domain_tag(OWNER_DOMAIN_LABEL),
         note_id: domain_tag(NOTE_ID_DOMAIN_LABEL),
         nullifier: domain_tag(NULLIFIER_DOMAIN_LABEL),
+        padding: domain_tag(PADDING_DOMAIN_LABEL),
     });
     &TAGS
 }
@@ -166,6 +171,16 @@ impl SpendKey {
         let inputs = Zeroizing::new([domain_tags().nullifier_key, *self.0]);
         NullifierKey(Box::new(Fr::poseidon(&inputs[..])))
     }
+
+    /// The key as the circuits take it.
+    pub(super) fn field(&self) -> &Fr {
+        &self.0
+    }
+
+    /// A second copy, erased on its own drop.
+    pub(super) fn duplicate(&self) -> Self {
+        Self(self.0.clone())
+    }
 }
 
 impl Zeroize for SpendKey {
@@ -202,6 +217,14 @@ impl NullifierKey {
         Fr::poseidon(&inputs[..])
     }
 
+    /// The nullifier of padding slot `slot` in the spend whose slot 0 has
+    /// `first_nullifier`: `Poseidon(PADDING, nk, first_nullifier, slot)`.
+    pub fn padding_nullifier(&self, first_nullifier: Fr, slot: u32) -> Fr {
+        let tag = domain_tags().padding;
+        let inputs = Zeroizing::new([tag, *self.0, first_nullifier, Fr::from(slot)]);
+        Fr::poseidon(&inputs[..])
+    }
+
     /// The key whose value is `scalar`, below r.
     #[cfg(feature = "leakage")]
     pub(crate) fn leakage_from_bytes(scalar: &[u8; 32]) -> Self {
@@ -232,8 +255,17 @@ impl fmt::Debug for NullifierKey {
 /// `ownerHash = Poseidon(OWNER, pkHash, sharedSecret)`. A portal's owner hash
 /// takes the portal owner blinding of its record as `shared_secret`.
 pub fn owner_hash(pk_hash: Fr, shared_secret: &[u8; 32]) -> Result<Fr, InvalidNote> {
-    let shared_secret = Zeroizing::new(shared_secret_field(shared_secret)?);
-    Ok(owner_hash_of(pk_hash, *shared_secret))
+    Ok(delivered_owner(pk_hash, shared_secret)?.1)
+}
+
+/// `sharedSecret` and `ownerHash`, from a note secret.
+pub(super) fn delivered_owner(
+    pk_hash: Fr,
+    note_secret: &[u8; 32],
+) -> Result<(Zeroizing<Fr>, Fr), InvalidNote> {
+    let shared_secret = Zeroizing::new(shared_secret_field(note_secret)?);
+    let owner_hash = owner_hash_of(pk_hash, *shared_secret);
+    Ok((shared_secret, owner_hash))
 }
 
 fn owner_hash_of(pk_hash: Fr, shared_secret: Fr) -> Fr {
@@ -270,7 +302,7 @@ fn shared_secret_field(note_secret: &[u8; 32]) -> Result<Fr, InvalidNote> {
 }
 
 /// The field element of an integer below 2^128, converted in constant time.
-fn field_from_u128(value: u128) -> Fr {
+pub(super) fn field_from_u128(value: u128) -> Fr {
     let mut bytes = Zeroizing::new([0_u8; 32]);
     bytes[16..].copy_from_slice(&value.to_be_bytes());
     from_be_32_checked(&bytes[..]).expect("an integer below 2^128 is below r")

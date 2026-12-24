@@ -208,6 +208,21 @@ let _nullifier = spend_key.nullifier_key().nullifier(note.note_id);
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
+## Spends
+
+`bls12_381::spend` (feature `poseidon-bls12-381`) builds the v4 pool's aggregations and
+withdrawals, and recoveries of its portals.
+
+| Item | Gives |
+|---|---|
+| `SpendBuilder` | checks the notes, outputs and records of a spend against the circuit's rules |
+| `PreparedSpend` | `circuit_input` for the prover, and `nullifiers`, `bound().effects` and `proof_bytes` for the pool |
+| `prepare_portal_recovery` | the circuit input and public signals of a recovery |
+| `bind_spend`, `proof_points`, `encode_records`, `protocol_fee` | the encodings on their own |
+
+`circuit_input` holds the spend key and the notes' secrets: keep it on the device, and
+never store it.
+
 ## Features
 
 The optional `parallel` feature uses Rayon for stealth scans and bulk

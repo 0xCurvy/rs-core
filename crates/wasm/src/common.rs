@@ -150,13 +150,23 @@ pub(crate) fn named_key_bytes(
     input: &js_sys::Uint8Array,
     what: &str,
 ) -> Result<Zeroizing<[u8; 32]>, JsError> {
-    let exact = input.is_instance_of::<js_sys::Uint8Array>() && readable_length(input, what)? == 32;
+    fixed_bytes(input, what)
+}
+
+/// An input of exactly `N` bytes: a `Uint8Array` over a buffer that is not detached,
+/// copied into zeroizing storage. A JavaScript exception never crosses the caller's
+/// frames, which would leave its object borrowed.
+pub(crate) fn fixed_bytes<const N: usize>(
+    input: &js_sys::Uint8Array,
+    what: &str,
+) -> Result<Zeroizing<[u8; N]>, JsError> {
+    let exact = input.is_instance_of::<js_sys::Uint8Array>() && readable_length(input, what)? == N;
     if !exact {
         return Err(JsError::new(&format!(
-            "{what} must be a Uint8Array containing exactly 32 bytes"
+            "{what} must be a Uint8Array containing exactly {N} bytes"
         )));
     }
-    let mut bytes = Zeroizing::new([0_u8; 32]);
+    let mut bytes = Zeroizing::new([0_u8; N]);
     copy_into(input, &mut bytes[..], what)?;
     Ok(bytes)
 }

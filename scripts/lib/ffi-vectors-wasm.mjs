@@ -349,6 +349,53 @@ report.bls12_381_notes_mmr_roots_and_paths_1500 = JSON.stringify(
     return [hex(notes.rootAt(count)), hex(path), hex(core.bls12381NotePathRoot(path, noteId))];
   }),
 );
+
+// A payment and a withdrawal of two notes of an account in a tree of its own, and a
+// recovery of a portal of the account.
+{
+  const bytes = (length, fill) => new Uint8Array(length).fill(fill);
+  const proof = JSON.stringify({
+    pi_a: ["1", "2", "1"],
+    pi_b: [["3", "4"], ["5", "6"], ["1", "0"]],
+    pi_c: ["7", "8", "1"],
+    protocol: "groth16",
+    curve: "bls12381",
+  });
+  const account = core.AccountSecret.fromDeviceCopy(bytes(32, 9));
+  const key = core.Bls12381SpendKey.fromAccountSecret(account);
+  const own = key.pkHash();
+  const tree = new core.Bls12381NotesMmr();
+  const noteIds = new Uint8Array(64);
+  [[1, "400"], [2, "600"]].forEach(([fill, amount], i) => {
+    const { noteId } = core.bls12381HashOwnershipDeliveredNote(own, bytes(32, fill), amount, 7);
+    noteIds.set(Buffer.from(BigInt(noteId).toString(16).padStart(64, "0"), "hex"), 32 * i);
+  });
+  tree.append(noteIds);
+  const root = tree.rootAt(2);
+  const build = (size) => {
+    const spend = new core.Bls12381SpendBuilder(key, 11155111, bytes(20, 0x44), 1, size, 7, root);
+    spend.addInput(bytes(32, 1), "400", tree.path(0, 2));
+    spend.addInput(bytes(32, 2), "600", tree.path(1, 2));
+    return spend;
+  };
+  const described = (spend) =>
+    [spend.nullifiers(), spend.effects(), spend.spendId(), spend.publicSignals(), spend.proofBytes(proof, 1, 77)]
+      .map(hex)
+      .concat(spend.circuitInput());
+  const payment = build(5);
+  payment.setOutput(0, "42", bytes(32, 3), "500");
+  payment.setOutput(2, own, bytes(32, 4), "499");
+  payment.setFeeNote(bytes(32, 5));
+  [[0, 24], [2, 1592], [3, 7]].forEach(([slot, length]) => payment.setRecord(slot, bytes(length, slot)));
+  report.bls12_381_spend_payment = JSON.stringify([payment.protocolFee(2), ...described(payment.aggregation(2, "43"))]);
+  report.bls12_381_spend_withdrawal = JSON.stringify(described(build(2).withdrawal(bytes(20, 0xc0), "5", 50000)));
+  const recovery = new core.Bls12381PortalRecovery(
+    key, bytes(32, 3), 42161, bytes(20, 0x12), bytes(20, 0xee), bytes(20, 0xbe),
+  );
+  report.bls12_381_portal_recovery = JSON.stringify([
+    recovery.ownerHash(), hex(recovery.publicSignals()), recovery.circuitInput(),
+  ]);
+}
 notes.free();
 
 // Hash note ownership: the published test values. The C ABI returns the domain
@@ -364,6 +411,7 @@ report.bls12_381_hash_ownership_domain_tags = JSON.stringify([
   tags.owner,
   tags.noteId,
   tags.nullifier,
+  tags.padding,
 ]);
 const ownerAccount = core.AccountSecret.fromPasskeyPrf(counting);
 const spendKey = core.Bls12381SpendKey.fromAccountSecret(ownerAccount);
