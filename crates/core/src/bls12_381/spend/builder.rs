@@ -8,11 +8,12 @@ use super::encoding::{
     AggregationEffects, BoundSpend, InvalidEffects, MAX_FEE_RATE, NotesRootName, PROOF_POINTS_LEN,
     SpendEffects, SpendSize, SpendTarget, WithdrawalEffects, bind_spend, encode_records,
 };
-use super::witness_input::{WitnessInput, path_fits, push_value};
+use super::witness_input::{WitnessInput, push_value};
 use crate::bls12_381::delivery::delivery_word;
 use crate::bls12_381::field::{Fr, fr_to_be_32};
 use crate::bls12_381::hash_ownership::{
     DeliveredNote, InvalidNote, NullifierKey, SpendKey, delivered_note, field_from_u128,
+    shared_secret_field,
 };
 use crate::bls12_381::notes_mmr::NotePath;
 use crate::mlkem_delivery::{MAX_AMOUNT, NOTE_SLOTS, NoteSlot};
@@ -195,7 +196,7 @@ impl SpendBuilder {
             return Err(SpendError::TooManyInputs);
         }
         let note = delivered_note(self.pk_hash, note_secret, amount, self.terms.token)?;
-        if !path_fits(&path) || path.root(note.note_id) != self.terms.notes_root {
+        if path.root(note.note_id) != self.terms.notes_root {
             return Err(SpendError::NoteNotUnderRoot);
         }
         let nullifier = self.nullifier_key.nullifier(note.note_id);
@@ -222,7 +223,8 @@ impl SpendBuilder {
     }
 
     /// Sets the note of `slot`, 0 to 2, for the owner `pk_hash`, and returns its note
-    /// id. The note secret comes from the slot's record. A slot set before is replaced.
+    /// id. The note secret comes from the slot's record. A slot set before is replaced
+    /// and its record dropped, so set the record after the note.
     pub fn set_output(
         &mut self,
         slot: NoteSlot,
@@ -241,18 +243,29 @@ impl SpendBuilder {
             pk_hash,
             amount,
         });
+        self.records[slot.index()].clear();
         Ok(note_id)
     }
 
     /// Sets the note secret of the protocol fee note, from the record of slot 3. Its
-    /// amount is [`SpendBuilder::protocol_fee`]; no fee note is set when that is 0.
-    pub fn set_fee_note(&mut self, note_secret: &[u8; 32]) {
+    /// amount is [`SpendBuilder::protocol_fee`]; no fee note is set when that is 0. It
+    /// drops the record of slot 3, so set the record after the note.
+    pub fn set_fee_note(&mut self, note_secret: &[u8; 32]) -> Result<(), SpendError> {
+        let _ = Zeroizing::new(shared_secret_field(note_secret)?);
         self.fee_secret = Some(Box::new(Zeroizing::new(*note_secret)));
+        self.records[NOTE_SLOTS - 1].clear();
+        Ok(())
     }
 
-    /// Sets the record that delivers the note of `slot`.
-    pub fn set_record(&mut self, slot: NoteSlot, record: &[u8]) {
-        self.records[slot.index()] = record.to_vec();
+    /// Sets the record that delivers the note of `slot`, up to 65,535 bytes. The
+    /// builder does not check that it opens to that note.
+    pub fn set_record(&mut self, slot: NoteSlot, record: &[u8]) -> Result<(), SpendError> {
+        let slot = slot.index();
+        if record.len() > usize::from(u16::MAX) {
+            return Err(SpendError::Record { slot });
+        }
+        self.records[slot] = record.to_vec();
+        Ok(())
     }
 
     /// The protocol fee on the outputs set so far: those to the spender's own `pkHash`
@@ -274,7 +287,8 @@ impl SpendBuilder {
         let first = self.first_nullifier().ok_or(SpendError::NoInputs)?;
         let real = self.inputs.iter().map(|input| input.nullifier);
         let padding = (self.inputs.len()..self.terms.size.inputs())
-            .map(|slot| self.nullifier_key.padding_nullifier(first, slot as u32));
+            .map(|slot| self.nullifier_key.padding_nullifier(first, slot as u32))
+            .map(|nullifier| nullifier.expect("a slot from 1 to 9"));
         Ok(real.chain(padding).collect())
     }
 
@@ -320,12 +334,8 @@ impl SpendBuilder {
                 delivery_words[slot] = delivery_word(record);
             }
         }
-        let records =
-            encode_records(&self.records.each_ref().map(Vec::as_slice)).ok_or_else(|| {
-                let long = |record: &Vec<u8>| record.len() > usize::from(u16::MAX);
-                let slot = self.records.iter().position(long).unwrap_or_default();
-                SpendError::Record { slot }
-            })?;
+        let records = encode_records(&self.records.each_ref().map(Vec::as_slice))
+            .expect("set_record checks each length");
 
         let effects = SpendEffects::Aggregation(AggregationEffects {
             version: self.terms.version,

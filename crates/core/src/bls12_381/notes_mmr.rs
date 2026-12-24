@@ -111,20 +111,20 @@ impl std::error::Error for NotesMmrError {}
 
 /// A step with one sibling.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct BinaryStep {
+pub(super) struct BinaryStep {
     /// Whether the path's node is the right input.
-    pub node_is_right: bool,
+    pub(super) node_is_right: bool,
     /// The other input.
-    pub sibling: Fr,
+    pub(super) sibling: Fr,
 }
 
 /// A step with three siblings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct UpperStep {
+pub(super) struct UpperStep {
     /// The input the path's node takes, 0 to 3.
-    pub slot: u8,
+    pub(super) slot: u8,
     /// The other inputs, in order.
-    pub siblings: [Fr; 3],
+    pub(super) siblings: [Fr; 3],
 }
 
 impl UpperStep {
@@ -142,7 +142,7 @@ impl UpperStep {
     }
 
     /// The four inputs with `value` in the path's slot.
-    pub fn children(&self, value: Fr) -> [Fr; 4] {
+    pub(super) fn children(&self, value: Fr) -> [Fr; 4] {
         let [a, b, c] = self.siblings;
         match self.slot {
             0 => [value, a, b, c],
@@ -153,15 +153,16 @@ impl UpperStep {
     }
 }
 
-/// The steps from a note id to a root, each run from the note upwards.
+/// The steps from a note id to a root, each run from the note upwards. Made by
+/// [`NotesMmr::path`] or [`NotePath::from_bytes`], so it always fits the circuits.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct NotePath {
     /// Steps inside the note's block or peak, at most [`BLOCK_HEIGHT`].
-    pub node: Vec<BinaryStep>,
+    pub(super) node: Vec<BinaryStep>,
     /// Steps over blocks, at most [`UPPER_LEVELS`].
-    pub upper: Vec<UpperStep>,
+    pub(super) upper: Vec<UpperStep>,
     /// Steps on the chain of peaks, at most [`BLOCK_HEIGHT`].
-    pub chain: Vec<BinaryStep>,
+    pub(super) chain: Vec<BinaryStep>,
 }
 
 /// Bytes that are not a [`NotePath`].
@@ -429,6 +430,9 @@ impl NotesMmr {
     pub fn add_block(&mut self, block: u32, note_ids: &[Fr]) -> Result<(), NotesMmrError> {
         let root = self.block_roots().get(block as usize);
         let full = note_ids.len() == BLOCK_NOTES as usize;
+        if note_ids.iter().any(Zero::is_zero) {
+            return Err(NotesMmrError::ZeroNoteId);
+        }
         if !full || root != Some(&binary_root(note_ids)) {
             return Err(NotesMmrError::WrongBlock(block));
         }

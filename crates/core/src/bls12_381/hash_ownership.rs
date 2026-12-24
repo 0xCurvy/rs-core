@@ -218,11 +218,15 @@ impl NullifierKey {
     }
 
     /// The nullifier of padding slot `slot` in the spend whose slot 0 has
-    /// `first_nullifier`: `Poseidon(PADDING, nk, first_nullifier, slot)`.
-    pub fn padding_nullifier(&self, first_nullifier: Fr, slot: u32) -> Fr {
+    /// `first_nullifier`: `Poseidon(PADDING, nk, first_nullifier, slot)`. `None` for
+    /// a slot that is never padding: 0, or above 9.
+    pub fn padding_nullifier(&self, first_nullifier: Fr, slot: u32) -> Option<Fr> {
+        if !(1..=9).contains(&slot) {
+            return None;
+        }
         let tag = domain_tags().padding;
         let inputs = Zeroizing::new([tag, *self.0, first_nullifier, Fr::from(slot)]);
-        Fr::poseidon(&inputs[..])
+        Some(Fr::poseidon(&inputs[..]))
     }
 
     /// The key whose value is `scalar`, below r.
@@ -275,12 +279,7 @@ fn owner_hash_of(pk_hash: Fr, shared_secret: Fr) -> Fr {
 
 /// `noteId = Poseidon(NOTE_ID, ownerHash, amount, token)`.
 pub fn note_id(owner_hash: Fr, amount: u128, token: u32) -> Result<Fr, InvalidNote> {
-    let in_range = (amount != 0) & (amount <= MAX_AMOUNT);
-    #[cfg(feature = "leakage")]
-    let in_range = crate::leakage::public_flag(in_range);
-    if !in_range {
-        return Err(InvalidNote::Amount);
-    }
+    check_amount(amount)?;
     let inputs = Zeroizing::new([
         domain_tags().note_id,
         owner_hash,
@@ -290,8 +289,19 @@ pub fn note_id(owner_hash: Fr, amount: u128, token: u32) -> Result<Fr, InvalidNo
     Ok(Fr::poseidon(&inputs[..]))
 }
 
+fn check_amount(amount: u128) -> Result<(), InvalidNote> {
+    let in_range = (amount != 0) & (amount <= MAX_AMOUNT);
+    #[cfg(feature = "leakage")]
+    let in_range = crate::leakage::public_flag(in_range);
+    if in_range {
+        Ok(())
+    } else {
+        Err(InvalidNote::Amount)
+    }
+}
+
 /// A note secret as the field element `sharedSecret`.
-fn shared_secret_field(note_secret: &[u8; 32]) -> Result<Fr, InvalidNote> {
+pub(super) fn shared_secret_field(note_secret: &[u8; 32]) -> Result<Fr, InvalidNote> {
     let in_range = note_secret[0] & 0xc0 == 0;
     #[cfg(feature = "leakage")]
     let in_range = crate::leakage::public_flag(in_range);
@@ -348,12 +358,12 @@ pub fn delivered_note(
     amount: u128,
     token: u32,
 ) -> Result<DeliveredNote, InvalidNote> {
-    let shared_secret = shared_secret_field(note_secret)?;
-    let owner_hash = owner_hash_of(pk_hash, shared_secret);
+    check_amount(amount)?;
+    let (shared_secret, owner_hash) = delivered_owner(pk_hash, note_secret)?;
     Ok(DeliveredNote {
-        shared_secret,
-        owner_hash,
         note_id: note_id(owner_hash, amount, token)?,
+        shared_secret: *shared_secret,
+        owner_hash,
     })
 }
 

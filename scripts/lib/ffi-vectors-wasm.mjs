@@ -427,7 +427,7 @@ report.bls12_381_hash_ownership_note_id_1_1_3 = core.bls12381HashOwnershipNoteId
 report.bls12_381_hash_ownership_delivered_notes_0x2a = JSON.stringify(
   ownership.notes.map((note) => {
     const delivered = core.bls12381HashOwnershipDeliveredNote(note.pkHash, sharedSecret, note.amount, Number(note.token));
-    return [delivered.sharedSecret, delivered.ownerHash, delivered.noteId];
+    return [delivered.ownerHash, delivered.noteId];
   }),
 );
 

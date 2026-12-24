@@ -26,6 +26,12 @@ use zeroize::Zeroizing;
 
 #[wasm_bindgen]
 extern "C" {
+    /// A JavaScript value that [`StringParam::text`] checks, declared `string` in the
+    /// TypeScript signature. The generated glue for a `String` parameter reads the
+    /// value's `length` whatever its type.
+    #[wasm_bindgen(typescript_type = "string")]
+    pub type StringParam;
+
     /// `Array.isArray`, which throws for a revoked proxy.
     #[wasm_bindgen(catch, js_namespace = Array, js_name = isArray)]
     fn is_array(value: &JsValue) -> Result<bool, JsValue>;
@@ -34,6 +40,16 @@ extern "C" {
     /// `source` is detached or out of bounds of its resizable buffer.
     #[wasm_bindgen(catch, js_namespace = Uint8Array, js_name = "prototype.set.call")]
     fn copy_bytes(destination: &mut [u8], source: &js_sys::Uint8Array) -> Result<(), JsValue>;
+}
+
+impl StringParam {
+    /// The text of a primitive string. Any other value, a `String` object
+    /// included, is an error that names `name` and not the value.
+    pub(crate) fn text(&self, name: &str) -> Result<Zeroizing<String>, JsError> {
+        self.as_string()
+            .map(Zeroizing::new)
+            .ok_or_else(|| JsError::new(&format!("{name} must be a string")))
+    }
 }
 
 /// An integral JavaScript number in `min..=max`, `None` for any other value:
@@ -85,6 +101,26 @@ pub(crate) fn string_array(
         );
     }
     Ok(strings)
+}
+
+/// The byte inputs of an array, each a `Uint8Array`. Anything else, an array-like and an
+/// element that throws included, is an error that names `what`.
+pub(crate) fn byte_arrays(value: &JsValue, what: &str) -> Result<Vec<Vec<u8>>, JsError> {
+    let not_bytes = || JsError::new(&format!("{what} must be an array of Uint8Array"));
+    if !is_array(value).unwrap_or(false) {
+        return Err(not_bytes());
+    }
+    let length = property(value, "length").and_then(|length| length.as_f64());
+    let length = length.ok_or_else(not_bytes)? as usize;
+    let mut out = Vec::new();
+    for index in 0..length {
+        let item = Reflect::get(value, &JsValue::from_f64(index as f64))
+            .ok()
+            .and_then(|item| item.dyn_into::<js_sys::Uint8Array>().ok())
+            .ok_or_else(not_bytes)?;
+        out.push(input_bytes(&item, what)?);
+    }
+    Ok(out)
 }
 
 /// A property of `target`, or `None` where reading it throws.

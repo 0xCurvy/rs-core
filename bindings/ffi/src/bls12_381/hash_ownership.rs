@@ -250,7 +250,7 @@ pub unsafe extern "C" fn curvy_bls12_381_hash_ownership_note_id(
     })
 }
 
-/// Writes `[sharedSecret, ownerHash, noteId]` as decimal strings for an output
+/// Writes `[ownerHash, noteId]` as decimal strings for an output
 /// delivered to the holder of `pk_hash`: `note_secret` is the 32-byte note
 /// secret of its record, `amount` its decimal amount from 1 to 2^96 - 1 and
 /// `token_id` its token id. A received output is a note only when `noteId` equals
@@ -283,7 +283,7 @@ pub unsafe extern "C" fn curvy_bls12_381_hash_ownership_delivered_note(
         };
         match hash_ownership::delivered_note(pk_hash, &note_secret, amount, token_id) {
             Ok(note) => str_vec_out(
-                [note.shared_secret, note.owner_hash, note.note_id]
+                [note.owner_hash, note.note_id]
                     .iter()
                     .map(fr_to_dec)
                     .collect(),

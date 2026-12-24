@@ -172,7 +172,8 @@ impl Bls12381SpendBuilder {
 
     /// Sets the note of `slot`, 0 to 2, for the owner `pkHash`, from the 32-byte note
     /// secret of the slot's record and a decimal amount, and returns its 32-byte note
-    /// id. A slot set before is replaced. Throws a `SpendError`.
+    /// id. A slot set before is replaced and its record dropped, so set the record after
+    /// the note. Throws a `SpendError`.
     #[wasm_bindgen(js_name = setOutput)]
     pub fn set_output(
         &mut self,
@@ -192,28 +193,28 @@ impl Bls12381SpendBuilder {
     }
 
     /// Sets the 32-byte note secret of the protocol fee note, from the record of slot
-    /// 3. Its amount is `protocolFee`; leave it unset when that is 0.
+    /// 3. Its amount is `protocolFee`; leave it unset when that is 0. It drops the record
+    /// of slot 3, so set the record after the note. Throws a `SpendError`.
     #[wasm_bindgen(js_name = setFeeNote)]
     pub fn set_fee_note(
         &mut self,
         #[wasm_bindgen(js_name = noteSecret)] note_secret: js_sys::Uint8Array,
-    ) -> Result<(), JsError> {
+    ) -> Result<(), JsValue> {
         let note_secret = named_key_bytes(&note_secret, "noteSecret")?;
-        self.builder.set_fee_note(&note_secret);
-        Ok(())
+        self.builder.set_fee_note(&note_secret).map_err(spend_error)
     }
 
-    /// Sets the record that delivers the note of `slot`, 0 to 3.
+    /// Sets the record that delivers the note of `slot`, 0 to 3, up to 65,535 bytes. The
+    /// builder does not check that it opens to that note. Throws a `SpendError`.
     #[wasm_bindgen(js_name = setRecord)]
     pub fn set_record(
         &mut self,
         slot: &NumberParam,
         record: js_sys::Uint8Array,
-    ) -> Result<(), JsError> {
+    ) -> Result<(), JsValue> {
         let slot = slot_input(slot)?;
-        self.builder
-            .set_record(slot, &input_bytes(&record, "record")?);
-        Ok(())
+        let record = input_bytes(&record, "record")?;
+        self.builder.set_record(slot, &record).map_err(spend_error)
     }
 
     /// The protocol fee on the outputs set so far, as a decimal string, at `feeRate`
@@ -256,7 +257,8 @@ impl Bls12381SpendBuilder {
         let network_fee = match network_fee.as_str() {
             "0" => 0,
             text => amount_from_dec(text).ok_or_else(|| {
-                JsError::new("networkFee must be a decimal from 0 to 2 ** 96 - 1")
+                let message = "networkFee must be a decimal from 0 to 2 ** 96 - 1";
+                coded_error(message, "out-of-range", &[])
             })?,
         };
         let payout_gas = payout_gas.u32("payoutGas")?;

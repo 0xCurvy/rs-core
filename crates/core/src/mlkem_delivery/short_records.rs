@@ -183,11 +183,11 @@ impl ShortRecords {
         if !matches {
             return None;
         }
-        Some(open_output(
+        open_output(
             sealed.try_into().expect("16 bytes remain"),
             &self.keystream(slot, note_id),
             self.note_secret(slot),
-        ))
+        )
     }
 }
 

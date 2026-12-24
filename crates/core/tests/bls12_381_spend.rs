@@ -183,10 +183,10 @@ fn payment(wallet: &Wallet, size: SpendSize) -> SpendBuilder {
         .set_output(slot(2), wallet.key.pk_hash(), &secret(12), 499)
         .unwrap();
     assert_eq!(builder.protocol_fee(2), Ok(1), "change pays no fee");
-    builder.set_fee_note(&secret(13));
-    builder.set_record(slot(0), b"payee");
-    builder.set_record(slot(2), b"change");
-    builder.set_record(slot(3), b"fee");
+    builder.set_fee_note(&secret(13)).unwrap();
+    for (index, record) in [(0, &b"payee"[..]), (2, b"change"), (3, b"fee")] {
+        builder.set_record(slot(index), record).unwrap();
+    }
     builder
 }
 
@@ -210,7 +210,7 @@ fn a_payment_states_its_notes_and_records() {
         })
         .collect();
     let mut nullifiers = inputs.clone();
-    nullifiers.extend((2..5).map(|slot| nullifier_key.padding_nullifier(inputs[0], slot)));
+    nullifiers.extend((2..5).map(|slot| nullifier_key.padding_nullifier(inputs[0], slot).unwrap()));
     assert_eq!(spend.nullifiers(), nullifiers);
 
     let zero = Fr::from(0_u8);
@@ -398,9 +398,6 @@ fn inputs_are_checked_against_the_root() {
         other.add_input(&first.0, first.1, wallet.path(first.2)),
         not_under_root
     );
-    let mut long = wallet.path(first.2);
-    long.chain = vec![long.chain[0]; 7];
-    assert_eq!(builder.add_input(&first.0, first.1, long), not_under_root);
 
     let invalid = |error| Err(SpendError::Note(error));
     assert_eq!(
@@ -448,19 +445,14 @@ fn outputs_are_checked_before_a_proof_is_attempted() {
         SpendError::Unbalanced,
     );
     refused(
-        &|b| b.set_record(slot(1), b"none"),
+        &|b| b.set_record(slot(1), b"none").unwrap(),
         2,
         SpendError::Record { slot: 1 },
     );
     refused(
-        &|b| b.set_record(slot(3), b""),
+        &|b| b.set_record(slot(3), b"").unwrap(),
         2,
         SpendError::Record { slot: 3 },
-    );
-    refused(
-        &|b| b.set_record(slot(2), &[0; 65_536]),
-        2,
-        SpendError::Record { slot: 2 },
     );
     // One unit more in change leaves no fee, and the fee note's secret with nothing to own.
     refused(
@@ -472,7 +464,8 @@ fn outputs_are_checked_before_a_proof_is_attempted() {
         &|b| {
             b.set_output(slot(2), own, &secret(12), 249).unwrap();
             b.set_output(slot(1), own, &secret(12), 250).unwrap();
-            b.set_record(slot(1), b"more change");
+            b.set_record(slot(1), b"more change").unwrap();
+            b.set_record(slot(2), b"change").unwrap();
         },
         2,
         SpendError::RepeatedOwnerHash,
@@ -499,7 +492,7 @@ fn outputs_are_checked_before_a_proof_is_attempted() {
     without_fee_note
         .set_output(slot(0), owner, &secret(1), 999)
         .unwrap();
-    without_fee_note.set_record(slot(0), b"payee");
+    without_fee_note.set_record(slot(0), b"payee").unwrap();
     assert_eq!(
         without_fee_note.aggregation(2, owner).unwrap_err(),
         SpendError::FeeNote
@@ -509,9 +502,51 @@ fn outputs_are_checked_before_a_proof_is_attempted() {
     consolidation
         .set_output(slot(0), own, &secret(1), 1000)
         .unwrap();
-    consolidation.set_record(slot(0), b"self");
+    consolidation.set_record(slot(0), b"self").unwrap();
     assert_eq!(consolidation.protocol_fee(1000), Ok(0));
     consolidation.aggregation(1000, owner).unwrap();
+}
+
+/// A record belongs to the note it was set for, and to no note set later.
+#[test]
+fn a_replaced_note_needs_a_new_record() {
+    let wallet = wallet();
+    let owner = key(7).pk_hash();
+    let mut builder = payment(&wallet, SpendSize::Two);
+    let payee = key(8).pk_hash();
+    builder
+        .set_output(slot(0), payee, &secret(21), 500)
+        .unwrap();
+    let missing = |slot| SpendError::Record { slot };
+    assert_eq!(builder.aggregation(2, owner).unwrap_err(), missing(0));
+    builder.set_record(slot(0), b"payee again").unwrap();
+    builder.set_fee_note(&secret(23)).unwrap();
+    assert_eq!(builder.aggregation(2, owner).unwrap_err(), missing(3));
+    builder.set_record(slot(3), b"fee again").unwrap();
+    builder.aggregation(2, owner).unwrap();
+
+    // Refused calls keep what was set.
+    let invalid = Err(SpendError::Note(InvalidNote::SharedSecret));
+    assert_eq!(builder.set_fee_note(&[0x40; 32]), invalid);
+    let long = vec![0; 65_536];
+    assert_eq!(builder.set_record(slot(0), &long), Err(missing(0)));
+    let kept = builder.aggregation(2, owner).unwrap();
+    let proof = kept.proof_bytes(&[0; 512], NotesRootName::Current);
+    assert_eq!(&proof[549..562], b"\0\x0bpayee again");
+    assert_eq!(encode_records(&[&long, b"", b"", b""]), None);
+    builder.set_record(slot(0), &long[1..]).unwrap();
+    builder.aggregation(2, owner).unwrap();
+}
+
+#[test]
+fn only_slots_1_to_9_are_padding() {
+    let nullifier_key = key(9).nullifier_key();
+    let first = Fr::from(5_u8);
+    let slots: Vec<u32> = [0, 1, 9, 10, u32::MAX]
+        .into_iter()
+        .filter(|slot| nullifier_key.padding_nullifier(first, *slot).is_some())
+        .collect();
+    assert_eq!(slots, [1, 9]);
 }
 
 fn bad_rate() -> InvalidEffects {

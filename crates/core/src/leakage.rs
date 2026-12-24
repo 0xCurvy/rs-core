@@ -244,8 +244,9 @@ pub fn run(case: usize, input: &[u8; 96]) -> [u8; 96] {
             None
         }
         16 => {
+            let token = u32::from_be_bytes(input[48..52].try_into().unwrap());
             let amount = u128::from_be_bytes(input[32..48].try_into().unwrap());
-            let note = hash_ownership::delivered_note(7_u8.into(), scalar, amount, 1).unwrap();
+            let note = hash_ownership::delivered_note(7_u8.into(), scalar, amount, token).unwrap();
             output[..32].copy_from_slice(&bls_field::fr_to_be_32(&note.note_id));
             None
         }
@@ -257,7 +258,7 @@ pub fn run(case: usize, input: &[u8; 96]) -> [u8; 96] {
             amount[4..].copy_from_slice(&input[32..44]);
             let payment = mlkem_delivery::PaymentOutput {
                 amount: u128::from_be_bytes(amount),
-                token_id: 1,
+                token_id: u32::from_be_bytes(input[44..48].try_into().unwrap()),
             };
             let record = records.seal(slot, &payment, &note_id).unwrap();
             let opened = records.open(slot, &record, &note_id).unwrap();

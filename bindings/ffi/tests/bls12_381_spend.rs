@@ -41,7 +41,7 @@ fn note_id(pk_hash: &str, secret: &[u8; 32], amount: &str) -> [u8; 32] {
             out,
         )
     });
-    field_be(&note.unwrap()[2])
+    field_be(&note.unwrap()[1])
 }
 
 /// A tree whose first and third notes are the spender's 400 and 600.
@@ -300,6 +300,10 @@ fn a_broken_rule_changes_nothing() {
     assert_refused(set_output(builder, 4, &own, &[3; 32], "1000"), INVALID);
     assert_refused(set_output(builder, 0, "07", &[3; 32], "1000"), INVALID);
     assert_eq!(set_record(builder, 4, b"x"), INVALID);
+    assert_eq!(set_record(builder, 0, &[0; 65_536]), REJECTED);
+    let status =
+        unsafe { curvy_bls12_381_spend_builder_set_fee_note(builder, [0x40; 32].as_ptr(), 32) };
+    assert_eq!(status, INVALID);
     assert_refused(protocol_fee(builder, 1001), REJECTED);
     assert_refused(protocol_fee(builder, 65_536), INVALID);
     assert_refused(withdrawal(builder, &[1; 19], "0"), INVALID);

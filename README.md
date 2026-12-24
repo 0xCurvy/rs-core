@@ -241,7 +241,7 @@ The WASM calls need the feature `bls12-381`. The Node.js binding has none.
 | `ownerHash = Poseidon(OWNER, pkHash, sharedSecret)` | `owner_hash` | `bls12381HashOwnershipOwnerHash` | `curvy_bls12_381_hash_ownership_owner_hash` |
 | `noteId = Poseidon(NOTE_ID, ownerHash, amount, token)` | `note_id` | `bls12381HashOwnershipNoteId` | `curvy_bls12_381_hash_ownership_note_id` |
 | `nullifier = Poseidon(NULLIFIER, nk, noteId)` | `NullifierKey::nullifier` | `nullifier` | `curvy_bls12_381_nullifier_key_nullifier` |
-| a delivered output's `sharedSecret`, `ownerHash`, `noteId` | `delivered_note` | `bls12381HashOwnershipDeliveredNote` | `curvy_bls12_381_hash_ownership_delivered_note` |
+| a delivered output's `ownerHash`, `noteId` | `delivered_note` | `bls12381HashOwnershipDeliveredNote` | `curvy_bls12_381_hash_ownership_delivered_note` |
 
 - The recovery phrase restores every key. No call returns `sk`, `spendKey` or
   `nk`, and each is erased on drop.

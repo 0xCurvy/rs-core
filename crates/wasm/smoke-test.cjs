@@ -609,6 +609,12 @@ console.log("Calldata binding and bound pending-commitment vectors passed");
   secretChecks++;
   assert.deepStrictEqual(wasm.englishWordsByPrefix("qz"), []);
   secretChecks++;
+  for (const bad of [123, null, undefined, words, new String("zo")]) {
+    assert.throws(() => wasm.englishWordsByPrefix(bad), /prefix must be a string/);
+    assert.throws(() => wasm.AccountSecret.fromPhrase(bad), /phrase must be a string/);
+    assert.throws(() => wasm.AccountSecret.fromHostRandom(prf, bad), /source must be a string/);
+    secretChecks += 3;
+  }
 
   console.log(`Account secret checks passed: ${secretChecks}`);
 }
@@ -827,6 +833,19 @@ console.log("Calldata binding and bound pending-commitment vectors passed");
   recordChecks++;
   for (const length of [0, 23, 25, 1592]) same(records.open(0, new Uint8Array(length), nullifier), undefined, `length ${length}`);
   records.free();
+  // A page is an array: an array-like, a hole and an element that throws are refused, and
+  // the key stays free to use and to erase.
+  const thrower = Object.defineProperty([new Uint8Array(1592)], 0, { get() { throw new Error("read"); } });
+  for (const page of [new Set([new Uint8Array(1592)]), {}, null, undefined, new Uint8Array(0), "", [,], [1], thrower, new Proxy([1], { get() { throw new Error("read"); } })]) {
+    assert.throws(() => payee.scanAnnouncements(page), /announcements must be an array of Uint8Array/);
+    assert.throws(() => payee.scanPortalRecords(page), /portalRecords must be an array of Uint8Array/);
+    recordChecks += 2;
+  }
+  same(payee.scanAnnouncements([]).length, 0, "an empty page");
+  for (const mode of [1, null, undefined, ["fast"], new String("fast")]) {
+    assert.throws(() => payee.setScanMode(mode), /mode must be a string/);
+    recordChecks++;
+  }
   // An input whose length cannot be read leaves the object free to use and to erase.
   assert.throws(() => payee.selfRecords(1, new Proxy(new Uint8Array(20), {}), nullifier), /pool could not be read/);
   recordChecks++;
@@ -2186,7 +2205,14 @@ function checkBls12381() {
     beq(withdrawal.proofBytes(proofJson, 0, 0).length, 549, "a withdrawal has no records");
     refusedWith(() => withdrawal.proofBytes(proofJson, 0, 1), /rootIndex/);
     refusedWith(() => withdrawal.proofBytes("{}", 0, 0), /proofJson/);
-    refusedWith(() => both().withdrawal(fill(1, 20), "01", 0), /networkFee/);
+    code(() => both().withdrawal(fill(1, 20), "01", 0), "out-of-range");
+    const replaced = both();
+    replaced.setOutput(0, payee.pkHash(), fill(3), "1000");
+    replaced.setRecord(0, fill(1, 24));
+    replaced.setOutput(0, key.pkHash(), fill(4), "1000");
+    code(() => replaced.aggregation(0, "1"), "record-mismatch", 0);
+    code(() => replaced.setRecord(0, fill(1, 65536)), "record-mismatch", 0);
+    code(() => replaced.setFeeNote(fill(0x40)), "invalid-note-secret");
     refusedWith(() => both(3), /size/);
 
     const recover = (blinding) => new wasm.Bls12381PortalRecovery(key, blinding, 31337, fill(0x12, 20), fill(0xee, 20), fill(0xbe, 20));
@@ -2270,7 +2296,7 @@ function checkBls12381() {
       beq(wasm.bls12381HashOwnershipOwnerHash(pkHash, be32(sharedSecret)), ownerHash, "ownerHash");
       beq(wasm.bls12381HashOwnershipNoteId(ownerHash, amount, token), noteId, "noteId");
       const delivered = wasm.bls12381HashOwnershipDeliveredNote(pkHash, be32(sharedSecret), amount, token);
-      bdeep(delivered, { sharedSecret, ownerHash, noteId }, "deliveredNote");
+      bdeep(delivered, { ownerHash, noteId }, "deliveredNote");
       const { accountSecret } = v.accounts.find((account) => account.pkHash === pkHash);
       if (!accountSecret) continue;
       const account = wasm.AccountSecret.fromDeviceCopy(unhex(accountSecret));

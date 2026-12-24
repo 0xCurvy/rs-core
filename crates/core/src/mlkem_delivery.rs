@@ -430,7 +430,9 @@ impl MlKem1024ViewKey {
     }
 
     /// The tags of the self records of each spend, in input order. A spend
-    /// whose slot holds a short record with that slot's tag is this account's.
+    /// whose slot holds a short record with that slot's tag is a candidate: open the
+    /// record with [`MlKem1024ViewKey::self_records`], and count it as this account's
+    /// only when its note id is the one on chain.
     /// With the `parallel` feature they are computed on rayon's pool.
     pub fn self_record_tags(&self, spends: &[SpendContext]) -> Vec<SlotTags> {
         let tags = |spend: &SpendContext| self.self_record_key.tags(spend);
@@ -445,8 +447,8 @@ impl MlKem1024ViewKey {
     }
 
     /// Scans one announcement. Returns `None` when it is not addressed to this
-    /// view key or is not [`ANNOUNCEMENT_LEN`] bytes, and the opened output when
-    /// it is; see the module contracts for checking it.
+    /// view key, is not [`ANNOUNCEMENT_LEN`] bytes or opens to amount 0, and the
+    /// opened output otherwise; see the module contracts for checking it.
     pub fn scan_announcement(&self, announcement: &[u8]) -> Option<ReceivedPayment> {
         let announcement: &[u8; ANNOUNCEMENT_LEN] = announcement.try_into().ok()?;
         let (record, sealed) = announcement.split_at(PORTAL_RECORD_LEN);
@@ -457,7 +459,7 @@ impl MlKem1024ViewKey {
                 sealed.try_into().expect("16 bytes remain"),
                 &keys.keystream(),
                 keys.note_secret,
-            ),
+            )?,
             payment_secret: PaymentSecret(payment_secret),
         })
     }
@@ -855,22 +857,27 @@ fn encode_output(
     Ok(sealed)
 }
 
+/// Opens an output. `None` for amount 0, which no note has: the record was altered.
 fn open_output(
     sealed: &[u8; OUTPUT_LEN],
     keystream: &[u8; OUTPUT_LEN],
     note_secret: Zeroizing<[u8; 32]>,
-) -> ReceivedOutput {
+) -> Option<ReceivedOutput> {
     let mut plain = Zeroizing::new(*sealed);
     for (byte, key) in plain.iter_mut().zip(keystream) {
         *byte ^= key;
     }
     let mut amount = [0_u8; 16];
     amount[16 - AMOUNT_LEN..].copy_from_slice(&plain[..AMOUNT_LEN]);
-    ReceivedOutput {
-        amount: u128::from_be_bytes(amount),
+    let amount = u128::from_be_bytes(amount);
+    let is_note = amount != 0;
+    #[cfg(feature = "leakage")]
+    let is_note = crate::leakage::public_flag(is_note);
+    is_note.then(|| ReceivedOutput {
+        amount,
         token_id: u32::from_be_bytes(plain[AMOUNT_LEN..].try_into().expect("4 bytes")),
         note_secret,
-    }
+    })
 }
 
 fn sha3_256(parts: &[&[u8]]) -> [u8; 32] {

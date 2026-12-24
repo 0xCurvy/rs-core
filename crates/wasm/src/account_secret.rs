@@ -17,9 +17,8 @@ pub(crate) fn key_version_from_js(value: &JsValue) -> Result<u32, JsError> {
     }
 }
 use wasm_bindgen::prelude::*;
-use zeroize::Zeroizing;
 
-use crate::common::fixed_bytes;
+use crate::common::{StringParam, fixed_bytes};
 
 #[wasm_bindgen(typescript_custom_section)]
 const TS_TYPES: &'static str = r#"
@@ -133,7 +132,11 @@ impl WasmAccountSecret {
     /// Builds a secret from 32 random bytes the host generated and records
     /// `source` as their generator. The caller owns `bytes`.
     #[wasm_bindgen(js_name = fromHostRandom, unchecked_return_type = "CreatedAccountSecret")]
-    pub fn from_host_random(bytes: js_sys::Uint8Array, source: String) -> Result<JsValue, JsError> {
+    pub fn from_host_random(
+        bytes: js_sys::Uint8Array,
+        source: &StringParam,
+    ) -> Result<JsValue, JsError> {
+        let source = source.text("source")?;
         let bytes = fixed_bytes::<SECRET_LEN>(&bytes, "host random bytes")?;
         let (secret, origin) = AccountSecret::from_host_random(&bytes, &source)?;
         Ok(created(secret, &origin))
@@ -143,8 +146,8 @@ impl WasmAccountSecret {
     /// `AccountSecretError` with `code` `"word-count"`, `"unknown-word"`,
     /// `"checksum"` or `"zero-secret"`.
     #[wasm_bindgen(js_name = fromPhrase)]
-    pub fn from_phrase(phrase: String) -> Result<WasmAccountSecret, JsValue> {
-        let phrase = Zeroizing::new(phrase);
+    pub fn from_phrase(phrase: &StringParam) -> Result<WasmAccountSecret, JsValue> {
+        let phrase = phrase.text("phrase")?;
         AccountSecret::from_phrase(&phrase)
             .map(|secret| Self { secret })
             .map_err(|error| {
@@ -258,9 +261,8 @@ pub fn english_wordlist() -> Vec<String> {
 
 /// The English words that start with `prefix` (lowercase ASCII), in list order.
 #[wasm_bindgen(js_name = englishWordsByPrefix)]
-pub fn english_words_by_prefix(prefix: String) -> Vec<String> {
-    account_secret::english_words_by_prefix(&prefix)
-        .iter()
-        .map(|word| (*word).to_owned())
-        .collect()
+pub fn english_words_by_prefix(prefix: &StringParam) -> Result<Vec<String>, JsError> {
+    let prefix = prefix.text("prefix")?;
+    let words = account_secret::english_words_by_prefix(&prefix);
+    Ok(words.iter().map(|word| (*word).to_owned()).collect())
 }

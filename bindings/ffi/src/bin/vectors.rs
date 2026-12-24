@@ -726,12 +726,14 @@ fn main() {
         })
         .into(),
     );
-    let records: Vec<u8> = delivery["portalRecords"]
+    let records: Vec<Vec<u8>> = delivery["portalRecords"]
         .as_array()
         .unwrap()
         .iter()
-        .flat_map(|record| unhex(record["portalRecord"].as_str().unwrap()))
+        .map(|record| unhex(record["portalRecord"].as_str().unwrap()))
         .collect();
+    let record_lengths: Vec<usize> = records.iter().map(Vec::len).collect();
+    let records = records.concat();
     report.insert(
         "mlkem1024_scan_portal_records_vector_page_key_0".into(),
         take_string(|out| unsafe {
@@ -739,6 +741,8 @@ fn main() {
                 view_key,
                 records.as_ptr(),
                 records.len(),
+                record_lengths.as_ptr(),
+                record_lengths.len(),
                 out,
             )
         })

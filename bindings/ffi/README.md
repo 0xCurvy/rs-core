@@ -243,7 +243,7 @@ the key.
 | `curvy_mlkem1024_view_key_scan_announcement` | JSON `[paymentSecretHex, amount, tokenId, noteSecretHex]`, `[]` when not addressed |
 | `curvy_mlkem1024_view_key_scan_announcements` | JSON `[index, paymentSecretHex, amount, tokenId, noteSecretHex, …]`, five entries per match |
 | `curvy_mlkem1024_view_key_scan_portal_record` | `CurvyBytes`: 32-byte portal owner blinding, or empty |
-| `curvy_mlkem1024_view_key_scan_portal_records` | JSON `[index, portalOwnerBlindingHex, …]` per match |
+| `curvy_mlkem1024_view_key_scan_portal_records` | JSON `[index, portalOwnerBlindingHex, …]` per match; takes the length of each record, as `_scan_announcements` does |
 | `curvy_mlkem1024_view_key_set_scan_mode` / `_scan_mode` | sets / writes the scan mode, a `uint32_t`: 0 conformant, 1 fast |
 | `curvy_mlkem1024_view_key_self_records` | short records handle of the account's own notes in a spend |
 | `curvy_mlkem1024_view_key_self_record_tags` | `CurvyBytes`: the tags of the self records of many spends, 32 bytes for each 32-byte nullifier |
@@ -329,7 +329,7 @@ view public key return `InvalidArgument`. A payer ignores features it does not k
 | `curvy_bls12_381_nullifier_key_nullifier` | decimal `Poseidon(NULLIFIER, nk, noteId)` |
 | `curvy_bls12_381_hash_ownership_owner_hash` | decimal `Poseidon(OWNER, pkHash, sharedSecret)` |
 | `curvy_bls12_381_hash_ownership_note_id` | decimal `Poseidon(NOTE_ID, ownerHash, amount, token)` |
-| `curvy_bls12_381_hash_ownership_delivered_note` | JSON `[sharedSecret, ownerHash, noteId]` of a delivered output |
+| `curvy_bls12_381_hash_ownership_delivered_note` | JSON `[ownerHash, noteId]` of a delivered output |
 | `curvy_bls12_381_hash_ownership_domain_tags` | JSON `[spend, ownerKey, nullifierKey, owner, noteId, nullifier, padding]` |
 
 - Field elements are canonical decimal strings below the BLS12-381 scalar modulus;

@@ -248,9 +248,9 @@ Instances have `phrase()`, `wrapForPasskey(prf)` (73-byte blob),
   trimmed, lowercased and split on any whitespace.
 - `fromPhrase` throws an `Error` whose `code` is `"word-count"` (with
   `wordCount`), `"unknown-word"` (with the 1-based `position`), `"checksum"`,
-  `"zero-secret"`, `"unknown-version"` or `"unwrap-failed"`.
-  `unwrapWithPasskey` throws one with `code` `"unwrap-failed"` when the blob
-  belongs to another passkey or was altered.
+  or `"zero-secret"`. `unwrapWithPasskey` throws one with `code`
+  `"unknown-version"` when a newer format made the blob, or `"unwrap-failed"` when
+  it belongs to another passkey or was altered.
 - `exportForDeviceCopy()` returns the secret bytes. Erase the array
   (`fill(0)`) once it is stored. `phrase()` returns a JavaScript string, which
   cannot be erased.
@@ -369,7 +369,7 @@ BLS12-381 scalar field. These calls need the feature `bls12-381`.
 | `nullifierKey.nullifier(noteId)` | `Poseidon(NULLIFIER, nk, noteId)` |
 | `bls12381HashOwnershipOwnerHash(pkHash, sharedSecret)` | `Poseidon(OWNER, pkHash, sharedSecret)` |
 | `bls12381HashOwnershipNoteId(ownerHash, amount, tokenId)` | `Poseidon(NOTE_ID, ownerHash, amount, token)` |
-| `bls12381HashOwnershipDeliveredNote(pkHash, noteSecret, amount, tokenId)` | `{ sharedSecret, ownerHash, noteId }` of a delivered output |
+| `bls12381HashOwnershipDeliveredNote(pkHash, noteSecret, amount, tokenId)` | `{ ownerHash, noteId }` of a delivered output |
 | `bls12381HashOwnershipDomainTags()` | `{ spend, ownerKey, nullifierKey, owner, noteId, nullifier, padding }` |
 
 - Field elements are canonical decimal strings below the BLS12-381 scalar modulus;

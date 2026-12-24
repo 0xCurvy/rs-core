@@ -5,9 +5,10 @@ use curvy_core::mlkem_delivery::{
     SessionKey, ShortRecords, SpendContext, VIEW_PUBLIC_KEY_LEN, amount_from_dec,
 };
 use wasm_bindgen::prelude::*;
+use zeroize::Zeroizing;
 
 use crate::account_secret::{WasmAccountSecret, coded_error, key_version_from_js};
-use crate::common::{fixed_bytes, input_bytes, integer_in_range};
+use crate::common::{StringParam, byte_arrays, fixed_bytes, input_bytes, integer_in_range};
 
 #[wasm_bindgen(typescript_custom_section)]
 const TS_TYPES: &'static str = r#"
@@ -99,7 +100,7 @@ fn view_public_key_from_js(bytes: &js_sys::Uint8Array) -> Result<MlKem1024ViewPu
 
 fn received_output(output: &ReceivedOutput) -> JsValue {
     let object = js_sys::Object::new();
-    let amount = output.amount.to_string();
+    let amount = Zeroizing::new(output.amount.to_string());
     set(&object, "amount", &JsValue::from_str(&amount));
     let token_id = f64::from(output.token_id);
     set(&object, "tokenId", &JsValue::from_f64(token_id));
@@ -151,8 +152,8 @@ fn payment_output(output: &JsValue) -> Result<PaymentOutput, JsValue> {
     let field = |key: &str| {
         js_sys::Reflect::get(output, &JsValue::from_str(key)).unwrap_or(JsValue::UNDEFINED)
     };
-    let amount = field("amount").as_string();
-    let amount = amount.as_deref().and_then(amount_from_dec);
+    let amount = field("amount").as_string().map(Zeroizing::new);
+    let amount = amount.and_then(|amount| amount_from_dec(&amount));
     let token_id = field("tokenId");
     Ok(PaymentOutput {
         amount: amount.ok_or_else(|| invalid_amount(InvalidAmount))?,
@@ -178,16 +179,6 @@ fn spend_context(
         pool: *fixed_bytes::<20>(pool, "pool")?,
         first_nullifier,
     })
-}
-
-fn byte_page(page: &js_sys::Array, what: &str) -> Result<Vec<Vec<u8>>, JsError> {
-    page.iter()
-        .map(|item| {
-            item.dyn_into::<js_sys::Uint8Array>()
-                .map_err(|_| JsError::new(&format!("{what} must be an array of Uint8Array")))
-                .and_then(|bytes| input_bytes(&bytes, what))
-        })
-        .collect()
 }
 
 /// An ML-KEM-1024 private view key for one key version. It reads every
@@ -235,8 +226,9 @@ impl WasmMlKem1024ViewKey {
     #[wasm_bindgen(js_name = setScanMode)]
     pub fn set_scan_mode(
         &mut self,
-        #[wasm_bindgen(unchecked_param_type = "\"conformant\" | \"fast\"")] mode: String,
+        #[wasm_bindgen(unchecked_param_type = "\"conformant\" | \"fast\"")] mode: &StringParam,
     ) -> Result<(), JsError> {
+        let mode = mode.text("mode")?;
         let mode = match mode.as_str() {
             "conformant" => ScanMode::Conformant,
             "fast" => ScanMode::Fast,
@@ -288,7 +280,9 @@ impl WasmMlKem1024ViewKey {
     /// `firstNullifiers` holds 32 big-endian bytes for each spend; the result
     /// holds, for each spend in the same order, the 8-byte tags of its four note
     /// slots. A spend whose slot holds a 24-byte record that starts with that
-    /// slot's tag is this account's. Throws an `MlKem1024DeliveryError`.
+    /// slot's tag is a candidate: open the record with `selfRecords`, and count it as
+    /// this account's only when its note id is the one on chain. `chainId` is from 1 to
+    /// `2 ** 53 - 1`. Throws an `MlKem1024DeliveryError`.
     #[wasm_bindgen(js_name = selfRecordTags)]
     pub fn self_record_tags(
         &self,
@@ -337,7 +331,7 @@ impl WasmMlKem1024ViewKey {
         &self,
         #[wasm_bindgen(unchecked_param_type = "Uint8Array[]")] announcements: js_sys::Array,
     ) -> Result<js_sys::Array, JsError> {
-        let page = byte_page(&announcements, "announcements")?;
+        let page = byte_arrays(&announcements, "announcements")?;
         let refs: Vec<&[u8]> = page.iter().map(Vec::as_slice).collect();
         Ok(self
             .key
@@ -377,7 +371,7 @@ impl WasmMlKem1024ViewKey {
         #[wasm_bindgen(js_name = portalRecords, unchecked_param_type = "Uint8Array[]")]
         portal_records: js_sys::Array,
     ) -> Result<js_sys::Array, JsError> {
-        let page = byte_page(&portal_records, "portalRecords")?;
+        let page = byte_arrays(&portal_records, "portalRecords")?;
         let refs: Vec<&[u8]> = page.iter().map(Vec::as_slice).collect();
         Ok(self
             .key
