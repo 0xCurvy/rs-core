@@ -227,7 +227,8 @@ pub fn run(case: usize, input: &[u8; 96]) -> [u8; 96] {
             None
         }
         14 => {
-            let account_secret = account_secret::AccountSecret::from_device_copy(scalar);
+            let account_secret =
+                account_secret::AccountSecret::from_device_copy(scalar).expect("a nonzero secret");
             let spend_secret = hash_ownership::SpendSecret::from_account_secret(&account_secret);
             output[..32].copy_from_slice(&field::fr_to_be_32(&spend_secret.pk_hash()));
             output[32..64].copy_from_slice(&spend_secret.nullifier_key().to_bytes()[..]);

@@ -67,7 +67,8 @@ fn domain_tags_match_the_vectors() {
 fn spend_secrets_match_the_vectors() {
     let v = vectors();
     for vector in v["spendSecrets"].as_array().unwrap() {
-        let account_secret = AccountSecret::from_device_copy(&unhex(text(vector, "accountSecret")));
+        let account_secret =
+            AccountSecret::from_device_copy(&unhex(text(vector, "accountSecret"))).unwrap();
         assert_eq!(
             hex(&account_secret.spend_secret()[..]),
             text(vector, "spendSecret")

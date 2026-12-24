@@ -1,11 +1,13 @@
 //! Account secret against `testdata/account_secret_vectors.json`: the official
 //! BIP-39 256-bit English pairs, RFC 3394 AES-256-KW, and HKDF / AES-KW /
-//! ML-KEM-1024 values computed with WebCrypto.
+//! ML-KEM-1024 values computed with WebCrypto. And against
+//! `testdata/v4_account.json`, the published test values of three accounts and
+//! the blobs and phrases to refuse.
 
 use aes_kw::{KeyInit, KwAes256};
 use curvy_core::account_secret::{
     AccountSecret, HKDF_SALT, PRF_INPUT_DERIVE, PRF_INPUT_WRAP, PhraseError, SecretOrigin,
-    UnwrapError, english_wordlist, english_words_by_prefix,
+    UnwrapError, ZeroBytesError, english_wordlist, english_words_by_prefix,
 };
 use serde_json::Value;
 
@@ -44,6 +46,9 @@ fn secret_hex(secret: &AccountSecret) -> String {
 const ZERO_PHRASE: &str = "abandon abandon abandon abandon abandon abandon abandon abandon \
     abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon \
     abandon abandon abandon abandon art";
+/// The phrase of 32 bytes of 0x7f.
+const PHRASE: &str = "legal winner thank year wave sausage worth useful legal winner thank year \
+    wave sausage worth useful legal winner thank year wave sausage worth title";
 
 #[test]
 fn labels_match_the_fixture() {
@@ -67,20 +72,52 @@ fn bip39_vectors_decode_and_encode() {
     for pair in pairs {
         let entropy = str_field(pair, "entropy");
         let mnemonic = str_field(pair, "mnemonic");
+        if unhex(entropy).iter().all(|byte| *byte == 0) {
+            assert_eq!(
+                AccountSecret::from_phrase(mnemonic).unwrap_err(),
+                PhraseError::ZeroSecret
+            );
+            continue;
+        }
         let secret = AccountSecret::from_phrase(mnemonic).expect("official vector decodes");
         assert_eq!(secret_hex(&secret), entropy);
-        let encoded = AccountSecret::from_device_copy(&arr(entropy)).phrase();
+        let encoded = AccountSecret::from_device_copy(&arr(entropy))
+            .unwrap()
+            .phrase();
         assert_eq!(encoded.as_str(), mnemonic);
     }
 }
 
 #[test]
-fn zero_secret_is_abandon_times_23_then_art() {
-    let secret = AccountSecret::from_device_copy(&[0; 32]);
+fn all_zero_bytes_are_refused_by_every_constructor() {
+    let zero = [0_u8; 32];
     assert_eq!(
-        secret.phrase().as_str(),
-        ZERO_PHRASE.split_whitespace().collect::<Vec<_>>().join(" ")
+        AccountSecret::from_device_copy(&zero).unwrap_err(),
+        ZeroBytesError
     );
+    assert_eq!(
+        AccountSecret::from_host_random(&zero, "host").unwrap_err(),
+        ZeroBytesError
+    );
+    assert_eq!(
+        AccountSecret::from_passkey_prf(&zero).unwrap_err(),
+        ZeroBytesError
+    );
+    assert_eq!(
+        AccountSecret::from_phrase(ZERO_PHRASE).unwrap_err(),
+        PhraseError::ZeroSecret
+    );
+    let (secret, _) = AccountSecret::generate().unwrap();
+    assert_eq!(secret.wrap_for_passkey(&zero).unwrap_err(), ZeroBytesError);
+    let blob = secret.wrap_for_passkey(&[1; 32]).unwrap();
+    assert_eq!(
+        AccountSecret::unwrap_with_passkey(&zero, &blob).unwrap_err(),
+        UnwrapError::ZeroPrfOutput
+    );
+    let mut one_bit = zero;
+    one_bit[31] = 1;
+    assert!(AccountSecret::from_device_copy(&one_bit).is_ok());
+    assert!(AccountSecret::from_passkey_prf(&one_bit).is_ok());
 }
 
 #[test]
@@ -96,15 +133,16 @@ fn phrase_round_trips_for_random_secrets() {
 
 #[test]
 fn phrase_input_is_normalized() {
-    let expected = secret_hex(&AccountSecret::from_phrase(ZERO_PHRASE).unwrap());
-    let words: Vec<&str> = ZERO_PHRASE.split_whitespace().collect();
+    let expected = secret_hex(&AccountSecret::from_phrase(PHRASE).unwrap());
+    let words: Vec<&str> = PHRASE.split_whitespace().collect();
     let variants = [
-        ZERO_PHRASE.to_uppercase(),
+        PHRASE.to_uppercase(),
         words.join("\t"),
         words.join("  "),
         format!("  {}  ", words.join(" ")),
         format!("\n{}\r\n", words.join(" \t\n ")),
         words.join("\u{a0}"),
+        words.join("\u{3000}"),
         words
             .iter()
             .enumerate()
@@ -227,24 +265,21 @@ fn passkey_vectors() {
     let v = vectors();
     for vector in v["passkey"].as_array().unwrap() {
         let prf: [u8; 32] = arr(str_field(vector, "prfOutput"));
-        let secret = AccountSecret::from_passkey_prf(&prf);
+        let secret = AccountSecret::from_passkey_prf(&prf).unwrap();
         assert_eq!(secret_hex(&secret), str_field(vector, "secret"));
 
         // The fixture's wrap key reproduces its blob under plain AES-256-KW ...
+        let wrapped = arr(str_field(vector, "wrappedSecret"));
+        let wrapped = AccountSecret::from_device_copy(&wrapped).unwrap();
         let kw = KwAes256::new_from_slice(&unhex(str_field(vector, "wrapKey"))).unwrap();
-        let mut blob = [0_u8; 40];
-        kw.wrap_key(&unhex(str_field(vector, "wrappedSecret")), &mut blob)
-            .unwrap();
+        let mut content = wrapped.account_check_id().to_vec();
+        content.extend(unhex(str_field(vector, "wrappedSecret")));
+        let mut blob = [1_u8; 73];
+        kw.wrap_key(&content, &mut blob[1..]).unwrap();
         assert_eq!(hex(&blob), str_field(vector, "blob"));
 
         // ... and the account secret API derives the same wrap key from the PRF output.
-        let wrapped: [u8; 32] = arr(str_field(vector, "wrappedSecret"));
-        let wrapped = AccountSecret::from_device_copy(&wrapped);
-        assert_eq!(
-            hex(&wrapped.wrap_for_passkey(&prf)),
-            str_field(vector, "blob")
-        );
-        let blob: [u8; 40] = arr(str_field(vector, "blob"));
+        assert_eq!(wrapped.wrap_for_passkey(&prf).unwrap(), blob);
         let opened = AccountSecret::unwrap_with_passkey(&prf, &blob).unwrap();
         assert_eq!(secret_hex(&opened), str_field(vector, "wrappedSecret"));
     }
@@ -254,7 +289,7 @@ fn passkey_vectors() {
 fn passkey_wrap_round_trips_and_rejects_other_passkeys_and_altered_blobs() {
     let (secret, _) = AccountSecret::generate().unwrap();
     let prf = [0x42_u8; 32];
-    let blob = secret.wrap_for_passkey(&prf);
+    let blob = secret.wrap_for_passkey(&prf).unwrap();
     let opened = AccountSecret::unwrap_with_passkey(&prf, &blob).unwrap();
     assert_eq!(secret_hex(&opened), secret_hex(&secret));
 
@@ -262,15 +297,19 @@ fn passkey_wrap_round_trips_and_rejects_other_passkeys_and_altered_blobs() {
     other[31] ^= 1;
     assert_eq!(
         AccountSecret::unwrap_with_passkey(&other, &blob).unwrap_err(),
-        UnwrapError
+        UnwrapError::Rejected
     );
 
     for bit in 0..blob.len() * 8 {
         let mut altered = blob;
         altered[bit / 8] ^= 1 << (bit % 8);
+        let expected = match altered[0] {
+            1 => UnwrapError::Rejected,
+            version => UnwrapError::UnknownVersion(version),
+        };
         assert_eq!(
             AccountSecret::unwrap_with_passkey(&prf, &altered).unwrap_err(),
-            UnwrapError,
+            expected,
             "bit {bit}"
         );
     }
@@ -278,8 +317,8 @@ fn passkey_wrap_round_trips_and_rejects_other_passkeys_and_altered_blobs() {
 
 #[test]
 fn a_different_passkey_derives_a_different_secret() {
-    let a = AccountSecret::from_passkey_prf(&[1; 32]);
-    let b = AccountSecret::from_passkey_prf(&[2; 32]);
+    let a = AccountSecret::from_passkey_prf(&[1; 32]).unwrap();
+    let b = AccountSecret::from_passkey_prf(&[2; 32]).unwrap();
     assert_ne!(secret_hex(&a), secret_hex(&b));
     assert_ne!(a.account_check_id(), b.account_check_id());
 }
@@ -290,7 +329,7 @@ fn account_check_vectors() {
     let vectors = v["accountCheck"].as_array().unwrap();
     assert!(vectors.len() >= 10);
     for vector in vectors {
-        let secret = AccountSecret::from_device_copy(&arr(str_field(vector, "secret")));
+        let secret = AccountSecret::from_device_copy(&arr(str_field(vector, "secret"))).unwrap();
         assert_eq!(
             hex(&secret.account_check_id()),
             str_field(vector, "accountCheckId")
@@ -317,7 +356,7 @@ fn generated_secrets_differ_and_name_their_generator() {
 #[test]
 fn host_random_keeps_bytes_and_label() {
     let bytes: [u8; 32] = core::array::from_fn(|i| i as u8 * 7);
-    let (secret, origin) = AccountSecret::from_host_random(&bytes, "SecRandomCopyBytes");
+    let (secret, origin) = AccountSecret::from_host_random(&bytes, "SecRandomCopyBytes").unwrap();
     assert_eq!(secret_hex(&secret), hex(&bytes));
     assert_eq!(
         origin,
@@ -331,7 +370,7 @@ fn host_random_keeps_bytes_and_label() {
 fn device_copy_round_trips() {
     let (secret, _) = AccountSecret::generate().unwrap();
     let copy = secret.export_for_device_copy();
-    let restored = AccountSecret::from_device_copy(&copy);
+    let restored = AccountSecret::from_device_copy(&copy).unwrap();
     assert_eq!(secret.account_check_id(), restored.account_check_id());
     assert_eq!(secret_hex(&restored), hex(&copy[..]));
 }
@@ -342,7 +381,7 @@ fn mlkem1024_view_key_seed_vectors() {
     let vectors = v["mlkem1024ViewKey"].as_array().unwrap();
     assert_eq!(vectors.len(), 9);
     for vector in vectors {
-        let secret = AccountSecret::from_device_copy(&arr(str_field(vector, "secret")));
+        let secret = AccountSecret::from_device_copy(&arr(str_field(vector, "secret"))).unwrap();
         let version = u32::try_from(vector["keyVersion"].as_u64().unwrap()).unwrap();
         assert_eq!(
             hex(&secret.mlkem1024_view_key_seed(version)[..]),
@@ -385,8 +424,105 @@ fn spend_secret_is_254_bits_differs_per_secret_and_survives_the_phrase() {
     assert_ne!(spend_secret[1..], secret.mlkem1024_view_key_seed(0)[1..32]);
     assert_ne!(spend_secret[1..], secret.account_check_id()[1..]);
     // Over 64 accounts bit 253 is used and the two above it never are.
-    let first_bytes = (0..64_u8).fold(0, |seen, seed| {
-        seen | AccountSecret::from_device_copy(&[seed; 32]).spend_secret()[0]
+    let first_bytes = (1..=64_u8).fold(0, |seen, seed| {
+        seen | AccountSecret::from_device_copy(&[seed; 32])
+            .unwrap()
+            .spend_secret()[0]
     });
     assert_eq!(first_bytes, 0x3f);
+}
+
+#[test]
+fn published_accounts_match() {
+    let v: Value = serde_json::from_str(include_str!("../testdata/v4_account.json")).unwrap();
+    let wrap_prf: [u8; 32] = arr(str_field(&v, "wrapPrfOutput"));
+    let derived = AccountSecret::from_passkey_prf(&arr(str_field(&v, "derivePrfOutput"))).unwrap();
+    let accounts = v["accounts"].as_array().unwrap();
+    assert_eq!(accounts.len(), 3);
+    assert_eq!(
+        secret_hex(&derived),
+        str_field(&accounts[0], "accountSecret")
+    );
+    for account in accounts {
+        let expected = str_field(account, "accountSecret");
+        let secret = AccountSecret::from_device_copy(&arr(expected)).unwrap();
+        assert_eq!(
+            hex(&secret.account_check_id()),
+            str_field(account, "checkId")
+        );
+        assert_eq!(secret.phrase().as_str(), str_field(account, "phrase"));
+        let restored = AccountSecret::from_phrase(str_field(account, "phrase")).unwrap();
+        assert_eq!(secret_hex(&restored), expected);
+        assert_eq!(
+            hex(&secret.spend_secret()[..]),
+            str_field(account, "spendSecret")
+        );
+        let blob = secret.wrap_for_passkey(&wrap_prf).unwrap();
+        assert_eq!(hex(&blob), str_field(account, "passkeyBlob"));
+        let opened = AccountSecret::unwrap_with_passkey(&wrap_prf, &blob).unwrap();
+        assert_eq!(secret_hex(&opened), expected);
+        let view_keys = account["viewKeys"].as_array().unwrap();
+        assert_eq!(view_keys.len(), 3);
+        for view_key in view_keys {
+            let version = u32::try_from(view_key["version"].as_u64().unwrap()).unwrap();
+            assert_eq!(
+                hex(&secret.mlkem1024_view_key_seed(version)[..]),
+                str_field(view_key, "seed")
+            );
+        }
+    }
+}
+
+#[test]
+fn published_blobs_and_phrases_are_refused() {
+    let v: Value = serde_json::from_str(include_str!("../testdata/v4_account.json")).unwrap();
+    let wrap_prf: [u8; 32] = arr(str_field(&v, "wrapPrfOutput"));
+    let blobs = v["refusedBlobs"].as_array().unwrap();
+    let errors = [
+        Some(UnwrapError::UnknownVersion(2)),
+        Some(UnwrapError::Rejected),
+        Some(UnwrapError::Rejected),
+        None, // 81 bytes: not a blob at all
+        Some(UnwrapError::Rejected),
+    ];
+    assert_eq!(blobs.len(), errors.len());
+    for (blob, expected) in blobs.iter().zip(errors) {
+        let bytes = <[u8; 73]>::try_from(unhex(str_field(blob, "blob"))).ok();
+        assert_eq!(
+            bytes.map(|blob| AccountSecret::unwrap_with_passkey(&wrap_prf, &blob).unwrap_err()),
+            expected,
+            "{}",
+            blob["case"]
+        );
+    }
+
+    let phrases = v["refusedPhrases"].as_array().unwrap();
+    let errors = [
+        PhraseError::WordCount(23),
+        PhraseError::UnknownWord { position: 7 },
+        PhraseError::Checksum,
+        PhraseError::ZeroSecret,
+    ];
+    assert_eq!(phrases.len(), errors.len());
+    for (phrase, expected) in phrases.iter().zip(errors) {
+        assert_eq!(
+            AccountSecret::from_phrase(str_field(phrase, "phrase")).unwrap_err(),
+            expected,
+            "{}",
+            phrase["case"]
+        );
+    }
+}
+
+#[test]
+fn the_first_unknown_word_is_named_whether_ascii_or_not() {
+    let words: Vec<&str> = PHRASE.split_whitespace().collect();
+    for (first, second) in [("curvy", "\u{e9}cole"), ("\u{e9}cole", "curvy")] {
+        let mut attempt = words.clone();
+        (attempt[2], attempt[8]) = (first, second);
+        assert_eq!(
+            AccountSecret::from_phrase(&attempt.join(" ")).unwrap_err(),
+            PhraseError::UnknownWord { position: 3 }
+        );
+    }
 }

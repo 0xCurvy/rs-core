@@ -12,8 +12,9 @@ candidates could break APIs from one candidate to the next.
 - `curvy_core::account_secret::AccountSecret`: a 32-byte account secret, erased on drop.
 - `AccountSecret::from_passkey_prf` derives a secret from a WebAuthn `prf` output.
 - `AccountSecret::generate` and `AccountSecret::from_host_random` create a secret and report its `SecretOrigin`.
-- `AccountSecret::from_phrase` and `AccountSecret::phrase`: the 24-word BIP-39 English encoding of the secret; `PhraseError` names the word count, unknown-word position or checksum.
-- `AccountSecret::wrap_for_passkey` and `AccountSecret::unwrap_with_passkey`: a 40-byte AES-256-KW passkey blob.
+- `AccountSecret::from_phrase` and `AccountSecret::phrase`: the 24-word BIP-39 English encoding of the secret; `PhraseError` names the word count, unknown-word position, checksum or all-zero secret.
+- `AccountSecret::wrap_for_passkey` and `AccountSecret::unwrap_with_passkey`: a 73-byte passkey blob: a version byte, then the account check id and the secret under AES-256-KW.
+- Account secrets and `prf` outputs of all zeros are refused.
 - `AccountSecret::account_check_id`: a public 32-byte id derived from the secret.
 - `AccountSecret::mlkem1024_view_key_seed`: the 64-byte ML-KEM-1024 view key seed for a key version.
 - `HKDF_SALT`: the `curvy/account/v1` salt of every account secret derivation.

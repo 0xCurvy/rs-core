@@ -127,6 +127,7 @@ const phraseOutcome = (phrase) => {
     if (error.code === "word-count") return `word-count:${error.wordCount}`;
     if (error.code === "unknown-word") return `unknown-word:${error.position}`;
     if (error.code === "checksum") return "checksum";
+    if (error.code === "zero-secret") return "zero-secret";
     throw error;
   }
 };

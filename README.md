@@ -132,10 +132,11 @@ the label the host passed.
 - The recovery phrase is the BIP-39 English encoding of the 32 secret bytes and
   nothing else: no BIP-39 seed, passphrase or BIP-32 derivation. Input is
   trimmed, lowercased and split on any whitespace; errors name the word count,
-  the 1-based position of an unknown word, or a checksum mismatch.
+  the 1-based position of an unknown word, a checksum mismatch, or the all-zero
+  secret.
 - Passkeys evaluate the WebAuthn `prf` extension with `PRF_INPUT_DERIVE` (the
   passkey that derives the secret) or `PRF_INPUT_WRAP` (a passkey that wraps it).
-  A wrapped secret is a 40-byte AES-256-KW blob; a blob opens only with the
+  A wrapped secret is a 73-byte blob; a blob opens only with the
   passkey that wrapped it.
 - `account_check_id` is a public 32-byte id that is equal for equal secrets.
 - `mlkem1024_view_key_seed(key_version)` derives the 64-byte ML-KEM-1024 seed

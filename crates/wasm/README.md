@@ -236,17 +236,18 @@ profile mapping, storage and worker ownership, cleanup and integration checks.
 | `generate()` | `{ secret, origin }`; `origin` is `{ kind: "generated", source: "webcrypto.getRandomValues" }` |
 | `fromHostRandom(bytes, source)` | `{ secret, origin }` for 32 host random bytes; `origin` is `{ kind: "host-supplied", source }` |
 | `fromPhrase(phrase)` | the secret of a 24-word recovery phrase |
-| `unwrapWithPasskey(prf, blob)` | the secret in a 40-byte passkey blob, given the `prf` output for `prfInputWrap()` |
+| `unwrapWithPasskey(prf, blob)` | the secret in a 73-byte passkey blob, given the `prf` output for `prfInputWrap()` |
 | `fromDeviceCopy(bytes)` | the secret from 32 bytes `exportForDeviceCopy()` returned |
 
-Instances have `phrase()`, `wrapForPasskey(prf)` (40-byte blob),
+Instances have `phrase()`, `wrapForPasskey(prf)` (73-byte blob),
 `accountCheckId()` (public, 32 bytes), `mlkem1024ViewKeySeed(keyVersion)`,
 `spendSecret()` and `exportForDeviceCopy()`.
 
 - The phrase is the BIP-39 English encoding of the secret bytes only. Input is
   trimmed, lowercased and split on any whitespace.
 - `fromPhrase` throws an `Error` whose `code` is `"word-count"` (with
-  `wordCount`), `"unknown-word"` (with the 1-based `position`) or `"checksum"`.
+  `wordCount`), `"unknown-word"` (with the 1-based `position`), `"checksum"`,
+  `"zero-secret"`, `"unknown-version"` or `"unwrap-failed"`.
   `unwrapWithPasskey` throws one with `code` `"unwrap-failed"` when the blob
   belongs to another passkey or was altered.
 - `exportForDeviceCopy()` returns the secret bytes. Erase the array
