@@ -18,6 +18,7 @@
 //! | [`note`] | `owner_hash`, `note_id`, `nullifier` | `poseidon-bls12-381` |
 //! | [`hash_ownership`] | spend key, `pkHash`, nullifier key, owner hash, note id and nullifier of hash-owned notes | `poseidon-bls12-381` |
 //! | [`delivery`] | the delivery word of a record, the address record and its code | `poseidon-bls12-381` |
+//! | [`notes_mmr`] | the v4 pool's notes tree: roots and paths at any note count | `poseidon-bls12-381` |
 //! | [`imt`] | [`imt::Imt`], [`imt::IndexedMerkleTree`], [`imt::OrderedMerkleTree`], [`imt::NotesFrontier`], [`imt::ShardedNotesTree`], inclusion proofs, `sharded_root`, `sharded_witness`, the `NOTES_*` constants | `poseidon-bls12-381` |
 //! | [`calldata`] | the calldata binding: commitment, challenge, evaluation, packed form | `poseidon-bls12-381` |
 //! | [`witness`] | the pending-notes commitment builders; the ephemeral-key encoding; with `bls12-381`, the withdrawal and aggregation builders | `poseidon-bls12-381` |
@@ -54,9 +55,10 @@ pub mod field;
 pub mod hash_ownership;
 pub mod imt;
 pub mod note;
+pub mod notes_mmr;
 pub mod stealth;
 pub mod witness;
 
-pub use crate::poseidon_bls12_381::poseidon;
+pub use crate::poseidon_bls12_381::{poseidon, poseidon_tagged};
 pub use field::{Bls12381Fr, Bls12381FrError, FIELD_MODULUS_DEC, Fr};
 pub use imt::{NOTES_SHARD_HEIGHT, NOTES_SHARD_SIZE, NOTES_TREE_DEPTH, NOTES_TREE_VERSION};

@@ -199,6 +199,19 @@ A note whose recipient already shares a key with the payer gets a 24-byte record
   `open`. An opened output is a candidate: confirm its note id.
 - `PaymentSecret::session_key` gives a session's key, for storage.
 
+### Notes tree
+
+`bls12_381::notes_mmr::NotesMmr` (`Bls12381NotesMmr`, `curvy_bls12_381_notes_mmr_*`)
+is the v4 pool's append-only notes tree, as a wallet or a monitor keeps it.
+
+- It holds the root of every full block of 64 notes, and the note ids of the blocks
+  its paths need: the note's own block and the block the root's note count ends in.
+  `drop_block` and `add_block` choose which.
+- `root_at(count)` and `path(leaf, count)` answer for every note count it has had.
+- Restore it with `from_blocks`, and compare its root with one the pool holds.
+- A path crosses as bytes; `NotePath::root` (`bls12381NotePathRoot`,
+  `curvy_bls12_381_note_path_root`) gives the root it climbs to.
+
 ### Address records
 
 `bls12_381::delivery::AddressRecord` is what an account publishes to be paid, 1606

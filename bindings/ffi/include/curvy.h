@@ -690,6 +690,130 @@ enum CurvyStatus curvy_bls12_381_hash_ownership_delivered_note(const char *pk_ha
                                                                char **out);
 
 /**
+ * Creates an empty notes tree and writes its handle.
+ * # Safety
+ * `out` points to writable handle storage.
+ */
+enum CurvyStatus curvy_bls12_381_notes_mmr_new(uint64_t *out);
+
+/**
+ * Creates the tree with the full blocks of `block_roots`, in order, and the note ids
+ * of the unfinished block after them, at most 63, and writes its handle. Check it:
+ * compare its root with a root the pool holds.
+ * # Safety
+ * Both inputs are readable for their lengths, multiples of 32; `out` points to
+ * writable handle storage.
+ */
+enum CurvyStatus curvy_bls12_381_notes_mmr_from_blocks(const uint8_t *block_roots,
+                                                       uintptr_t block_roots_len,
+                                                       const uint8_t *unfinished_note_ids,
+                                                       uintptr_t unfinished_note_ids_len,
+                                                       uint64_t *out);
+
+/**
+ * Frees a notes tree after its active operation completes.
+ */
+enum CurvyStatus curvy_bls12_381_notes_mmr_free(uint64_t handle);
+
+/**
+ * Appends note ids in order, without the 0 of an empty note slot, and writes the leaf
+ * index of the first. A refused call changes nothing. The note ids of a block that
+ * fills stay held until `curvy_bls12_381_notes_mmr_drop_block`.
+ * # Safety
+ * `note_ids` is readable for `len` bytes, a multiple of 32; `out_first_leaf` points to
+ * writable `uint32_t` storage.
+ */
+enum CurvyStatus curvy_bls12_381_notes_mmr_append(uint64_t handle,
+                                                  const uint8_t *note_ids,
+                                                  uintptr_t len,
+                                                  uint32_t *out_first_leaf);
+
+/**
+ * Writes the number of notes.
+ * # Safety
+ * `out` points to writable `uint32_t` storage.
+ */
+enum CurvyStatus curvy_bls12_381_notes_mmr_note_count(uint64_t handle, uint32_t *out);
+
+/**
+ * Writes the 32-byte root when the tree had `note_count` notes, zero for an empty
+ * tree. It needs the note ids of the block that count ends in.
+ * # Safety
+ * `out` points to writable `CurvyBytes`. Free output with `curvy_bytes_free`.
+ */
+enum CurvyStatus curvy_bls12_381_notes_mmr_root_at(uint64_t handle,
+                                                   uint32_t note_count,
+                                                   struct CurvyBytes *out);
+
+/**
+ * Writes the path of the note at `leaf` to the root of `note_count`, for a spend
+ * proof. It needs the note ids of the note's block and of the block that count ends in.
+ * # Safety
+ * `out` points to writable `CurvyBytes`. Free output with `curvy_bytes_free`.
+ */
+enum CurvyStatus curvy_bls12_381_notes_mmr_path(uint64_t handle,
+                                                uint32_t leaf,
+                                                uint32_t note_count,
+                                                struct CurvyBytes *out);
+
+/**
+ * Writes the root of every full block, for storage and
+ * `curvy_bls12_381_notes_mmr_from_blocks`.
+ * # Safety
+ * `out` points to writable `CurvyBytes`. Free output with `curvy_bytes_free`.
+ */
+enum CurvyStatus curvy_bls12_381_notes_mmr_block_roots(uint64_t handle, struct CurvyBytes *out);
+
+/**
+ * Writes the note ids of `block` that the tree holds: 64, or fewer in the unfinished
+ * block. Writes 0 bytes for a block it does not hold.
+ * # Safety
+ * `out` points to writable `CurvyBytes`. Free output with `curvy_bytes_free`.
+ */
+enum CurvyStatus curvy_bls12_381_notes_mmr_note_ids(uint64_t handle,
+                                                    uint32_t block,
+                                                    struct CurvyBytes *out);
+
+/**
+ * Holds the 64 note ids of a full block, after checking them against its root.
+ * # Safety
+ * `note_ids` is readable for `len` bytes.
+ */
+enum CurvyStatus curvy_bls12_381_notes_mmr_add_block(uint64_t handle,
+                                                     uint32_t block,
+                                                     const uint8_t *note_ids,
+                                                     uintptr_t len);
+
+/**
+ * Writes the full blocks whose note ids the tree holds, in order, as a JSON array of
+ * decimal strings.
+ * # Safety
+ * `out` points to writable string-pointer storage. Free output with
+ * `curvy_string_free`.
+ */
+enum CurvyStatus curvy_bls12_381_notes_mmr_held_blocks(uint64_t handle, char **out);
+
+/**
+ * Drops the note ids of a full block; a block the tree does not hold is left as it is.
+ * Keep the blocks of the account's own notes, and the blocks that the note counts of
+ * the roots it may name end in.
+ */
+enum CurvyStatus curvy_bls12_381_notes_mmr_drop_block(uint64_t handle, uint32_t block);
+
+/**
+ * Writes the 32-byte root that a path of a notes tree climbs to from `note_id`. Trust a
+ * path only when that is a root the pool holds.
+ * # Safety
+ * `path` and `note_id` are readable for their lengths; `out` points to writable
+ * `CurvyBytes`. Free output with `curvy_bytes_free`.
+ */
+enum CurvyStatus curvy_bls12_381_note_path_root(const uint8_t *path,
+                                                uintptr_t path_len,
+                                                const uint8_t *note_id,
+                                                uintptr_t note_id_len,
+                                                struct CurvyBytes *out);
+
+/**
  * Selects client limits when false and batch-prover limits when true.
  *
  * # Safety

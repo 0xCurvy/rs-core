@@ -34,6 +34,7 @@ mod eddsa;
 mod ephemeral;
 mod hash_ownership;
 mod notes;
+mod notes_mmr;
 mod params;
 mod stealth;
 mod trees;
@@ -53,6 +54,7 @@ pub use hash_ownership::{
     hash_ownership_domain_tags, hash_ownership_note_id, hash_ownership_owner_hash,
 };
 pub use notes::{note_id, nullifier, owner_hash, poseidon};
+pub use notes_mmr::{Bls12381NotesMmr, bls12_381_note_path_root};
 pub use stealth::{
     get_meta, is_valid_g1_point, new_meta, padding_announcement, scan, send, shared_secret,
     viewer_scan,
