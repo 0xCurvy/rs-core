@@ -64,8 +64,8 @@ async function measure({ url }) {
   };
   const me = wasm.MlKem1024ViewKey.fromViewKeySeed(new Uint8Array(64).fill(1));
   const other = wasm.MlKem1024ViewKey.fromViewKeySeed(new Uint8Array(64).fill(2));
-  const outputs = [{ amount: "1000000", tokenId: 1 }];
-  const send = (key) => wasm.mlkem1024SendPayment(key.viewPublicKey(), outputs).announcement;
+  const output = { amount: "1000000", tokenId: 1 };
+  const send = (key) => wasm.mlkem1024SendPayment(key.viewPublicKey(), output).announcement;
   const mine = send(me);
   const foreign = send(other);
   const mineRecord = wasm.mlkem1024SendPortalRecord(me.viewPublicKey()).portalRecord;
@@ -76,7 +76,7 @@ async function measure({ url }) {
 
   const results = {};
   results["view key from seed"] = time(5, 20, () => wasm.MlKem1024ViewKey.fromViewKeySeed(seed).free());
-  results["send_payment, 1 output"] = time(5, 100, () => wasm.mlkem1024SendPayment(otherPublicKey, outputs));
+  results["send_payment"] = time(5, 100, () => wasm.mlkem1024SendPayment(otherPublicKey, output));
   results["send_portal_record"] = time(5, 100, () => wasm.mlkem1024SendPortalRecord(otherPublicKey));
   for (const mode of ["conformant", "fast"]) {
     me.setScanMode(mode);

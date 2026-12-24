@@ -29,6 +29,7 @@ use wasm_bindgen::prelude::*;
 
 mod bound;
 mod cipher;
+mod delivery;
 mod eddsa;
 mod ephemeral;
 mod hash_ownership;
@@ -39,6 +40,9 @@ mod trees;
 
 pub use bound::{Bls12381BoundPendingCommitment, Bls12381CalldataBinding, bind_calldata};
 pub use cipher::{decrypt_amount_token, encrypt_amount_token};
+pub use delivery::{
+    bls12_381_decode_address_record, bls12_381_delivery_word, bls12_381_encode_address_record,
+};
 pub use eddsa::{
     Bls12381ScalarSigner, Bls12381SeedSigner, pub_from_private_key, pub_from_scalar, sign,
     sign_with_scalar, verify_signature,
