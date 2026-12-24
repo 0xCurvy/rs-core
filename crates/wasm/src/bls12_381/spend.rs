@@ -14,7 +14,7 @@ use wasm_bindgen::prelude::*;
 use super::hash_ownership::{Bls12381SpendKey, amount_input, field_input, invalid_note};
 use super::params::{NumberParam, StringParam};
 use crate::account_secret::coded_error;
-use crate::common::{decode_field, fixed_bytes, input_bytes, named_key_bytes};
+use crate::common::{decode_field, fixed_bytes, input_bytes, integer_in_range, named_key_bytes};
 
 #[wasm_bindgen(typescript_custom_section)]
 const TS_TYPES: &'static str = r#"
@@ -30,6 +30,7 @@ export interface SpendError extends Error {
     | "note-not-under-root"
     | "fee-slot"
     | "repeated-owner-hash"
+    | "no-owner"
     | "unbalanced"
     | "fee-note-mismatch"
     | "record-mismatch"
@@ -52,6 +53,7 @@ fn spend_error(error: SpendError) -> JsValue {
         SpendError::FeeSlot => "fee-slot",
         SpendError::RepeatedOwnerHash => "repeated-owner-hash",
         SpendError::Unbalanced => "unbalanced",
+        SpendError::NoOwner => "no-owner",
         SpendError::FeeNote => "fee-note-mismatch",
         SpendError::Record { slot } => {
             return coded_error(&error.to_string(), "record-mismatch", &[("slot", slot)]);
@@ -71,9 +73,16 @@ fn chain_id_input(value: &NumberParam) -> Result<u64, JsError> {
         .ok_or_else(|| JsError::new("chainId must be an integer between 1 and 2 ** 53 - 1"))
 }
 
-fn u16_input(value: &NumberParam, name: &str) -> Result<u16, JsError> {
-    let value = value.integer(name, 0, u32::from(u16::MAX))?;
-    Ok(value as u16)
+/// An integer that a spend states, from 0 to `max`. Any other value is a `SpendError`.
+fn stated_input(value: &NumberParam, name: &str, max: u32) -> Result<u32, JsValue> {
+    integer_in_range(value, 0, max).ok_or_else(|| {
+        let message = format!("{name} must be an integer between 0 and {max}");
+        coded_error(&message, "out-of-range", &[])
+    })
+}
+
+fn u16_input(value: &NumberParam, name: &str) -> Result<u16, JsValue> {
+    Ok(stated_input(value, name, u32::from(u16::MAX))? as u16)
 }
 
 fn slot_input(value: &NumberParam) -> Result<NoteSlot, JsError> {
@@ -128,7 +137,7 @@ impl Bls12381SpendBuilder {
                 chain_id: chain_id_input(chain_id)?,
                 pool: address_input(&pool, "pool")?,
             },
-            version: u16_input(version, "version")?,
+            version: version.integer("version", 0, u32::from(u16::MAX))? as u16,
             size,
             token: token_id.u32("tokenId")?,
             notes_root: decode_field(&notes_root, "notesRoot")?,
@@ -192,20 +201,26 @@ impl Bls12381SpendBuilder {
             .map_err(spend_error)
     }
 
-    /// Sets the 32-byte note secret of the protocol fee note, from the record of slot
-    /// 3. Its amount is `protocolFee`; leave it unset when that is 0. It drops the record
-    /// of slot 3, so set the record after the note. Throws a `SpendError`.
+    /// Sets the protocol fee note from the record of slot 3: its 32-byte note secret and
+    /// the decimal amount the record was made for, which must still be `protocolFee` when
+    /// the aggregation is finished. Leave it unset when that is 0. It drops the record of
+    /// slot 3, so set the record after the note. Throws a `SpendError`.
     #[wasm_bindgen(js_name = setFeeNote)]
     pub fn set_fee_note(
         &mut self,
         #[wasm_bindgen(js_name = noteSecret)] note_secret: js_sys::Uint8Array,
+        amount: &StringParam,
     ) -> Result<(), JsValue> {
         let note_secret = named_key_bytes(&note_secret, "noteSecret")?;
-        self.builder.set_fee_note(&note_secret).map_err(spend_error)
+        let amount = amount_input(amount)?;
+        self.builder
+            .set_fee_note(&note_secret, amount)
+            .map_err(spend_error)
     }
 
-    /// Sets the record that delivers the note of `slot`, 0 to 3, up to 65,535 bytes. The
-    /// builder does not check that it opens to that note. Throws a `SpendError`.
+    /// Sets the record that delivers the note of `slot`: a 1592-byte announcement, or in
+    /// slots 0 to 2 a 24-byte short record. The builder does not check that it opens to
+    /// that note. Throws a `SpendError`.
     #[wasm_bindgen(js_name = setRecord)]
     pub fn set_record(
         &mut self,
@@ -261,7 +276,7 @@ impl Bls12381SpendBuilder {
                 coded_error(message, "out-of-range", &[])
             })?,
         };
-        let payout_gas = payout_gas.u32("payoutGas")?;
+        let payout_gas = stated_input(payout_gas, "payoutGas", u32::MAX)?;
         let spend = self
             .builder
             .withdrawal(destination, network_fee, payout_gas);

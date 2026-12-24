@@ -377,8 +377,8 @@ BLS12-381 scalar field. These calls need the feature `bls12-381`.
 - Errors carry a `code`: `"invalid-field-element"` (with `argument`),
   `"invalid-note-secret"` or `"invalid-amount"`. A parameter of another type
   throws an `Error` that names it.
-- The recovery phrase restores every key. No call returns `sk`, `spendKey` or
-  `nk`, and each is erased on drop.
+- The recovery phrase restores every key. Only `circuitInput()`
+  holds `spendKey`; no call returns `sk` or `nk`. Each is erased on drop.
 - `sk` is `HKDF(account_secret, "spend-secret")` with the top two bits cleared and
   the salt `curvy/account/v1`.
 - `sharedSecret` is the 32-byte note secret of the note's delivery record, or a
@@ -411,7 +411,7 @@ const noteId = builder.setOutput(1, spendKey.pkHash(), own.noteSecret(1), change
 builder.setRecord(1, own.seal(1, { amount: change, tokenId }, noteId));
 if (fee !== "0") {
   const feeNote = mlkem1024SendPayment(feeViewKey, { amount: fee, tokenId });
-  builder.setFeeNote(feeNote.noteSecret);
+  builder.setFeeNote(feeNote.noteSecret, fee);
   builder.setRecord(3, feeNote.announcement);
 }
 const spend = builder.aggregation(feeRate, feePkHash);
@@ -426,7 +426,8 @@ const args = [spend.nullifiers(), spend.effects(), spend.proofBytes(JSON.stringi
 | `firstNullifier`, `total` | slot 0's nullifier, for `selfRecords`; the sum of the inputs |
 | `setOutput(slot, pkHash, noteSecret, amount)` | the note id of the note in slot 0, 1 or 2 |
 | `protocolFee(feeRate)` | the fee on the outputs set so far; those to the spender pay none |
-| `setFeeNote(noteSecret)`, `setRecord(slot, record)` | sets the fee note of slot 3, needed exactly when the fee is not 0, and a slot's record |
+| `setFeeNote(noteSecret, amount)` | sets the fee note of slot 3, needed exactly when the fee is not 0; `amount` is what its record was made for and must equal the fee |
+| `setRecord(slot, record)` | sets a slot's record: a 1592-byte announcement, or in slots 0 to 2 a 24-byte short record. Set it after the note: replacing a note drops its record |
 | `aggregation(feeRate, feePkHash)`, `withdrawal(destination, networkFee, payoutGas)` | the `Bls12381Spend` |
 | `spend.circuitInput()` | the circuit's input as JSON, for a prover |
 | `spend.nullifiers()`, `spend.effects()`, `spend.proofBytes(proofJson, rootKind, rootIndex)` | the arguments of the pool call |
@@ -436,6 +437,10 @@ const args = [spend.nullifiers(), spend.effects(), spend.proofBytes(JSON.stringi
 
 - Every rule of the circuit is checked before a proof is attempted. A broken one throws
   an error whose `code` names it and changes nothing.
+- The builder cannot tell whether a note will be found. Make each record for its note's
+  owner, secret, amount and token (a short record also for its note id), and self records
+  with this pool, chain and `firstNullifier`. Take a payee's `pkHash` and view key from
+  one address record, and the fee rate, fee owner and fee view key from the pool.
 - `rootKind` 0 names the current root (`rootIndex` 0), 1 the root of a ring period and 2
   a kept root. The proof does not cover the name.
 - When a payment is proved again, add the first attempt's first note first, until a

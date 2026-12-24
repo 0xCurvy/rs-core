@@ -98,7 +98,7 @@ use libcrux_ml_kem::mlkem1024::{self, MlKem1024Ciphertext, MlKem1024PublicKey};
 use rayon::prelude::*;
 use sha2::Sha256;
 use sha3::{Digest, Sha3_256};
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 use short_records::SelfRecordKey;
 
@@ -468,7 +468,10 @@ impl MlKem1024ViewKey {
     /// one addressed to this view key, in input order. Records of another length
     /// are skipped. With the `parallel` feature the page is scanned on rayon's
     /// pool.
-    pub fn scan_announcements(&self, announcements: &[&[u8]]) -> Vec<(usize, ReceivedPayment)> {
+    pub fn scan_announcements(
+        &self,
+        announcements: &[&[u8]],
+    ) -> Vec<(usize, Box<ReceivedPayment>)> {
         scan_page(announcements, |announcement| {
             self.scan_announcement(announcement)
         })
@@ -490,7 +493,7 @@ impl MlKem1024ViewKey {
     pub fn scan_portal_records(
         &self,
         portal_records: &[&[u8]],
-    ) -> Vec<(usize, Zeroizing<[u8; 32]>)> {
+    ) -> Vec<(usize, Box<Zeroizing<[u8; 32]>>)> {
         scan_page(portal_records, |record| self.scan_portal_record(record))
     }
 
@@ -527,12 +530,13 @@ impl MlKem1024ViewKey {
 }
 
 /// The index and result of each record of a page that `scan` opens, in input
-/// order.
+/// order. Results are boxed, so that a growing list leaves no copies of them.
 fn scan_page<T: Send>(
     records: &[&[u8]],
     scan: impl Fn(&[u8]) -> Option<T> + Sync,
-) -> Vec<(usize, T)> {
-    let scan_one = |(index, record): (usize, &&[u8])| scan(record).map(|found| (index, found));
+) -> Vec<(usize, Box<T>)> {
+    let scan_one =
+        |(index, record): (usize, &&[u8])| scan(record).map(|found| (index, Box::new(found)));
     #[cfg(feature = "parallel")]
     {
         records
@@ -613,8 +617,9 @@ impl fmt::Debug for MlKem1024ViewKey {
     }
 }
 
-/// What a note holds: an amount from 1 to [`MAX_AMOUNT`] and a 4-byte token id.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// What a note holds: an amount from 1 to [`MAX_AMOUNT`] and a 4-byte token id. The
+/// amount is erased on drop, and `Debug` does not print it.
+#[derive(Clone, PartialEq, Eq)]
 pub struct PaymentOutput {
     /// The amount, from 1 to [`MAX_AMOUNT`].
     pub amount: u128,
@@ -622,8 +627,23 @@ pub struct PaymentOutput {
     pub token_id: u32,
 }
 
+impl Drop for PaymentOutput {
+    fn drop(&mut self) {
+        self.amount.zeroize();
+    }
+}
+
+impl fmt::Debug for PaymentOutput {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PaymentOutput")
+            .field("token_id", &self.token_id)
+            .finish_non_exhaustive()
+    }
+}
+
 /// An output that was opened: its amount, token id and note secret. Unverified
-/// until the caller has matched its note id on chain.
+/// until the caller has matched its note id on chain. The amount and note secret are
+/// erased on drop, and `Debug` prints neither.
 #[derive(Clone, PartialEq, Eq)]
 pub struct ReceivedOutput {
     /// The opened amount.
@@ -634,10 +654,15 @@ pub struct ReceivedOutput {
     pub note_secret: Zeroizing<[u8; 32]>,
 }
 
+impl Drop for ReceivedOutput {
+    fn drop(&mut self) {
+        self.amount.zeroize();
+    }
+}
+
 impl fmt::Debug for ReceivedOutput {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ReceivedOutput")
-            .field("amount", &self.amount)
             .field("token_id", &self.token_id)
             .finish_non_exhaustive()
     }

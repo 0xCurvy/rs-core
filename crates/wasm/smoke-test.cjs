@@ -14,7 +14,25 @@ const args = process.argv.slice(2);
 const blsBuild = args.includes("--bls12-381");
 const modulePath = args.find((arg) => !arg.startsWith("--"));
 const moduleFile = require.resolve(modulePath ? path.resolve(modulePath) : "./pkg-node/curvy_wasm.js");
+// The module's linear memory, taken as the module is instantiated.
+let memory;
+const { Instance } = WebAssembly;
+WebAssembly.Instance = class extends Instance {
+  constructor(...args) {
+    super(...args);
+    memory = this.exports.memory;
+  }
+};
 const wasm = require(moduleFile);
+WebAssembly.Instance = Instance;
+
+/** The places in the module's memory that hold `secret`. */
+function copiesInMemory(secret) {
+  const bytes = Buffer.from(memory.buffer);
+  const places = [];
+  for (let at = bytes.indexOf(secret); at >= 0; at = bytes.indexOf(secret, at + 1)) places.push(at);
+  return places;
+}
 
 const TD = path.join(__dirname, "../core/testdata");
 const poseidonVectors = require(path.join(TD, "poseidon_vectors.json"));
@@ -616,6 +634,33 @@ console.log("Calldata binding and bound pending-commitment vectors passed");
     secretChecks += 3;
   }
 
+  // Once an account is freed, no copy of its secret or of a passkey output is left.
+  const kept = require("node:crypto").createHash("sha256").update("a secret to search for").digest();
+  const donor = wasm.AccountSecret.fromDeviceCopy(new Uint8Array(kept));
+  assert.ok(copiesInMemory(kept).length > 0, "a live account is found");
+  const donorPhrase = donor.phrase();
+  const donorBlob = donor.wrapForPasskey(prf);
+  donor.free();
+  const makers = {
+    fromDeviceCopy: () => wasm.AccountSecret.fromDeviceCopy(new Uint8Array(kept)),
+    fromHostRandom: () => wasm.AccountSecret.fromHostRandom(new Uint8Array(kept), "host").secret,
+    fromPhrase: () => wasm.AccountSecret.fromPhrase(donorPhrase),
+    unwrapWithPasskey: () => wasm.AccountSecret.unwrapWithPasskey(prf, donorBlob),
+    fromPasskeyPrf: () => wasm.AccountSecret.fromPasskeyPrf(prf),
+  };
+  for (const [name, make] of Object.entries(makers)) {
+    const made = make();
+    const secretOf = Buffer.from(made.exportForDeviceCopy());
+    const viewKey = wasm.MlKem1024ViewKey.fromAccountSecret(made, 0);
+    const seed = Buffer.from(made.mlkem1024ViewKeySeed(0));
+    viewKey.free();
+    made.free();
+    for (const [what, value] of [["secret", secretOf], ["prf output", Buffer.from(prf)], ["view key seed", seed]]) {
+      assert.deepStrictEqual(copiesInMemory(value), [], `${name}: ${what} left in memory`);
+      secretChecks++;
+    }
+  }
+
   console.log(`Account secret checks passed: ${secretChecks}`);
 }
 
@@ -833,6 +878,21 @@ console.log("Calldata binding and bound pending-commitment vectors passed");
   recordChecks++;
   for (const length of [0, 23, 25, 1592]) same(records.open(0, new Uint8Array(length), nullifier), undefined, `length ${length}`);
   records.free();
+  // A scan leaves no secret of the payments and deposits it found.
+  {
+    const reader = wasm.MlKem1024ViewKey.fromViewKeySeed(new Uint8Array(64).fill(0x51));
+    const paid = [1, 2, 3, 4, 5, 6].map((amount) => wasm.mlkem1024SendPayment(reader.viewPublicKey(), { amount: String(amount), tokenId: 1 }));
+    const deposited = [1, 2, 3, 4, 5, 6].map(() => wasm.mlkem1024SendPortalRecord(reader.viewPublicKey()));
+    const payments = reader.scanAnnouncements(paid.map((payment) => payment.announcement));
+    const portals = reader.scanPortalRecords(deposited.map((deposit) => deposit.portalRecord));
+    same([payments.length, portals.length].join(), "6,6", "a page of six");
+    const secrets = payments.flatMap((found) => [found.output.noteSecret, found.paymentSecret]);
+    for (const value of [...secrets, ...portals.map((found) => found.portalOwnerBlinding)]) {
+      assert.deepStrictEqual(copiesInMemory(Buffer.from(value)), [], "a scan left a secret in memory");
+      recordChecks++;
+    }
+    reader.free();
+  }
   // A page is an array: an array-like, a hole and an element that throws are refused, and
   // the key stays free to use and to erase.
   const thrower = Object.defineProperty([new Uint8Array(1592)], 0, { get() { throw new Error("read"); } });
@@ -1949,7 +2009,7 @@ function checkBls12381() {
       "Bls12381SpendBuilder.constructor": { valid: () => [spendOwner(), 1, new Uint8Array(20), 1, 2, 7, bytes(3)] },
       "Bls12381SpendBuilder.addInput": { make: () => spendBuilder(), summary: spendSummary, valid: () => [new Uint8Array(32), "5", spendTree.path(0, 1)] },
       "Bls12381SpendBuilder.setOutput": { make: () => spendBuilder(), summary: spendSummary, valid: () => [0, "1", new Uint8Array(32), "5"] },
-      "Bls12381SpendBuilder.setFeeNote": { make: () => spendBuilder(), summary: spendSummary, valid: () => [new Uint8Array(32)] },
+      "Bls12381SpendBuilder.setFeeNote": { make: () => spendBuilder(), summary: spendSummary, valid: () => [new Uint8Array(32), "5"] },
       "Bls12381SpendBuilder.setRecord": { make: () => spendBuilder(), summary: spendSummary, valid: () => [0, new Uint8Array(24)] },
       "Bls12381SpendBuilder.protocolFee": { make: () => spendBuilder(), summary: spendSummary, valid: () => [2] },
       "Bls12381SpendBuilder.aggregation": { make: () => spendToSelf(), summary: spendSummary, valid: () => [2, "1"] },
@@ -2181,9 +2241,13 @@ function checkBls12381() {
     code(() => payment.setOutput(3, key.pkHash(), fill(4), "499"), "fee-slot");
     payment.setOutput(2, key.pkHash(), fill(4), "499");
     code(() => payment.aggregation(2, feeKey.pkHash()), "fee-note-mismatch");
-    payment.setFeeNote(fill(5));
+    code(() => payment.setFeeNote(fill(5), "0"), "invalid-amount");
+    payment.setFeeNote(fill(5), "2");
+    code(() => payment.aggregation(2, feeKey.pkHash()), "fee-note-mismatch");
+    payment.setFeeNote(fill(5), "1");
     code(() => payment.aggregation(2, feeKey.pkHash()), "record-mismatch", 0);
-    for (const [slot, record] of [[0, "payee"], [2, "change"], [3, "fee"]]) payment.setRecord(slot, new Uint8Array(Buffer.from(record)));
+    for (const [slot, length] of [[0, 1592], [2, 24], [3, 1592]]) payment.setRecord(slot, fill(slot + 1, length));
+    code(() => payment.aggregation(2, "0"), "no-owner");
     code(() => payment.aggregation(1001, feeKey.pkHash()), "out-of-range");
     code(() => payment.aggregation(2, "01"), "invalid-field-element");
     code(() => payment.withdrawal(fill(1, 20), "0", 0), "withdrawal-has-outputs");
@@ -2194,7 +2258,8 @@ function checkBls12381() {
     const proof = spend.proofBytes(proofJson, 2, 9);
     bdeep(proof.slice(0, 512), wasm.bls12381ProofPoints(proofJson), "points");
     bdeep(proof.slice(512, 544), spend.publicSignals().slice(0, 32), "commitment");
-    beq(Buffer.from(proof.slice(544)).toString("latin1"), "\x02\0\0\0\x09\0\x05payee\0\0\0\x06change\0\x03fee", "root name and records");
+    const records = [Buffer.from([2, 0, 0, 0, 9, 6, 56]), fill(1, 1592), [0, 0, 0, 24], fill(3, 24), [6, 56], fill(4, 1592)];
+    bdeep(proof.slice(544), new Uint8Array(Buffer.concat(records.map((part) => Buffer.from(part)))), "root name and records");
     const input = JSON.parse(spend.circuitInput());
     bdeep(be32(input.x), spend.publicSignals().slice(64), "x");
     beq(input.inputAmounts.length, 5, "input slots");
@@ -2206,13 +2271,17 @@ function checkBls12381() {
     refusedWith(() => withdrawal.proofBytes(proofJson, 0, 1), /rootIndex/);
     refusedWith(() => withdrawal.proofBytes("{}", 0, 0), /proofJson/);
     code(() => both().withdrawal(fill(1, 20), "01", 0), "out-of-range");
+    code(() => both().withdrawal(fill(1, 20), "0", 2 ** 32), "out-of-range");
+    code(() => both().protocolFee(65536), "out-of-range");
     const replaced = both();
     replaced.setOutput(0, payee.pkHash(), fill(3), "1000");
     replaced.setRecord(0, fill(1, 24));
     replaced.setOutput(0, key.pkHash(), fill(4), "1000");
     code(() => replaced.aggregation(0, "1"), "record-mismatch", 0);
-    code(() => replaced.setRecord(0, fill(1, 65536)), "record-mismatch", 0);
-    code(() => replaced.setFeeNote(fill(0x40)), "invalid-note-secret");
+    for (const length of [0, 23, 1576, 1593]) code(() => replaced.setRecord(0, fill(1, length)), "record-mismatch", 0);
+    code(() => replaced.setRecord(3, fill(1, 24)), "record-mismatch", 3);
+    code(() => replaced.setFeeNote(fill(0x40), "1"), "invalid-note-secret");
+    code(() => replaced.setOutput(0, "0", fill(4), "1000"), "no-owner");
     refusedWith(() => both(3), /size/);
 
     const recover = (blinding) => new wasm.Bls12381PortalRecovery(key, blinding, 31337, fill(0x12, 20), fill(0xee, 20), fill(0xbe, 20));

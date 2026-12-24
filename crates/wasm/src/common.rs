@@ -22,7 +22,7 @@ use curvy_core::protocol::tree::{AppendableNotesTree, TreeError};
 use curvy_core::protocol::witness::MAX_PENDING_BATCH_SIZE;
 use js_sys::Reflect;
 use wasm_bindgen::prelude::*;
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 #[wasm_bindgen]
 extern "C" {
@@ -101,6 +101,27 @@ pub(crate) fn string_array(
         );
     }
     Ok(strings)
+}
+
+/// The stack that [`erasing_stack`] erases.
+const ERASED_STACK: usize = 16 * 1024;
+
+/// Runs `work`, then erases the stack its calls used: a value moved out of a frame
+/// leaves its bytes there, and linear memory keeps them until a later call.
+pub(crate) fn erasing_stack<T>(work: impl FnOnce() -> T) -> T {
+    #[inline(never)]
+    fn run<T>(work: impl FnOnce() -> T) -> T {
+        work()
+    }
+    #[inline(never)]
+    fn erase() {
+        let mut used = [0_u8; ERASED_STACK];
+        used.zeroize();
+        std::hint::black_box(&used);
+    }
+    let result = run(work);
+    erase();
+    result
 }
 
 /// The byte inputs of an array, each a `Uint8Array`. Anything else, an array-like and an

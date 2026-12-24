@@ -349,8 +349,7 @@ pub unsafe extern "C" fn curvy_account_secret_account_check_id(
     })
 }
 
-/// Writes the secret 32 secret bytes for a device copy. This is the only call
-/// that exposes the secret; `curvy_bytes_free` erases the output.
+/// Writes the 32 secret bytes for a device copy. `curvy_bytes_free` erases the output.
 /// # Safety
 /// `out` points to writable `CurvyBytes`. Free output with `curvy_bytes_free`.
 #[unsafe(no_mangle)]

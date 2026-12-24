@@ -247,21 +247,24 @@ pub unsafe extern "C" fn curvy_bls12_381_spend_builder_set_output(
     })
 }
 
-/// Sets the 32-byte note secret of the protocol fee note, from the record of slot 3. Its
-/// amount is `curvy_bls12_381_spend_builder_protocol_fee`; leave it unset when that is 0.
-/// It drops the record of slot 3, so set the record after the note.
+/// Sets the protocol fee note from the record of slot 3: its 32-byte note secret and the
+/// decimal amount the record was made for, which must still be
+/// `curvy_bls12_381_spend_builder_protocol_fee` when the aggregation is finished. Leave it
+/// unset when that is 0. It drops the record of slot 3, so set the record after the note.
 /// # Safety
-/// `note_secret` is readable for `len` bytes.
+/// `note_secret` is readable for `len` bytes; `amount` is a NUL-terminated UTF-8 string.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn curvy_bls12_381_spend_builder_set_fee_note(
     handle: u64,
     note_secret: *const u8,
     len: usize,
+    amount: *const c_char,
 ) -> CurvyStatus {
     call(|| {
         let note_secret = unsafe { fixed_in::<32>(note_secret, len, "note secret") }?;
+        let amount = unsafe { amount_in(amount) }?;
         Ok(builder(handle, |builder| {
-            match builder.set_fee_note(&note_secret) {
+            match builder.set_fee_note(&note_secret, amount) {
                 Ok(()) => CurvyStatus::Ok,
                 Err(error) => invalid_argument(error.to_string()),
             }
@@ -269,8 +272,8 @@ pub unsafe extern "C" fn curvy_bls12_381_spend_builder_set_fee_note(
     })
 }
 
-/// Sets the record that delivers the note of `slot`, 0 to 3, up to 65,535 bytes. The
-/// builder does not check that it opens to that note.
+/// Sets the record that delivers the note of `slot`: a 1592-byte announcement, or in slots
+/// 0 to 2 a 24-byte short record. The builder does not check that it opens to that note.
 /// # Safety
 /// `record` is readable for `len` bytes.
 #[unsafe(no_mangle)]

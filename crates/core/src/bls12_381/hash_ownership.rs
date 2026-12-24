@@ -44,8 +44,9 @@
 //!
 //! ## Contracts
 //!
-//! - No public call returns `sk`, `spendKey` or `nk`. Both key types are erased
-//!   on drop and are not `Clone`, and `Debug` prints no key material.
+//! - No public call returns `sk` or `nk`, and only the circuit input of a spend or a
+//!   recovery holds `spendKey`. Both key types are erased on drop and are not
+//!   `Clone`, and `Debug` prints no key material.
 //! - `sk`, `spendKey`, `nk`, `sharedSecret`, the amount and the token pass only
 //!   through fixed-schedule field arithmetic and constant-time conversions; the
 //!   only data-dependent branch is whether an input is in range.

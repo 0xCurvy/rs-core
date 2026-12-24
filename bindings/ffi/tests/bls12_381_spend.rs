@@ -200,10 +200,11 @@ fn a_payment_and_its_pool_arguments() {
     assert_eq!(protocol_fee(builder, 2).unwrap(), "1");
     let change = set_output(builder, 2, &own, &[4; 32], "499").unwrap();
     let fee_secret = [5_u8; 32];
-    let status =
-        unsafe { curvy_bls12_381_spend_builder_set_fee_note(builder, fee_secret.as_ptr(), 32) };
+    let status = unsafe {
+        curvy_bls12_381_spend_builder_set_fee_note(builder, fee_secret.as_ptr(), 32, c"1".as_ptr())
+    };
     assert_eq!(status, OK);
-    for (slot, record) in [(0, &b"payee"[..]), (2, b"change"), (3, b"fee")] {
+    for (slot, record) in [(0, &[1; 1592][..]), (2, &[2; 24]), (3, &[3; 1592])] {
         assert_eq!(set_record(builder, slot, record), OK);
     }
     let spend = aggregation(builder, 2, &fee_owner).unwrap();
@@ -234,7 +235,13 @@ fn a_payment_and_its_pool_arguments() {
     assert_eq!(proof[..512], points.unwrap());
     assert_eq!(proof[512..544], signals[..32]);
     assert_eq!(proof[544..549], [2, 0, 0, 0, 9]);
-    assert_eq!(&proof[549..], b"\0\x05payee\0\0\0\x06change\0\x03fee");
+    let mut records = 1592_u16.to_be_bytes().to_vec();
+    records.extend([1; 1592]);
+    records.extend([0, 0, 0, 24]);
+    records.extend([2; 24]);
+    records.extend(1592_u16.to_be_bytes());
+    records.extend([3; 1592]);
+    assert_eq!(proof[549..], records);
 
     let input =
         string_call(|out| unsafe { curvy_bls12_381_spend_circuit_input(spend, out) }).unwrap();
@@ -299,10 +306,11 @@ fn a_broken_rule_changes_nothing() {
     assert_refused(set_output(builder, 3, &own, &[3; 32], "1000"), REJECTED);
     assert_refused(set_output(builder, 4, &own, &[3; 32], "1000"), INVALID);
     assert_refused(set_output(builder, 0, "07", &[3; 32], "1000"), INVALID);
-    assert_eq!(set_record(builder, 4, b"x"), INVALID);
-    assert_eq!(set_record(builder, 0, &[0; 65_536]), REJECTED);
-    let status =
-        unsafe { curvy_bls12_381_spend_builder_set_fee_note(builder, [0x40; 32].as_ptr(), 32) };
+    assert_eq!(set_record(builder, 4, &[0; 24]), INVALID);
+    assert_eq!(set_record(builder, 0, &[0; 23]), REJECTED);
+    let status = unsafe {
+        curvy_bls12_381_spend_builder_set_fee_note(builder, [0x40; 32].as_ptr(), 32, c"1".as_ptr())
+    };
     assert_eq!(status, INVALID);
     assert_refused(protocol_fee(builder, 1001), REJECTED);
     assert_refused(protocol_fee(builder, 65_536), INVALID);
@@ -310,7 +318,7 @@ fn a_broken_rule_changes_nothing() {
     assert_refused(withdrawal(builder, &[1; 20], "01"), INVALID);
     set_output(builder, 0, &own, &[3; 32], "1000").unwrap();
     assert_refused(aggregation(builder, 2, &own), REJECTED);
-    assert_eq!(set_record(builder, 0, b"self"), OK);
+    assert_eq!(set_record(builder, 0, &[4; 24]), OK);
     aggregation(builder, 2, &own).unwrap();
     assert_refused(withdrawal(builder, &[1; 20], "0"), REJECTED);
 }

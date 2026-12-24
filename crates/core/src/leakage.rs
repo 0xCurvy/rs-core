@@ -86,7 +86,7 @@ pub const CASES: &[&str] = &[
     "poseidon_vartime",
     "mlkem_fast_filter",
     "mlkem_fast_filter_secret",
-    "spend_secret",
+    "spend_key",
     "nullifier",
     "delivered_note",
     "short_record",

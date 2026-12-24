@@ -1,7 +1,8 @@
 //! Hash note ownership: `Bls12381SpendKey`, `Bls12381NullifierKey` and the
 //! `bls12381HashOwnership*` functions.
 //!
-//! No call returns the spend key or the nullifier key. A field element is a
+//! Only `circuitInput()` of a spend or a recovery holds the spend key, and no call
+//! returns the nullifier key. A field element is a
 //! canonical decimal below the BLS12-381 scalar modulus; nothing is reduced. A
 //! refused field element, note secret or amount throws a `HashOwnershipError`. A
 //! parameter of another JavaScript type throws an `Error` that names it.

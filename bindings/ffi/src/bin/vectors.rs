@@ -178,8 +178,10 @@ fn spend_vectors(report: &mut Report) {
             )
         });
     }
-    ok(unsafe { curvy_bls12_381_spend_builder_set_fee_note(payment, [5; 32].as_ptr(), 32) });
-    for (slot, len) in [(0_u32, 24), (2, 1592), (3, 7)] {
+    ok(unsafe {
+        curvy_bls12_381_spend_builder_set_fee_note(payment, [5; 32].as_ptr(), 32, c"1".as_ptr())
+    });
+    for (slot, len) in [(0_u32, 24), (2, 1592), (3, 1592)] {
         let record = vec![slot as u8; len];
         ok(unsafe {
             curvy_bls12_381_spend_builder_set_record(payment, slot, record.as_ptr(), len)

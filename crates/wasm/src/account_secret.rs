@@ -18,7 +18,7 @@ pub(crate) fn key_version_from_js(value: &JsValue) -> Result<u32, JsError> {
 }
 use wasm_bindgen::prelude::*;
 
-use crate::common::{StringParam, fixed_bytes};
+use crate::common::{StringParam, erasing_stack, fixed_bytes};
 
 #[wasm_bindgen(typescript_custom_section)]
 const TS_TYPES: &'static str = r#"
@@ -115,18 +115,22 @@ impl WasmAccountSecret {
     /// Derives the secret from a 32-byte WebAuthn `prf` output for `prfInputDerive()`.
     #[wasm_bindgen(js_name = fromPasskeyPrf)]
     pub fn from_passkey_prf(prf: js_sys::Uint8Array) -> Result<WasmAccountSecret, JsError> {
-        let prf = fixed_bytes::<PRF_OUTPUT_LEN>(&prf, "prf output")?;
-        Ok(Self {
-            secret: AccountSecret::from_passkey_prf(&prf)?,
+        erasing_stack(|| {
+            let prf = fixed_bytes::<PRF_OUTPUT_LEN>(&prf, "prf output")?;
+            Ok(Self {
+                secret: AccountSecret::from_passkey_prf(&prf)?,
+            })
         })
     }
 
     /// Generates a secret with `crypto.getRandomValues`.
     #[wasm_bindgen(unchecked_return_type = "CreatedAccountSecret")]
     pub fn generate() -> Result<JsValue, JsError> {
-        let (secret, origin) =
-            AccountSecret::generate().map_err(|error| JsError::new(&error.to_string()))?;
-        Ok(created(secret, &origin))
+        erasing_stack(|| {
+            let (secret, origin) =
+                AccountSecret::generate().map_err(|error| JsError::new(&error.to_string()))?;
+            Ok(created(secret, &origin))
+        })
     }
 
     /// Builds a secret from 32 random bytes the host generated and records
@@ -136,10 +140,12 @@ impl WasmAccountSecret {
         bytes: js_sys::Uint8Array,
         source: &StringParam,
     ) -> Result<JsValue, JsError> {
-        let source = source.text("source")?;
-        let bytes = fixed_bytes::<SECRET_LEN>(&bytes, "host random bytes")?;
-        let (secret, origin) = AccountSecret::from_host_random(&bytes, &source)?;
-        Ok(created(secret, &origin))
+        erasing_stack(|| {
+            let source = source.text("source")?;
+            let bytes = fixed_bytes::<SECRET_LEN>(&bytes, "host random bytes")?;
+            let (secret, origin) = AccountSecret::from_host_random(&bytes, &source)?;
+            Ok(created(secret, &origin))
+        })
     }
 
     /// Restores a secret from its 24-word recovery phrase. Throws an
@@ -147,31 +153,35 @@ impl WasmAccountSecret {
     /// `"checksum"` or `"zero-secret"`.
     #[wasm_bindgen(js_name = fromPhrase)]
     pub fn from_phrase(phrase: &StringParam) -> Result<WasmAccountSecret, JsValue> {
-        let phrase = phrase.text("phrase")?;
-        AccountSecret::from_phrase(&phrase)
-            .map(|secret| Self { secret })
-            .map_err(|error| {
-                let message = error.to_string();
-                match error {
-                    PhraseError::WordCount(count) => {
-                        coded_error(&message, "word-count", &[("wordCount", count)])
+        erasing_stack(|| {
+            let phrase = phrase.text("phrase")?;
+            AccountSecret::from_phrase(&phrase)
+                .map(|secret| Self { secret })
+                .map_err(|error| {
+                    let message = error.to_string();
+                    match error {
+                        PhraseError::WordCount(count) => {
+                            coded_error(&message, "word-count", &[("wordCount", count)])
+                        }
+                        PhraseError::UnknownWord { position } => {
+                            coded_error(&message, "unknown-word", &[("position", position)])
+                        }
+                        PhraseError::Checksum => coded_error(&message, "checksum", &[]),
+                        PhraseError::ZeroSecret => coded_error(&message, "zero-secret", &[]),
                     }
-                    PhraseError::UnknownWord { position } => {
-                        coded_error(&message, "unknown-word", &[("position", position)])
-                    }
-                    PhraseError::Checksum => coded_error(&message, "checksum", &[]),
-                    PhraseError::ZeroSecret => coded_error(&message, "zero-secret", &[]),
-                }
-            })
+                })
+        })
     }
 
     /// Restores a secret from the 32 bytes `exportForDeviceCopy()` returned.
     /// The caller owns `bytes`.
     #[wasm_bindgen(js_name = fromDeviceCopy)]
     pub fn from_device_copy(bytes: js_sys::Uint8Array) -> Result<WasmAccountSecret, JsError> {
-        let bytes = fixed_bytes::<SECRET_LEN>(&bytes, "device copy")?;
-        Ok(Self {
-            secret: AccountSecret::from_device_copy(&bytes)?,
+        erasing_stack(|| {
+            let bytes = fixed_bytes::<SECRET_LEN>(&bytes, "device copy")?;
+            Ok(Self {
+                secret: AccountSecret::from_device_copy(&bytes)?,
+            })
         })
     }
 
@@ -184,30 +194,34 @@ impl WasmAccountSecret {
         prf: js_sys::Uint8Array,
         blob: js_sys::Uint8Array,
     ) -> Result<WasmAccountSecret, JsValue> {
-        let prf = fixed_bytes::<PRF_OUTPUT_LEN>(&prf, "prf output")?;
-        let blob = fixed_bytes::<PASSKEY_BLOB_LEN>(&blob, "passkey blob")?;
-        AccountSecret::unwrap_with_passkey(&prf, &blob)
-            .map(|secret| Self { secret })
-            .map_err(|error| {
-                let code = match error {
-                    UnwrapError::UnknownVersion(_) => "unknown-version",
-                    UnwrapError::ZeroPrfOutput | UnwrapError::Rejected => "unwrap-failed",
-                };
-                coded_error(&error.to_string(), code, &[])
-            })
+        erasing_stack(|| {
+            let prf = fixed_bytes::<PRF_OUTPUT_LEN>(&prf, "prf output")?;
+            let blob = fixed_bytes::<PASSKEY_BLOB_LEN>(&blob, "passkey blob")?;
+            AccountSecret::unwrap_with_passkey(&prf, &blob)
+                .map(|secret| Self { secret })
+                .map_err(|error| {
+                    let code = match error {
+                        UnwrapError::UnknownVersion(_) => "unknown-version",
+                        UnwrapError::ZeroPrfOutput | UnwrapError::Rejected => "unwrap-failed",
+                    };
+                    coded_error(&error.to_string(), code, &[])
+                })
+        })
     }
 
     /// The 24-word recovery phrase, words separated by single spaces.
     pub fn phrase(&self) -> js_sys::JsString {
-        js_sys::JsString::from(self.secret.phrase().as_str())
+        erasing_stack(|| js_sys::JsString::from(self.secret.phrase().as_str()))
     }
 
     /// Wraps the secret for a passkey, given its 32-byte `prf` output for
     /// `prfInputWrap()`. Returns the 73-byte blob.
     #[wasm_bindgen(js_name = wrapForPasskey)]
     pub fn wrap_for_passkey(&self, prf: js_sys::Uint8Array) -> Result<Vec<u8>, JsError> {
-        let prf = fixed_bytes::<PRF_OUTPUT_LEN>(&prf, "prf output")?;
-        Ok(self.secret.wrap_for_passkey(&prf)?.to_vec())
+        erasing_stack(|| {
+            let prf = fixed_bytes::<PRF_OUTPUT_LEN>(&prf, "prf output")?;
+            Ok(self.secret.wrap_for_passkey(&prf)?.to_vec())
+        })
     }
 
     /// The public 32-byte account check id.
@@ -224,17 +238,19 @@ impl WasmAccountSecret {
         &self,
         #[wasm_bindgen(js_name = keyVersion, unchecked_param_type = "number")] key_version: JsValue,
     ) -> Result<js_sys::Uint8Array, JsError> {
-        let key_version = key_version_from_js(&key_version)?;
-        Ok(js_sys::Uint8Array::from(
-            &self.secret.mlkem1024_view_key_seed(key_version)[..],
-        ))
+        erasing_stack(|| {
+            let key_version = key_version_from_js(&key_version)?;
+            Ok(js_sys::Uint8Array::from(
+                &self.secret.mlkem1024_view_key_seed(key_version)[..],
+            ))
+        })
     }
 
     /// Returns the secret bytes for a device copy. Erase the returned
     /// array (`fill(0)`) once it is stored.
     #[wasm_bindgen(js_name = exportForDeviceCopy)]
     pub fn export_for_device_copy(&self) -> js_sys::Uint8Array {
-        js_sys::Uint8Array::from(&self.secret.export_for_device_copy()[..])
+        erasing_stack(|| js_sys::Uint8Array::from(&self.secret.export_for_device_copy()[..]))
     }
 }
 

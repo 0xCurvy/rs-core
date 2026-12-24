@@ -335,8 +335,8 @@ view public key return `InvalidArgument`. A payer ignores features it does not k
 - Field elements are canonical decimal strings below the BLS12-381 scalar modulus;
   the shared secret and note secret are 32 bytes. Other values return
   `InvalidArgument`.
-- The recovery phrase restores every key. No call returns `sk`, `spendKey` or
-  `nk`, and each is erased on drop.
+- The recovery phrase restores every key. Only the circuit input of a spend or a recovery
+  holds `spendKey`; no call returns `sk` or `nk`. Each is erased on drop.
 - `sk` is `HKDF(account_secret, "spend-secret")` with the top two bits cleared and
   the salt `curvy/account/v1`.
 - `sharedSecret` is the 32-byte note secret of the note's delivery record, or a
@@ -362,7 +362,8 @@ view public key return `InvalidArgument`. A payer ignores features it does not k
 | `curvy_bls12_381_spend_builder_first_nullifier` / `_total` | `CurvyBytes`: slot 0's nullifier / the sum of the inputs, decimal |
 | `curvy_bls12_381_spend_builder_set_output` | `CurvyBytes`: the note id of the note in slot 0, 1 or 2 |
 | `curvy_bls12_381_spend_builder_protocol_fee` | the fee on the outputs set so far, decimal |
-| `curvy_bls12_381_spend_builder_set_fee_note` / `_set_record` | sets the fee note of slot 3, needed exactly when the fee is not 0 / a slot's record |
+| `curvy_bls12_381_spend_builder_set_fee_note` | sets the fee note of slot 3, needed exactly when the fee is not 0; its amount is what the record was made for and must equal the fee |
+| `curvy_bls12_381_spend_builder_set_record` | sets a slot's record: a 1592-byte announcement, or in slots 0 to 2 a 24-byte short record. Set it after the note: replacing a note drops its record |
 | `curvy_bls12_381_spend_builder_aggregation` / `_withdrawal` | handle of the spend |
 | `curvy_bls12_381_spend_circuit_input` | the circuit's input as JSON, for `curvy_bls12_381_resident_prover_*` |
 | `curvy_bls12_381_spend_nullifiers` / `_effects` / `_proof_bytes` | `CurvyBytes`: the arguments of the pool call |
@@ -373,5 +374,9 @@ view public key return `InvalidArgument`. A payer ignores features it does not k
 
 - A malformed input returns `InvalidArgument`. A call that breaks a rule of the circuit
   returns `Error`, names the rule in `curvy_last_error` and changes nothing.
+- The builder cannot tell whether a note will be found. Make each record for its note's
+  owner, secret, amount and token (a short record also for its note id), and self records
+  with this pool, chain and first nullifier. Take a payee's `pkHash` and view key from
+  one address record, and the fee rate, fee owner and fee view key from the pool.
 - The circuit input holds the spend key and the notes' secrets: keep it on the device,
   and never store it. `curvy_string_free` erases it.

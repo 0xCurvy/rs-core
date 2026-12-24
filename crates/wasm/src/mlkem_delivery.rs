@@ -8,7 +8,9 @@ use wasm_bindgen::prelude::*;
 use zeroize::Zeroizing;
 
 use crate::account_secret::{WasmAccountSecret, coded_error, key_version_from_js};
-use crate::common::{StringParam, byte_arrays, fixed_bytes, input_bytes, integer_in_range};
+use crate::common::{
+    StringParam, byte_arrays, erasing_stack, fixed_bytes, input_bytes, integer_in_range,
+};
 
 #[wasm_bindgen(typescript_custom_section)]
 const TS_TYPES: &'static str = r#"
@@ -199,9 +201,11 @@ impl WasmMlKem1024ViewKey {
     /// `seed` and should erase it.
     #[wasm_bindgen(js_name = fromViewKeySeed)]
     pub fn from_view_key_seed(seed: js_sys::Uint8Array) -> Result<WasmMlKem1024ViewKey, JsError> {
-        let seed = fixed_bytes::<MLKEM_SEED_LEN>(&seed, "view key seed")?;
-        Ok(Self {
-            key: MlKem1024ViewKey::from_view_key_seed(&seed),
+        erasing_stack(|| {
+            let seed = fixed_bytes::<MLKEM_SEED_LEN>(&seed, "view key seed")?;
+            Ok(Self {
+                key: MlKem1024ViewKey::from_view_key_seed(&seed),
+            })
         })
     }
 
@@ -212,9 +216,11 @@ impl WasmMlKem1024ViewKey {
         secret: &WasmAccountSecret,
         #[wasm_bindgen(js_name = keyVersion, unchecked_param_type = "number")] key_version: JsValue,
     ) -> Result<WasmMlKem1024ViewKey, JsError> {
-        let key_version = key_version_from_js(&key_version)?;
-        Ok(Self {
-            key: MlKem1024ViewKey::from_account_secret(&secret.secret, key_version),
+        erasing_stack(|| {
+            let key_version = key_version_from_js(&key_version)?;
+            Ok(Self {
+                key: MlKem1024ViewKey::from_account_secret(&secret.secret, key_version),
+            })
         })
     }
 
@@ -261,7 +267,8 @@ impl WasmMlKem1024ViewKey {
 
     /// The records of the notes the account makes for itself in the spend of
     /// `firstNullifier` (32 big-endian bytes) in the pool at the 20-byte address
-    /// `pool` on chain `chainId`. Throws an `MlKem1024DeliveryError`.
+    /// `pool` on chain `chainId`, from 1 to `2 ** 53 - 1`. Throws an
+    /// `MlKem1024DeliveryError`.
     #[wasm_bindgen(js_name = selfRecords)]
     pub fn self_records(
         &self,
@@ -314,11 +321,13 @@ impl WasmMlKem1024ViewKey {
         unchecked_return_type = "MlKem1024ReceivedPayment | undefined"
     )]
     pub fn scan_announcement(&self, announcement: js_sys::Uint8Array) -> Result<JsValue, JsError> {
-        let announcement = input_bytes(&announcement, "announcement")?;
-        let payment = self.key.scan_announcement(&announcement);
-        Ok(payment.map_or(JsValue::UNDEFINED, |payment| {
-            received_payment(&payment).into()
-        }))
+        erasing_stack(|| {
+            let announcement = input_bytes(&announcement, "announcement")?;
+            let payment = self.key.scan_announcement(&announcement);
+            Ok(payment.map_or(JsValue::UNDEFINED, |payment| {
+                received_payment(&payment).into()
+            }))
+        })
     }
 
     /// Scans a page of announcements and returns the matches in page order.
@@ -331,18 +340,20 @@ impl WasmMlKem1024ViewKey {
         &self,
         #[wasm_bindgen(unchecked_param_type = "Uint8Array[]")] announcements: js_sys::Array,
     ) -> Result<js_sys::Array, JsError> {
-        let page = byte_arrays(&announcements, "announcements")?;
-        let refs: Vec<&[u8]> = page.iter().map(Vec::as_slice).collect();
-        Ok(self
-            .key
-            .scan_announcements(&refs)
-            .iter()
-            .map(|(index, payment)| {
-                let object = received_payment(payment);
-                set_index(&object, *index);
-                JsValue::from(object)
-            })
-            .collect())
+        erasing_stack(|| {
+            let page = byte_arrays(&announcements, "announcements")?;
+            let refs: Vec<&[u8]> = page.iter().map(Vec::as_slice).collect();
+            Ok(self
+                .key
+                .scan_announcements(&refs)
+                .iter()
+                .map(|(index, payment)| {
+                    let object = received_payment(payment);
+                    set_index(&object, *index);
+                    JsValue::from(object)
+                })
+                .collect())
+        })
     }
 
     /// Scans one portal record. Returns the 32-byte portal owner blinding when
@@ -353,11 +364,13 @@ impl WasmMlKem1024ViewKey {
         &self,
         #[wasm_bindgen(js_name = portalRecord)] portal_record: js_sys::Uint8Array,
     ) -> Result<JsValue, JsError> {
-        let portal_record = input_bytes(&portal_record, "portalRecord")?;
-        let blinding = self.key.scan_portal_record(&portal_record);
-        Ok(blinding.map_or(JsValue::UNDEFINED, |blinding| {
-            js_sys::Uint8Array::from(&blinding[..]).into()
-        }))
+        erasing_stack(|| {
+            let portal_record = input_bytes(&portal_record, "portalRecord")?;
+            let blinding = self.key.scan_portal_record(&portal_record);
+            Ok(blinding.map_or(JsValue::UNDEFINED, |blinding| {
+                js_sys::Uint8Array::from(&blinding[..]).into()
+            }))
+        })
     }
 
     /// Scans a page of portal records and returns the matches in page order.
@@ -371,19 +384,21 @@ impl WasmMlKem1024ViewKey {
         #[wasm_bindgen(js_name = portalRecords, unchecked_param_type = "Uint8Array[]")]
         portal_records: js_sys::Array,
     ) -> Result<js_sys::Array, JsError> {
-        let page = byte_arrays(&portal_records, "portalRecords")?;
-        let refs: Vec<&[u8]> = page.iter().map(Vec::as_slice).collect();
-        Ok(self
-            .key
-            .scan_portal_records(&refs)
-            .iter()
-            .map(|(index, blinding)| {
-                let object = js_sys::Object::new();
-                set_index(&object, *index);
-                set_bytes(&object, "portalOwnerBlinding", &blinding[..]);
-                JsValue::from(object)
-            })
-            .collect())
+        erasing_stack(|| {
+            let page = byte_arrays(&portal_records, "portalRecords")?;
+            let refs: Vec<&[u8]> = page.iter().map(Vec::as_slice).collect();
+            Ok(self
+                .key
+                .scan_portal_records(&refs)
+                .iter()
+                .map(|(index, blinding)| {
+                    let object = js_sys::Object::new();
+                    set_index(&object, *index);
+                    set_bytes(&object, "portalOwnerBlinding", &blinding[..]);
+                    JsValue::from(object)
+                })
+                .collect())
+        })
     }
 }
 
@@ -535,13 +550,15 @@ impl WasmMlKem1024ShortRecords {
         record: js_sys::Uint8Array,
         #[wasm_bindgen(js_name = noteId)] note_id: js_sys::Uint8Array,
     ) -> Result<JsValue, JsValue> {
-        let slot = slot_from_js(&slot)?;
-        let record = input_bytes(&record, "record")?;
-        let note_id = fixed_bytes::<32>(&note_id, "noteId")?;
-        let Ok(record) = <&[u8; SHORT_RECORD_LEN]>::try_from(record.as_slice()) else {
-            return Ok(JsValue::UNDEFINED);
-        };
-        let output = self.records.open(slot, record, &note_id);
-        Ok(output.map_or(JsValue::UNDEFINED, |output| received_output(&output)))
+        erasing_stack(|| {
+            let slot = slot_from_js(&slot)?;
+            let record = input_bytes(&record, "record")?;
+            let note_id = fixed_bytes::<32>(&note_id, "noteId")?;
+            let Ok(record) = <&[u8; SHORT_RECORD_LEN]>::try_from(record.as_slice()) else {
+                return Ok(JsValue::UNDEFINED);
+            };
+            let output = self.records.open(slot, record, &note_id);
+            Ok(output.map_or(JsValue::UNDEFINED, |output| received_output(&output)))
+        })
     }
 }

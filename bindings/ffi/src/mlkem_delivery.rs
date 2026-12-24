@@ -252,7 +252,7 @@ pub unsafe extern "C" fn curvy_mlkem1024_view_key_view_public_key_hash(
 }
 
 /// Builds the records of the notes the account makes for itself in one spend,
-/// from the pool's chain id, its 20-byte address and the spend's 32-byte first
+/// from the pool's chain id (not 0), its 20-byte address and the spend's 32-byte first
 /// nullifier, and writes their handle.
 /// # Safety
 /// `pool` and `first_nullifier` are readable for their lengths; `out` points to

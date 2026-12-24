@@ -254,8 +254,7 @@ enum CurvyStatus curvy_account_secret_wrap_for_passkey(uint64_t handle,
 enum CurvyStatus curvy_account_secret_account_check_id(uint64_t handle, struct CurvyBytes *out);
 
 /**
- * Writes the secret 32 secret bytes for a device copy. This is the only call
- * that exposes the secret; `curvy_bytes_free` erases the output.
+ * Writes the 32 secret bytes for a device copy. `curvy_bytes_free` erases the output.
  * # Safety
  * `out` points to writable `CurvyBytes`. Free output with `curvy_bytes_free`.
  */
@@ -1124,19 +1123,21 @@ enum CurvyStatus curvy_bls12_381_spend_builder_set_output(uint64_t handle,
                                                           struct CurvyBytes *out_note_id);
 
 /**
- * Sets the 32-byte note secret of the protocol fee note, from the record of slot 3. Its
- * amount is `curvy_bls12_381_spend_builder_protocol_fee`; leave it unset when that is 0.
- * It drops the record of slot 3, so set the record after the note.
+ * Sets the protocol fee note from the record of slot 3: its 32-byte note secret and the
+ * decimal amount the record was made for, which must still be
+ * `curvy_bls12_381_spend_builder_protocol_fee` when the aggregation is finished. Leave it
+ * unset when that is 0. It drops the record of slot 3, so set the record after the note.
  * # Safety
- * `note_secret` is readable for `len` bytes.
+ * `note_secret` is readable for `len` bytes; `amount` is a NUL-terminated UTF-8 string.
  */
 enum CurvyStatus curvy_bls12_381_spend_builder_set_fee_note(uint64_t handle,
                                                             const uint8_t *note_secret,
-                                                            uintptr_t len);
+                                                            uintptr_t len,
+                                                            const char *amount);
 
 /**
- * Sets the record that delivers the note of `slot`, 0 to 3, up to 65,535 bytes. The
- * builder does not check that it opens to that note.
+ * Sets the record that delivers the note of `slot`: a 1592-byte announcement, or in slots
+ * 0 to 2 a 24-byte short record. The builder does not check that it opens to that note.
  * # Safety
  * `record` is readable for `len` bytes.
  */
@@ -2635,7 +2636,7 @@ enum CurvyStatus curvy_mlkem1024_view_key_view_public_key_hash(uint64_t handle,
 
 /**
  * Builds the records of the notes the account makes for itself in one spend,
- * from the pool's chain id, its 20-byte address and the spend's 32-byte first
+ * from the pool's chain id (not 0), its 20-byte address and the spend's 32-byte first
  * nullifier, and writes their handle.
  * # Safety
  * `pool` and `first_nullifier` are readable for their lengths; `out` points to

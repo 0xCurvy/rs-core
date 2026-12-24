@@ -2,7 +2,8 @@
 //! ids and delivered notes.
 //!
 //! A spend key or nullifier key lives behind a `u64` handle and is erased by its
-//! `*_free` function; no function returns either key. Field elements cross as
+//! `*_free` function. Only the circuit input of a spend or a recovery holds the spend
+//! key, and no function returns the nullifier key. Field elements cross as
 //! canonical decimal strings below the BLS12-381 scalar modulus; nothing is
 //! reduced. String outputs are freed with `curvy_string_free`, which erases them.
 

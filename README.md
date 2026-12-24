@@ -243,8 +243,8 @@ The WASM calls need the feature `bls12-381`. The Node.js binding has none.
 | `nullifier = Poseidon(NULLIFIER, nk, noteId)` | `NullifierKey::nullifier` | `nullifier` | `curvy_bls12_381_nullifier_key_nullifier` |
 | a delivered output's `ownerHash`, `noteId` | `delivered_note` | `bls12381HashOwnershipDeliveredNote` | `curvy_bls12_381_hash_ownership_delivered_note` |
 
-- The recovery phrase restores every key. No call returns `sk`, `spendKey` or
-  `nk`, and each is erased on drop.
+- The recovery phrase restores every key. Only a prepared spend's or recovery's circuit input
+  holds `spendKey`; no call returns `sk` or `nk`. Each is erased on drop.
 - `sk` is `HKDF(account_secret, "spend-secret")` with the top two bits cleared and
   the salt `curvy/account/v1`.
 - `sharedSecret` is the 32-byte note secret of the note's delivery record, or a
@@ -274,6 +274,11 @@ arguments of the pool call.
 
 - Every rule of the circuit is checked before a proof is attempted. The slots left over
   are padding, which looks like any other slot on chain.
+- The builder cannot tell whether a note will be found. Make each record for its note's
+  owner, secret, amount and token (a short record also for its note id), and self records
+  with this pool, chain and first nullifier. Take a payee's `pkHash` and view key from
+  one address record, and the fee rate, fee owner and fee view key from the pool.
+- Set a record after its note: replacing a note drops its record.
 - When a payment is proved again, add the first attempt's first note first, until a
   final block holds its nullifier. Two attempts can then never both land.
 - `circuit_input` holds the spend key and the notes' secrets: keep it on the device, and

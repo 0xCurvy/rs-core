@@ -178,7 +178,7 @@ fn pay_and_withdraw(run: &Run, size: SpendSize) -> Value {
         .expect("the payee's note");
     spend
         .set_record(slot(0), &paid.announcement)
-        .expect("a record below 64 KiB");
+        .expect("a record of a known size");
     let fee = spend.protocol_fee(FEE_RATE).expect("a rate");
     let change = spend.total() - 300_000 - fee;
     let records = payer.view_key.self_records(&SpendContext {
@@ -195,14 +195,14 @@ fn pay_and_withdraw(run: &Run, size: SpendSize) -> Value {
         .expect("an amount");
     spend
         .set_record(slot(1), &change_record)
-        .expect("a record below 64 KiB");
+        .expect("a record of a known size");
     let fee_paid = send_payment(fees.view_key.view_public_key(), &output(fee)).expect("random");
     spend
-        .set_fee_note(&fee_paid.note_secret)
+        .set_fee_note(&fee_paid.note_secret, fee)
         .expect("a note secret");
     spend
         .set_record(slot(3), &fee_paid.announcement)
-        .expect("a record below 64 KiB");
+        .expect("a record of a known size");
     let fee_owner = fees.spend_key.pk_hash();
     let payment = spend.aggregation(FEE_RATE, fee_owner).expect("a payment");
     let circuit = format!("verifyAggregationV4Bound_{inputs}_3");

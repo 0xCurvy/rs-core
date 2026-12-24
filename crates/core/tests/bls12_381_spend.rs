@@ -8,7 +8,7 @@ use curvy_core::bls12_381::field::{Fr, fr_from_dec, fr_to_be_32, fr_to_dec};
 use curvy_core::bls12_381::hash_ownership::{InvalidNote, SpendKey, delivered_note, note_id};
 use curvy_core::bls12_381::notes_mmr::{NotePath, NotesMmr};
 use curvy_core::bls12_381::spend::*;
-use curvy_core::mlkem_delivery::{MAX_AMOUNT, NoteSlot};
+use curvy_core::mlkem_delivery::{ANNOUNCEMENT_LEN, MAX_AMOUNT, NoteSlot, SHORT_RECORD_LEN};
 use serde_json::Value;
 
 fn text(value: &Value) -> &str {
@@ -171,6 +171,15 @@ fn slot(index: u32) -> NoteSlot {
     NoteSlot::new(index).unwrap()
 }
 
+/// An announcement's worth of bytes, and a short record's.
+fn long(byte: u8) -> [u8; ANNOUNCEMENT_LEN] {
+    [byte; ANNOUNCEMENT_LEN]
+}
+
+fn short(byte: u8) -> [u8; SHORT_RECORD_LEN] {
+    [byte; SHORT_RECORD_LEN]
+}
+
 /// 1,000 in: 500 to someone, 499 back, and a fee of 1 at 2 in a thousand.
 fn payment(wallet: &Wallet, size: SpendSize) -> SpendBuilder {
     let mut builder = wallet.builder(size, &[0, 1]);
@@ -183,8 +192,8 @@ fn payment(wallet: &Wallet, size: SpendSize) -> SpendBuilder {
         .set_output(slot(2), wallet.key.pk_hash(), &secret(12), 499)
         .unwrap();
     assert_eq!(builder.protocol_fee(2), Ok(1), "change pays no fee");
-    builder.set_fee_note(&secret(13)).unwrap();
-    for (index, record) in [(0, &b"payee"[..]), (2, b"change"), (3, b"fee")] {
+    builder.set_fee_note(&secret(13), 1).unwrap();
+    for (index, record) in [(0, &long(1)[..]), (2, &short(2)), (3, &long(3))] {
         builder.set_record(slot(index), record).unwrap();
     }
     builder
@@ -226,10 +235,10 @@ fn a_payment_states_its_notes_and_records() {
             id(fee_owner, &secret(13), 1),
         ],
         delivery_words: [
-            delivery_word(b"payee"),
+            delivery_word(&long(1)),
             zero,
-            delivery_word(b"change"),
-            delivery_word(b"fee"),
+            delivery_word(&short(2)),
+            delivery_word(&long(3)),
         ],
     });
     assert_eq!(
@@ -250,10 +259,16 @@ fn a_payment_states_its_notes_and_records() {
         fr_to_be_32(&spend.bound().binding.commitment)
     );
     assert_eq!(proof[544..549], [1, 1, 2, 3, 4]);
-    assert_eq!(
-        &proof[549..],
-        b"\x00\x05payee\x00\x00\x00\x06change\x00\x03fee"
-    );
+    let length = 1592_u16.to_be_bytes();
+    let records = [
+        &length[..],
+        &long(1),
+        &[0, 0, 0, 24],
+        &short(2),
+        &length,
+        &long(3),
+    ];
+    assert_eq!(proof[549..], records.concat());
 }
 
 #[test]
@@ -445,14 +460,18 @@ fn outputs_are_checked_before_a_proof_is_attempted() {
         SpendError::Unbalanced,
     );
     refused(
-        &|b| b.set_record(slot(1), b"none").unwrap(),
+        &|b| b.set_record(slot(1), &short(4)).unwrap(),
         2,
         SpendError::Record { slot: 1 },
     );
+    // The fee note was made for a fee of 1, and the pool's rate is another now.
     refused(
-        &|b| b.set_record(slot(3), b"").unwrap(),
-        2,
-        SpendError::Record { slot: 3 },
+        &|b| {
+            b.set_output(slot(2), own, &secret(12), 498).unwrap();
+            b.set_record(slot(2), &short(2)).unwrap();
+        },
+        4,
+        SpendError::FeeNote,
     );
     // One unit more in change leaves no fee, and the fee note's secret with nothing to own.
     refused(
@@ -464,8 +483,8 @@ fn outputs_are_checked_before_a_proof_is_attempted() {
         &|b| {
             b.set_output(slot(2), own, &secret(12), 249).unwrap();
             b.set_output(slot(1), own, &secret(12), 250).unwrap();
-            b.set_record(slot(1), b"more change").unwrap();
-            b.set_record(slot(2), b"change").unwrap();
+            b.set_record(slot(1), &short(4)).unwrap();
+            b.set_record(slot(2), &short(2)).unwrap();
         },
         2,
         SpendError::RepeatedOwnerHash,
@@ -492,7 +511,7 @@ fn outputs_are_checked_before_a_proof_is_attempted() {
     without_fee_note
         .set_output(slot(0), owner, &secret(1), 999)
         .unwrap();
-    without_fee_note.set_record(slot(0), b"payee").unwrap();
+    without_fee_note.set_record(slot(0), &long(1)).unwrap();
     assert_eq!(
         without_fee_note.aggregation(2, owner).unwrap_err(),
         SpendError::FeeNote
@@ -502,7 +521,7 @@ fn outputs_are_checked_before_a_proof_is_attempted() {
     consolidation
         .set_output(slot(0), own, &secret(1), 1000)
         .unwrap();
-    consolidation.set_record(slot(0), b"self").unwrap();
+    consolidation.set_record(slot(0), &short(1)).unwrap();
     assert_eq!(consolidation.protocol_fee(1000), Ok(0));
     consolidation.aggregation(1000, owner).unwrap();
 }
@@ -519,23 +538,39 @@ fn a_replaced_note_needs_a_new_record() {
         .unwrap();
     let missing = |slot| SpendError::Record { slot };
     assert_eq!(builder.aggregation(2, owner).unwrap_err(), missing(0));
-    builder.set_record(slot(0), b"payee again").unwrap();
-    builder.set_fee_note(&secret(23)).unwrap();
+    builder.set_record(slot(0), &long(9)).unwrap();
+    builder.set_fee_note(&secret(23), 1).unwrap();
     assert_eq!(builder.aggregation(2, owner).unwrap_err(), missing(3));
-    builder.set_record(slot(3), b"fee again").unwrap();
+    builder.set_record(slot(3), &long(8)).unwrap();
     builder.aggregation(2, owner).unwrap();
 
     // Refused calls keep what was set.
     let invalid = Err(SpendError::Note(InvalidNote::SharedSecret));
-    assert_eq!(builder.set_fee_note(&[0x40; 32]), invalid);
-    let long = vec![0; 65_536];
-    assert_eq!(builder.set_record(slot(0), &long), Err(missing(0)));
+    assert_eq!(builder.set_fee_note(&[0x40; 32], 1), invalid);
+    for (index, length) in [(0, 0), (0, 23), (0, 1576), (0, 1593), (3, 24), (3, 0)] {
+        let set = builder.set_record(slot(index), &vec![1; length]);
+        assert_eq!(set, Err(missing(index as usize)), "{length} bytes");
+    }
+    let nobody = Fr::from(0_u8);
+    assert_eq!(
+        builder.set_output(slot(0), nobody, &secret(24), 500),
+        Err(SpendError::NoOwner)
+    );
+    assert_eq!(
+        builder.aggregation(2, nobody).unwrap_err(),
+        SpendError::NoOwner
+    );
     let kept = builder.aggregation(2, owner).unwrap();
     let proof = kept.proof_bytes(&[0; 512], NotesRootName::Current);
-    assert_eq!(&proof[549..562], b"\0\x0bpayee again");
-    assert_eq!(encode_records(&[&long, b"", b"", b""]), None);
-    builder.set_record(slot(0), &long[1..]).unwrap();
-    builder.aggregation(2, owner).unwrap();
+    assert_eq!(proof[549..551], 1592_u16.to_be_bytes());
+    assert_eq!(proof[551..551 + 1592], long(9));
+}
+
+#[test]
+fn a_record_above_65535_bytes_has_no_encoding() {
+    let record = vec![0; 65_536];
+    assert_eq!(encode_records(&[&record, b"", b"", b""]), None);
+    assert!(encode_records(&[&record[1..], b"", b"", b""]).is_some());
 }
 
 #[test]
