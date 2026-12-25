@@ -413,26 +413,6 @@ fn mlkem1024_view_key_seeds_differ_by_version_and_secret_and_survive_the_phrase(
 }
 
 #[test]
-fn spend_secret_is_254_bits_differs_per_secret_and_survives_the_phrase() {
-    let (secret, _) = AccountSecret::generate().unwrap();
-    let spend_secret = secret.spend_secret();
-    assert_ne!(spend_secret[..2], [0, 0]);
-    let restored = AccountSecret::from_phrase(&secret.phrase()).unwrap();
-    assert_eq!(*restored.spend_secret(), *spend_secret);
-    let (other, _) = AccountSecret::generate().unwrap();
-    assert_ne!(*other.spend_secret(), *spend_secret);
-    assert_ne!(spend_secret[1..], secret.mlkem1024_view_key_seed(0)[1..32]);
-    assert_ne!(spend_secret[1..], secret.account_check_id()[1..]);
-    // Over 64 accounts bit 253 is used and the two above it never are.
-    let first_bytes = (1..=64_u8).fold(0, |seen, seed| {
-        seen | AccountSecret::from_device_copy(&[seed; 32])
-            .unwrap()
-            .spend_secret()[0]
-    });
-    assert_eq!(first_bytes, 0x3f);
-}
-
-#[test]
 fn published_accounts_match() {
     let v: Value = serde_json::from_str(include_str!("../testdata/v4_account.json")).unwrap();
     let wrap_prf: [u8; 32] = arr(str_field(&v, "wrapPrfOutput"));
@@ -453,10 +433,6 @@ fn published_accounts_match() {
         assert_eq!(secret.phrase().as_str(), str_field(account, "phrase"));
         let restored = AccountSecret::from_phrase(str_field(account, "phrase")).unwrap();
         assert_eq!(secret_hex(&restored), expected);
-        assert_eq!(
-            hex(&secret.spend_secret()[..]),
-            str_field(account, "spendSecret")
-        );
         let blob = secret.wrap_for_passkey(&wrap_prf).unwrap();
         assert_eq!(hex(&blob), str_field(account, "passkeyBlob"));
         let opened = AccountSecret::unwrap_with_passkey(&wrap_prf, &blob).unwrap();

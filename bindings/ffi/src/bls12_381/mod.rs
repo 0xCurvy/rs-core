@@ -19,7 +19,6 @@ use curvy_core::bls12_381::stealth::{self, ScanMatch, SendOutput, StealthError, 
 use curvy_prover::bls12_381::Bls12_381;
 
 use crate::curve::{Curve, Stealth};
-use crate::ops::hash_ownership::HashOwnershipRegistries;
 use crate::ops::prover::ProverRegistries;
 use crate::ops::trees::TreeRegistries;
 
@@ -29,12 +28,10 @@ pub(crate) struct Bls12381;
 
 static TREES: TreeRegistries<Fr> = TreeRegistries::new();
 static PROVERS: ProverRegistries<Bls12_381> = ProverRegistries::new();
-static HASH_OWNERSHIP: HashOwnershipRegistries<Fr> = HashOwnershipRegistries::new();
 
 impl Curve for Bls12381 {
     type Field = Fr;
     type Pairing = Bls12_381;
-    const NAME: &'static str = "BLS12-381";
 
     /// A canonical unsigned decimal below the scalar modulus. Nothing is reduced.
     fn field_input(s: &str) -> Result<Fr, String> {
@@ -49,9 +46,6 @@ impl Curve for Bls12381 {
 
     fn provers() -> &'static ProverRegistries<Bls12_381> {
         &PROVERS
-    }
-    fn hash_ownership() -> &'static HashOwnershipRegistries<Fr> {
-        &HASH_OWNERSHIP
     }
 }
 

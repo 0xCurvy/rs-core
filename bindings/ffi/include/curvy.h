@@ -287,15 +287,6 @@ enum CurvyStatus curvy_account_secret_mlkem1024_view_key_seed(uint64_t handle,
                                                               struct CurvyBytes *out);
 
 /**
- * Writes the account's 32-byte spend secret, a big-endian 254-bit value. It
- * spends every note the account owns; `curvy_bytes_free` erases the output.
- * `curvy_spend_secret_from_account_secret` keeps it behind a handle instead.
- * # Safety
- * `out` points to writable `CurvyBytes`. Free output with `curvy_bytes_free`.
- */
-enum CurvyStatus curvy_account_secret_spend_secret(uint64_t handle, struct CurvyBytes *out);
-
-/**
  * Writes the WebAuthn `prf` evaluation input for the passkey that derives the secret.
  * # Safety
  * `out` points to writable `CurvyBytes`. Free output with `curvy_bytes_free`.
@@ -575,65 +566,33 @@ enum CurvyStatus curvy_bls12_381_encode_ephemeral_key(const char *x, const char 
 enum CurvyStatus curvy_bls12_381_decode_ephemeral_key(const char *hi, const char *lo, char **out);
 
 /**
- * Builds the account's spend secret from an account secret handle: the
- * 254-bit value `curvy_account_secret_spend_secret` writes, as a BLS12-381
- * field element.
+ * Builds the account's spend key, `Poseidon(SPEND, sk)` of its spend secret
+ * `sk`, from an account secret handle.
  * # Safety
  * `out` points to writable handle storage.
  */
-enum CurvyStatus curvy_bls12_381_spend_secret_from_account_secret(uint64_t account_secret,
-                                                                  uint64_t *out);
+enum CurvyStatus curvy_bls12_381_spend_key_from_account_secret(uint64_t account_secret,
+                                                               uint64_t *out);
 
 /**
- * Imports a spend secret from a canonical 32-byte big-endian BLS12-381 field
- * element; returns `InvalidArgument` for any other bytes. The caller owns
- * `bytes` and should erase them after return.
- * # Safety
- * `bytes` is readable for `len` bytes; `out` points to writable handle storage.
+ * Erases and frees a spend key after its active operation completes.
  */
-enum CurvyStatus curvy_bls12_381_spend_secret_from_bytes(const uint8_t *bytes,
-                                                         uintptr_t len,
-                                                         uint64_t *out);
+enum CurvyStatus curvy_bls12_381_spend_key_free(uint64_t handle);
 
 /**
- * Erases and frees a spend secret after its active operation completes.
- */
-enum CurvyStatus curvy_bls12_381_spend_secret_free(uint64_t handle);
-
-/**
- * Writes the spend secret as 32 big-endian bytes, the private witness of a
- * spend proof. `curvy_bytes_free` erases the output.
- * # Safety
- * `out` points to writable `CurvyBytes`. Free output with `curvy_bytes_free`.
- */
-enum CurvyStatus curvy_bls12_381_spend_secret_to_bytes(uint64_t handle, struct CurvyBytes *out);
-
-/**
- * Writes `pkHash = Poseidon(SK_DOMAIN, sk)` over the BLS12-381 scalar field as
- * a decimal string.
+ * Writes `pkHash = Poseidon(OWNER_KEY, spendKey)` as a decimal string.
  * # Safety
  * `out` points to writable string-pointer storage. Free output with
  * `curvy_string_free`.
  */
-enum CurvyStatus curvy_bls12_381_spend_secret_pk_hash(uint64_t handle, char **out);
+enum CurvyStatus curvy_bls12_381_spend_key_pk_hash(uint64_t handle, char **out);
 
 /**
- * Builds the nullifier key `nk = Poseidon(NK_DOMAIN, sk)` and writes its handle.
+ * Builds the nullifier key `nk = Poseidon(NK, spendKey)` and writes its handle.
  * # Safety
  * `out` points to writable handle storage.
  */
-enum CurvyStatus curvy_bls12_381_spend_secret_nullifier_key(uint64_t handle, uint64_t *out);
-
-/**
- * Imports a nullifier key from a canonical 32-byte big-endian BLS12-381 field
- * element; returns `InvalidArgument` for any other bytes. The caller owns
- * `bytes` and should erase them after return.
- * # Safety
- * `bytes` is readable for `len` bytes; `out` points to writable handle storage.
- */
-enum CurvyStatus curvy_bls12_381_nullifier_key_from_bytes(const uint8_t *bytes,
-                                                          uintptr_t len,
-                                                          uint64_t *out);
+enum CurvyStatus curvy_bls12_381_spend_key_nullifier_key(uint64_t handle, uint64_t *out);
 
 /**
  * Erases and frees a nullifier key after its active operation completes.
@@ -641,16 +600,8 @@ enum CurvyStatus curvy_bls12_381_nullifier_key_from_bytes(const uint8_t *bytes,
 enum CurvyStatus curvy_bls12_381_nullifier_key_free(uint64_t handle);
 
 /**
- * Writes the nullifier key as 32 big-endian bytes, for a viewing-key export.
- * `curvy_bytes_free` erases the output.
- * # Safety
- * `out` points to writable `CurvyBytes`. Free output with `curvy_bytes_free`.
- */
-enum CurvyStatus curvy_bls12_381_nullifier_key_to_bytes(uint64_t handle, struct CurvyBytes *out);
-
-/**
- * Writes `nullifier = Poseidon(NULLIFIER_DOMAIN, nk, noteId)` as a decimal
- * string, from a canonical decimal note id below the BLS12-381 scalar modulus.
+ * Writes `nullifier = Poseidon(NULLIFIER, nk, noteId)` as a decimal string,
+ * from a canonical decimal note id.
  * # Safety
  * `note_id` is a NUL-terminated UTF-8 decimal string; `out` points to writable
  * string-pointer storage. Free output with `curvy_string_free`.
@@ -660,8 +611,8 @@ enum CurvyStatus curvy_bls12_381_nullifier_key_nullifier(uint64_t handle,
                                                          char **out);
 
 /**
- * Writes the five BLS12-381 domain tags as a JSON array of decimal strings:
- * `[spendSecret, nullifierKey, owner, noteId, nullifier]`.
+ * Writes the six domain tags as a JSON array of decimal strings:
+ * `[spend, ownerKey, nullifierKey, owner, noteId, nullifier]`.
  * # Safety
  * `out` points to writable string-pointer storage. Free output with
  * `curvy_string_free`.
@@ -669,37 +620,41 @@ enum CurvyStatus curvy_bls12_381_nullifier_key_nullifier(uint64_t handle,
 enum CurvyStatus curvy_bls12_381_hash_ownership_domain_tags(char **out);
 
 /**
- * Writes `ownerHash = Poseidon(OWNER_DOMAIN, pkHash, sharedSecret)` from
- * canonical decimal field elements below the BLS12-381 scalar modulus.
+ * Writes `ownerHash = Poseidon(OWNER, pkHash, sharedSecret)` as a decimal
+ * string, from a canonical decimal `pk_hash` and a 32-byte note secret or
+ * portal owner blinding, whose two highest bits are 0.
  * # Safety
- * The inputs are NUL-terminated UTF-8 decimal strings; `out` points to
- * writable string-pointer storage. Free output with `curvy_string_free`.
+ * `pk_hash` is a NUL-terminated UTF-8 decimal string; `shared_secret` is
+ * readable for `len` bytes; `out` points to writable string-pointer storage.
+ * Free output with `curvy_string_free`.
  */
 enum CurvyStatus curvy_bls12_381_hash_ownership_owner_hash(const char *pk_hash,
-                                                           const char *shared_secret,
+                                                           const uint8_t *shared_secret,
+                                                           uintptr_t len,
                                                            char **out);
 
 /**
- * Writes `noteId = Poseidon(NOTE_ID_DOMAIN, ownerHash, amount, token)` from
- * canonical decimal field elements below the BLS12-381 scalar modulus.
+ * Writes `noteId = Poseidon(NOTE_ID, ownerHash, amount, token)` as a decimal
+ * string, from a canonical decimal `owner_hash`, a decimal amount from 1 to
+ * 2^96 - 1 and the token id.
  * # Safety
- * The inputs are NUL-terminated UTF-8 decimal strings; `out` points to
- * writable string-pointer storage. Free output with `curvy_string_free`.
+ * `owner_hash` and `amount` are NUL-terminated UTF-8 decimal strings; `out`
+ * points to writable string-pointer storage. Free output with
+ * `curvy_string_free`.
  */
 enum CurvyStatus curvy_bls12_381_hash_ownership_note_id(const char *owner_hash,
                                                         const char *amount,
-                                                        const char *token,
+                                                        uint32_t token_id,
                                                         char **out);
 
 /**
  * Writes `[sharedSecret, ownerHash, noteId]` as decimal strings for an output
  * delivered to the holder of `pk_hash`: `note_secret` is the 32-byte note
- * secret of a delivery (first two bytes zero), `amount` its decimal amount
- * below 2^128 and `token` the token's canonical decimal BLS12-381 field
- * element. A received output is a note only when `noteId` equals the note id
- * on chain.
+ * secret of its record, `amount` its decimal amount from 1 to 2^96 - 1 and
+ * `token_id` its token id. A received output is a note only when `noteId` equals
+ * the note id on chain.
  * # Safety
- * `pk_hash`, `amount` and `token` are NUL-terminated UTF-8 decimal strings;
+ * `pk_hash` and `amount` are NUL-terminated UTF-8 decimal strings;
  * `note_secret` is readable for `len` bytes; `out` points to writable
  * string-pointer storage. Free output with `curvy_string_free`.
  */
@@ -707,7 +662,7 @@ enum CurvyStatus curvy_bls12_381_hash_ownership_delivered_note(const char *pk_ha
                                                                const uint8_t *note_secret,
                                                                uintptr_t len,
                                                                const char *amount,
-                                                               const char *token,
+                                                               uint32_t token_id,
                                                                char **out);
 
 /**
@@ -1496,157 +1451,6 @@ enum CurvyStatus curvy_viewer_scan(const char *v,
  */
 CURVY_DEPRECATED("BN254 is removed in a future release")
 int curvy_is_valid_bn254_point(const char *point);
-
-/**
- * Builds the account's spend secret from an account secret handle: the 254-bit
- * value `curvy_account_secret_spend_secret` writes, reduced modulo the BN254 order.
- * # Safety
- * `out` points to writable handle storage.
- */
-CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_spend_secret_from_account_secret")
-enum CurvyStatus curvy_spend_secret_from_account_secret(uint64_t account_secret,
-                                                        uint64_t *out);
-
-/**
- * Imports a spend secret from a canonical 32-byte big-endian field element;
- * returns `InvalidArgument` for any other bytes. The caller owns `bytes` and
- * should erase them after return.
- * # Safety
- * `bytes` is readable for `len` bytes; `out` points to writable handle storage.
- */
-CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_spend_secret_from_bytes")
-enum CurvyStatus curvy_spend_secret_from_bytes(const uint8_t *bytes,
-                                               uintptr_t len,
-                                               uint64_t *out);
-
-/**
- * Erases and frees a spend secret after its active operation completes.
- */
-CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_spend_secret_free")
-enum CurvyStatus curvy_spend_secret_free(uint64_t handle);
-
-/**
- * Writes the spend secret as 32 big-endian bytes, the private witness of a
- * spend proof. `curvy_bytes_free` erases the output.
- * # Safety
- * `out` points to writable `CurvyBytes`. Free output with `curvy_bytes_free`.
- */
-CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_spend_secret_to_bytes")
-enum CurvyStatus curvy_spend_secret_to_bytes(uint64_t handle,
-                                             struct CurvyBytes *out);
-
-/**
- * Writes `pkHash = Poseidon(SK_DOMAIN, sk)` as a decimal string.
- * # Safety
- * `out` points to writable string-pointer storage. Free output with
- * `curvy_string_free`.
- */
-CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_spend_secret_pk_hash")
-enum CurvyStatus curvy_spend_secret_pk_hash(uint64_t handle,
-                                            char **out);
-
-/**
- * Builds the nullifier key `nk = Poseidon(NK_DOMAIN, sk)` and writes its handle.
- * # Safety
- * `out` points to writable handle storage.
- */
-CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_spend_secret_nullifier_key")
-enum CurvyStatus curvy_spend_secret_nullifier_key(uint64_t handle,
-                                                  uint64_t *out);
-
-/**
- * Imports a nullifier key from a canonical 32-byte big-endian field element;
- * returns `InvalidArgument` for any other bytes. The caller owns `bytes` and
- * should erase them after return.
- * # Safety
- * `bytes` is readable for `len` bytes; `out` points to writable handle storage.
- */
-CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_nullifier_key_from_bytes")
-enum CurvyStatus curvy_nullifier_key_from_bytes(const uint8_t *bytes,
-                                                uintptr_t len,
-                                                uint64_t *out);
-
-/**
- * Erases and frees a nullifier key after its active operation completes.
- */
-CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_nullifier_key_free")
-enum CurvyStatus curvy_nullifier_key_free(uint64_t handle);
-
-/**
- * Writes the nullifier key as 32 big-endian bytes, for a viewing-key export.
- * `curvy_bytes_free` erases the output.
- * # Safety
- * `out` points to writable `CurvyBytes`. Free output with `curvy_bytes_free`.
- */
-CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_nullifier_key_to_bytes")
-enum CurvyStatus curvy_nullifier_key_to_bytes(uint64_t handle,
-                                              struct CurvyBytes *out);
-
-/**
- * Writes `nullifier = Poseidon(NULLIFIER_DOMAIN, nk, noteId)` as a decimal
- * string, from a canonical decimal note id.
- * # Safety
- * `note_id` is a NUL-terminated UTF-8 decimal string; `out` points to writable
- * string-pointer storage. Free output with `curvy_string_free`.
- */
-CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_nullifier_key_nullifier")
-enum CurvyStatus curvy_nullifier_key_nullifier(uint64_t handle,
-                                               const char *note_id,
-                                               char **out);
-
-/**
- * Writes the five BN254 domain tags as a JSON array of decimal strings:
- * `[spendSecret, nullifierKey, owner, noteId, nullifier]`.
- * # Safety
- * `out` points to writable string-pointer storage. Free output with
- * `curvy_string_free`.
- */
-CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_hash_ownership_domain_tags")
-enum CurvyStatus curvy_hash_ownership_domain_tags(char **out);
-
-/**
- * Writes `ownerHash = Poseidon(OWNER_DOMAIN, pkHash, sharedSecret)` from
- * canonical decimal field elements.
- * # Safety
- * The inputs are NUL-terminated UTF-8 decimal strings; `out` points to
- * writable string-pointer storage. Free output with `curvy_string_free`.
- */
-CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_hash_ownership_owner_hash")
-enum CurvyStatus curvy_hash_ownership_owner_hash(const char *pk_hash,
-                                                 const char *shared_secret,
-                                                 char **out);
-
-/**
- * Writes `noteId = Poseidon(NOTE_ID_DOMAIN, ownerHash, amount, token)` from
- * canonical decimal field elements.
- * # Safety
- * The inputs are NUL-terminated UTF-8 decimal strings; `out` points to
- * writable string-pointer storage. Free output with `curvy_string_free`.
- */
-CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_hash_ownership_note_id")
-enum CurvyStatus curvy_hash_ownership_note_id(const char *owner_hash,
-                                              const char *amount,
-                                              const char *token,
-                                              char **out);
-
-/**
- * Writes `[sharedSecret, ownerHash, noteId]` as decimal strings for an output
- * delivered to the holder of `pk_hash`: `note_secret` is the 32-byte note
- * secret of a delivery (first two bytes zero), `amount` its decimal amount
- * below 2^128 and `token` the token's canonical decimal field element. A
- * received output is a note only when `noteId` equals the note id on chain.
- * # Safety
- * `pk_hash`, `amount` and `token` are NUL-terminated UTF-8 decimal strings;
- * `note_secret` is readable for `len` bytes; `out` points to writable
- * string-pointer storage. Free output with `curvy_string_free`.
- */
-CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_hash_ownership_delivered_note")
-enum CurvyStatus curvy_hash_ownership_delivered_note(const char *pk_hash,
-                                                     const uint8_t *note_secret,
-                                                     uintptr_t len,
-                                                     const char *amount,
-                                                     const char *token,
-                                                     char **out);
 
 /**
  * Imports a 32-byte seed. The caller owns the input and may wipe it after return.

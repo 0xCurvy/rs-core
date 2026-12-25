@@ -204,35 +204,33 @@ An announcement opens a channel; later payments to the same recipient are
 
 ## Hash note ownership
 
-`curvy_core::hash_ownership` owns notes by a Poseidon hash of the account's
-spend secret, over BN254. Rust also has `curvy_core::bls12_381::hash_ownership`
-(feature `poseidon-bls12-381`). The WASM and C bindings expose both: the
-deprecated BN254 instance below, and the BLS12-381 one as `Bls12381SpendSecret`,
-`Bls12381NullifierKey` and `bls12381HashOwnership*` (feature `bls12-381`) and
-`curvy_bls12_381_spend_secret_*`, `curvy_bls12_381_nullifier_key_*` and
-`curvy_bls12_381_hash_ownership_*`. The Node.js binding has neither.
+`curvy_core::bls12_381::hash_ownership` (feature `poseidon-bls12-381`) owns notes
+by a Poseidon hash of the account's spend key, over the BLS12-381 scalar field.
+The WASM calls need the feature `bls12-381`. The Node.js binding has none.
 
 | Value | Rust | JavaScript | C |
 |---|---|---|---|
-| spend secret `sk` | `AccountSecret::spend_secret`, `SpendSecret` | `AccountSecret.spendSecret`, `SpendSecret` | `curvy_account_secret_spend_secret`, `curvy_spend_secret_*` |
-| `pkHash = Poseidon(SK_DOMAIN, sk)` | `SpendSecret::pk_hash` | `pkHash` | `curvy_spend_secret_pk_hash` |
-| `nk = Poseidon(NK_DOMAIN, sk)` | `SpendSecret::nullifier_key`, `NullifierKey` | `nullifierKey`, `NullifierKey` | `curvy_spend_secret_nullifier_key`, `curvy_nullifier_key_*` |
-| `ownerHash = Poseidon(OWNER_DOMAIN, pkHash, sharedSecret)` | `owner_hash` | `hashOwnershipOwnerHash` | `curvy_hash_ownership_owner_hash` |
-| `noteId = Poseidon(NOTE_ID_DOMAIN, ownerHash, amount, token)` | `note_id` | `hashOwnershipNoteId` | `curvy_hash_ownership_note_id` |
-| `nullifier = Poseidon(NULLIFIER_DOMAIN, nk, noteId)` | `NullifierKey::nullifier` | `nullifier` | `curvy_nullifier_key_nullifier` |
-| a delivered output's `sharedSecret`, `ownerHash`, `noteId` | `delivered_note` | `hashOwnershipDeliveredNote` | `curvy_hash_ownership_delivered_note` |
+| `spendKey = Poseidon(SPEND, sk)` | `SpendKey` | `Bls12381SpendKey` | `curvy_bls12_381_spend_key_*` |
+| `pkHash = Poseidon(OWNER_KEY, spendKey)` | `SpendKey::pk_hash` | `pkHash` | `curvy_bls12_381_spend_key_pk_hash` |
+| `nk = Poseidon(NK, spendKey)` | `NullifierKey` | `Bls12381NullifierKey` | `curvy_bls12_381_nullifier_key_*` |
+| `ownerHash = Poseidon(OWNER, pkHash, sharedSecret)` | `owner_hash` | `bls12381HashOwnershipOwnerHash` | `curvy_bls12_381_hash_ownership_owner_hash` |
+| `noteId = Poseidon(NOTE_ID, ownerHash, amount, token)` | `note_id` | `bls12381HashOwnershipNoteId` | `curvy_bls12_381_hash_ownership_note_id` |
+| `nullifier = Poseidon(NULLIFIER, nk, noteId)` | `NullifierKey::nullifier` | `nullifier` | `curvy_bls12_381_nullifier_key_nullifier` |
+| a delivered output's `sharedSecret`, `ownerHash`, `noteId` | `delivered_note` | `bls12381HashOwnershipDeliveredNote` | `curvy_bls12_381_hash_ownership_delivered_note` |
 
-- `sk` is `HKDF(account_secret, "spend-secret")` with the top two bits cleared,
-  254 bits, with the salt `curvy/account/v1`; the recovery phrase restores it.
-  BN254, whose scalar field is smaller, reduces it.
-- Domain tags are `SHA-256(label) mod r` of `curvy.owner.sk.v1`,
-  `curvy.owner.nk.v1`, `curvy.note.owner.v1`, `curvy.note.id.v1` and
-  `curvy.note.nullifier.v1`.
-- `sharedSecret` is a delivery's 240-bit note secret read as an integer, or a
-  shielded portal deposit's 254-bit portal owner blinding. The
-  `token` field element is the caller's.
-- `sk` and `nk` are erased on drop. `nk` recognizes the account's spent notes
-  and cannot spend.
+- The recovery phrase restores every key. No call returns `sk`, `spendKey` or
+  `nk`, and each is erased on drop.
+- `sk` is `HKDF(account_secret, "spend-secret")` with the top two bits cleared and
+  the salt `curvy/account/v1`.
+- `sharedSecret` is the 32-byte note secret of the note's delivery record, or a
+  portal record's owner blinding: a big-endian value below 2^254.
+- An amount is a decimal from 1 to 2^96 - 1, a token id a 32-bit integer. Other
+  inputs are refused.
+- Domain tags are `SHA-256(label) mod r` of `curvy.owner.spend.v1`,
+  `curvy.owner.pk.v1`, `curvy.owner.nk.v1`, `curvy.note.owner.v1`,
+  `curvy.note.id.v1` and `curvy.note.nullifier.v1`.
+- `nk` recognizes the account's spent notes and cannot spend.
+- A received output is a note only when its `noteId` equals the note id on chain.
 
 ## Witness evaluation and proving
 

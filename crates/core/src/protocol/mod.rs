@@ -10,7 +10,6 @@
 //! |---|---|
 //! | [`field`] | [`ProtocolField`], the canonical boundary type [`field::CanonicalFr`], decimal and byte codecs |
 //! | [`note`] | `owner_hash`, `note_id`, `nullifier` |
-//! | [`hash_ownership`] | spend secret, `pkHash`, nullifier key, owner hash, note id and nullifier of hash-owned notes |
 //! | [`tree`] | `Imt`, `IndexedMerkleTree`, `OrderedMerkleTree`, `NotesFrontier`, `ShardedNotesTree`, inclusion proofs, snapshots |
 //! | [`calldata`] | the calldata binding of the aggregator's bound circuits |
 //! | [`witness`] | `Note`, `Proof` and the SHA-256 pending-notes commitment |
@@ -23,7 +22,6 @@
 pub mod bound_pending;
 pub mod calldata;
 pub mod field;
-pub mod hash_ownership;
 pub mod note;
 pub mod tree;
 pub mod witness;

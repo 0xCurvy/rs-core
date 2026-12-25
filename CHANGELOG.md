@@ -31,22 +31,16 @@ candidates could break APIs from one candidate to the next.
 - `mlkem-fast-scan` feature: `ScanMode` and `MlKem1024ViewKey::set_scan_mode`; `ScanMode::Fast` decapsulates only announcements whose scan tag matches after K-PKE.Decrypt.
 - `@0xcurvy/rs-core-wasm`: the `MlKem1024ViewKey` class, `mlkem1024SendPayment`, `mlkem1024SendPortalRecord` and `mlkem1024ViewPublicKeyHash`, built with `mlkem-fast-scan`.
 - C ABI: `curvy_mlkem1024_*` functions and `CurvyMlKem1024ScanMode`.
-- `AccountSecret::spend_secret`: the 254-bit spend secret, HKDF label `spend-secret`.
-- `curvy_core::protocol::hash_ownership`: `SpendSecret` (`pk_hash`, `nullifier_key`), `NullifierKey` (`nullifier`), `owner_hash`, `note_id`, `domain_tag` and `domain_tags` over circomlib Poseidon, generic over the sealed `ProtocolField`.
-- `curvy_core::bls12_381::hash_ownership` (feature `poseidon-bls12-381`): the same items at the BLS12-381 scalar field.
-- `curvy_core::hash_ownership`: the same items at BN254.
-- `hash_ownership::delivered_note`: the shared secret, owner hash and note id of a delivered output from its note secret.
+- `curvy_core::bls12_381::hash_ownership` (feature `poseidon-bls12-381`): `SpendKey` (`from_account_secret`, `pk_hash`, `nullifier_key`), `NullifierKey` (`nullifier`), `owner_hash`, `note_id`, `delivered_note`, `domain_tag` and `domain_tags`. No call returns a key; amounts, token ids and shared secrets out of range are refused.
 - `mlkem_delivery::ChannelKey`: lookup tags, 24-byte tagged outputs (`send_tagged_output`, `open_tagged_output`) and re-keys (`send_rekey`, `open_rekey`).
 - `SentPayment::channel_key`, `ReceivedPayment::channel_key` and `MlKem1024ViewKey::self_channel_key`.
-- `@0xcurvy/rs-core-wasm`: `AccountSecret.spendSecret`, the `SpendSecret`, `NullifierKey` and `MlKem1024ChannelKey` classes, `MlKem1024ViewKey.selfChannelKey`, and `hashOwnershipDomainTags`, `hashOwnershipOwnerHash`, `hashOwnershipNoteId` and `hashOwnershipDeliveredNote`.
+- `@0xcurvy/rs-core-wasm`: the `MlKem1024ChannelKey` class and `MlKem1024ViewKey.selfChannelKey`.
 - `mlkem1024SendPayment` and the announcement scans return `channelKey`.
-- C ABI: `curvy_account_secret_spend_secret`, `curvy_spend_secret_*`, `curvy_nullifier_key_*`, `curvy_hash_ownership_*`, `curvy_mlkem1024_channel_key_*` and `curvy_mlkem1024_view_key_self_channel_key`.
-- `@0xcurvy/rs-core-wasm` (`--bls12-381`): `Bls12381SpendSecret`, `Bls12381NullifierKey`, `bls12381HashOwnershipDomainTags`, `bls12381HashOwnershipOwnerHash`, `bls12381HashOwnershipNoteId` and `bls12381HashOwnershipDeliveredNote`, hash note ownership over the BLS12-381 scalar field with the error codes of the BN254 exports.
-- C ABI: `curvy_bls12_381_spend_secret_*`, `curvy_bls12_381_nullifier_key_*` and `curvy_bls12_381_hash_ownership_*`, with their own handles.
+- C ABI: `curvy_mlkem1024_channel_key_*` and `curvy_mlkem1024_view_key_self_channel_key`.
+- `@0xcurvy/rs-core-wasm` (`--bls12-381`): `Bls12381SpendKey`, `Bls12381NullifierKey`, `bls12381HashOwnershipDomainTags`, `bls12381HashOwnershipOwnerHash`, `bls12381HashOwnershipNoteId` and `bls12381HashOwnershipDeliveredNote`.
+- C ABI: `curvy_bls12_381_spend_key_*`, `curvy_bls12_381_nullifier_key_*` and `curvy_bls12_381_hash_ownership_*`.
 - C ABI: `curvy_mlkem1024_send_payment` writes the channel key to `out_channel_key`; announcement scans list each match's channel key.
-- Leakage cases `spend_secret`, `nullifier`, `delivered_note` and `channel_tagged_output`.
-- `curvy_core::bls12_381::v4` (feature `poseidon-bls12-381`): `build_withdrawal`, `build_aggregation` and `build_portal_recovery` build the inputs of the v4 circuits from a `SpendSecret`, with no signature, and return the calldata words and their binding.
-- `bls12_381::v4::aggregation_fee`, `delivery_hash` and `portal_recovery_words`: the fee note's amount, the word that binds an aggregation's ML-KEM deliveries, and the calldata words of a portal recovery.
+- Leakage cases `spend_key`, `nullifier`, `delivered_note` and `channel_tagged_output`.
 - `crates/signet/scripts/build-graph.sh` reads `CIRCOM_PRIME` (`bn128`, the default, or `bls12381`)
   and prints `prime=`. A `bls12381` graph needs a `curvy-signet-ir-builder` with `--prime`
   (circom-witness-rs 0.2.0 or later), which `ir-builder.pin` names.
@@ -147,9 +141,8 @@ candidates could break APIs from one candidate to the next.
 
 ### Changed
 
-- `hash_ownership::{SpendSecret, NullifierKey, DomainTags, DeliveredNote}` are aliases of the generic types at BN254; `InvalidFieldElement` reads "bytes are not a canonical big-endian field element".
 - Deprecate the BN254 `curvy-core` modules `field`, `babyjubjub`, `poseidon`, `eddsa`, `note`,
-  `cipher`, `calldata`, `imt`, `witness`, `stealth` and `hash_ownership`, and the root `Fr`, `poseidon` and `NOTES_*`
+  `cipher`, `calldata`, `imt`, `witness` and `stealth`, and the root `Fr`, `poseidon` and `NOTES_*`
   re-exports; removed in a future release.
 - Deprecate `curvy_witness::{WitnessGraph, WitnessWorkspace}`, `sage::SageGraph` and
   `wire::FIELD_BN254_FR`; use the `bls12_381` types and `wire::FIELD_BLS12_381_FR`.
@@ -164,10 +157,8 @@ candidates could break APIs from one candidate to the next.
 - Mark the Node.js binding's `ResidentProver`, `IndexedMerkleTree`, `NotesFrontier`, `bindCalldata` and
   `bindCalldataPacked` `@deprecated`.
 - Mark the BN254 C functions with `CURVY_DEPRECATED` in `curvy.h`.
-- Mark the BN254 hash ownership exports deprecated: `curvy_spend_secret_*`, `curvy_nullifier_key_*` and
-  `curvy_hash_ownership_*` with `CURVY_DEPRECATED`, and `SpendSecret`, `NullifierKey` and `hashOwnership*`
-  `@deprecated`; each note names the BLS12-381 counterpart. The `curvy_account_secret_*` and
-  `curvy_mlkem1024_*` functions and their WASM exports hold no field element: both curves share them.
+- The `curvy_account_secret_*` and `curvy_mlkem1024_*` functions and their WASM exports hold no field
+  element: both curves share them.
 - The BN254 deprecation notes of proving, witness, Poseidon, Merkle tree and calldata-binding items
   name the BLS12-381 replacement, if there is one; those of key, signature, note-commitment,
   note-cipher and stealth items name none.

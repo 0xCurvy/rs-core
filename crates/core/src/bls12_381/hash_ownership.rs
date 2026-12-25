@@ -1,55 +1,385 @@
-//! Hash note ownership over the BLS12-381 scalar field, from
-//! [`crate::protocol::hash_ownership`].
+//! Hash note ownership: a note's owner is a Poseidon hash of a spend key.
 //!
-//! The constructions, domain tags and contracts are those of the generic
-//! module, at the BLS12-381 scalar field. The BN254 instance is
-//! `crate::hash_ownership`.
+//! An account's [`SpendKey`] is its only spend credential, and every value here
+//! follows from it. Its `pkHash` is public address material and the owner field
+//! of every note the account receives. Its nullifier key `nk`
+//! ([`NullifierKey`]) computes the nullifier of each of the account's notes and
+//! cannot spend. Each note's `sharedSecret` is the note secret that the note's
+//! delivery record gives ([`crate::mlkem_delivery`]).
+//!
+//! ## Constructions
+//!
+//! `Poseidon` is circomlib's Poseidon over the BLS12-381 scalar field. Each
+//! domain tag is `SHA-256(label) mod r`: the ASCII label hashed, the digest read
+//! as a big-endian integer and reduced modulo the field order `r`.
+//!
+//! | Value | Construction |
+//! |---|---|
+//! | `sk` | the account's 254-bit spend secret |
+//! | `spendKey` | `Poseidon(SPEND, sk)` |
+//! | `pkHash` | `Poseidon(OWNER_KEY, spendKey)` |
+//! | `nk` | `Poseidon(NK, spendKey)` |
+//! | `ownerHash` | `Poseidon(OWNER, pkHash, sharedSecret)` |
+//! | `noteId` | `Poseidon(NOTE_ID, ownerHash, amount, token)` |
+//! | `nullifier` | `Poseidon(NULLIFIER, nk, noteId)` |
+//!
+//! | Domain tag | Label |
+//! |---|---|
+//! | `SPEND` | [`SPEND_DOMAIN_LABEL`] (`curvy.owner.spend.v1`) |
+//! | `OWNER_KEY` | [`OWNER_KEY_DOMAIN_LABEL`] (`curvy.owner.pk.v1`) |
+//! | `NK` | [`NULLIFIER_KEY_DOMAIN_LABEL`] (`curvy.owner.nk.v1`) |
+//! | `OWNER` | [`OWNER_DOMAIN_LABEL`] (`curvy.note.owner.v1`) |
+//! | `NOTE_ID` | [`NOTE_ID_DOMAIN_LABEL`] (`curvy.note.id.v1`) |
+//! | `NULLIFIER` | [`NULLIFIER_DOMAIN_LABEL`] (`curvy.note.nullifier.v1`) |
+//!
+//! ## Inputs
+//!
+//! | Input | Range |
+//! |---|---|
+//! | `sharedSecret` | 32 big-endian bytes, the two highest bits 0 |
+//! | amount | 1 to 2^96 - 1 |
+//! | token | the vault's token id, 32 bits |
+//!
+//! Anything else is refused with [`InvalidNote`] before it is hashed.
+//!
+//! ## Contracts
+//!
+//! - No public call returns `sk`, `spendKey` or `nk`. Both key types are erased
+//!   on drop and are not `Clone`, and `Debug` prints no key material.
+//! - `sk`, `spendKey`, `nk`, `sharedSecret`, the amount and the token pass only
+//!   through fixed-schedule field arithmetic and constant-time conversions; the
+//!   only data-dependent branch is whether an input is in range.
+//! - `pkHash`, `ownerHash`, `noteId` and `nullifier` are public values.
+//! - The curve-point owner hash, note id and nullifier of [`super::note`] are
+//!   separate constructions and give different values.
+
+use core::fmt;
+use std::sync::LazyLock;
+
+use ark_ff::PrimeField;
+use sha2::{Digest, Sha256};
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use super::field::Fr;
-use crate::protocol::hash_ownership as generic;
+use crate::account_secret::AccountSecret;
+use crate::mlkem_delivery::MAX_AMOUNT;
+use crate::protocol::field::{ProtocolField, from_be_32_checked};
 
-pub use generic::{
-    InvalidFieldElement, InvalidNoteSecret, NOTE_ID_DOMAIN_LABEL, NULLIFIER_DOMAIN_LABEL,
-    NULLIFIER_KEY_DOMAIN_LABEL, OWNER_DOMAIN_LABEL, SPEND_SECRET_DOMAIN_LABEL, domain_tag,
-};
+/// Label of `SPEND`, the domain tag of `spendKey`.
+pub const SPEND_DOMAIN_LABEL: &str = "curvy.owner.spend.v1";
+/// Label of `OWNER_KEY`, the domain tag of `pkHash`.
+pub const OWNER_KEY_DOMAIN_LABEL: &str = "curvy.owner.pk.v1";
+/// Label of `NK`, the domain tag of `nk`.
+pub const NULLIFIER_KEY_DOMAIN_LABEL: &str = "curvy.owner.nk.v1";
+/// Label of `OWNER`, the domain tag of `ownerHash`.
+pub const OWNER_DOMAIN_LABEL: &str = "curvy.note.owner.v1";
+/// Label of `NOTE_ID`, the domain tag of `noteId`.
+pub const NOTE_ID_DOMAIN_LABEL: &str = "curvy.note.id.v1";
+/// Label of `NULLIFIER`, the domain tag of `nullifier`.
+pub const NULLIFIER_DOMAIN_LABEL: &str = "curvy.note.nullifier.v1";
 
-/// The five BLS12-381 domain tags, in table order.
-pub type DomainTags = generic::DomainTags<Fr>;
-/// The spend secret `sk`.
-pub type SpendSecret = generic::SpendSecret<Fr>;
-/// The nullifier key `nk`.
-pub type NullifierKey = generic::NullifierKey<Fr>;
-/// A delivered note's `sharedSecret`, `ownerHash` and `noteId`.
-pub type DeliveredNote = generic::DeliveredNote<Fr>;
+/// The domain tag of `label`: `SHA-256(label)` read as a big-endian integer,
+/// reduced modulo the field order.
+pub fn domain_tag(label: &str) -> Fr {
+    Fr::from_be_bytes_mod_order(&Sha256::digest(label.as_bytes()))
+}
 
-/// The BLS12-381 domain tags.
+/// The six domain tags, in table order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DomainTags {
+    /// `SPEND`.
+    pub spend: Fr,
+    /// `OWNER_KEY`.
+    pub owner_key: Fr,
+    /// `NK`.
+    pub nullifier_key: Fr,
+    /// `OWNER`.
+    pub owner: Fr,
+    /// `NOTE_ID`.
+    pub note_id: Fr,
+    /// `NULLIFIER`.
+    pub nullifier: Fr,
+}
+
+/// The domain tags.
 pub fn domain_tags() -> &'static DomainTags {
-    generic::domain_tags::<Fr>()
+    static TAGS: LazyLock<DomainTags> = LazyLock::new(|| DomainTags {
+        spend: domain_tag(SPEND_DOMAIN_LABEL),
+        owner_key: domain_tag(OWNER_KEY_DOMAIN_LABEL),
+        nullifier_key: domain_tag(NULLIFIER_KEY_DOMAIN_LABEL),
+        owner: domain_tag(OWNER_DOMAIN_LABEL),
+        note_id: domain_tag(NOTE_ID_DOMAIN_LABEL),
+        nullifier: domain_tag(NULLIFIER_DOMAIN_LABEL),
+    });
+    &TAGS
 }
 
-/// `ownerHash = Poseidon(OWNER_DOMAIN, pkHash, sharedSecret)`.
-pub fn owner_hash(pk_hash: Fr, shared_secret: Fr) -> Fr {
-    generic::owner_hash(pk_hash, shared_secret)
+/// An input that no note has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InvalidNote {
+    /// The shared secret is not below 2^254.
+    SharedSecret,
+    /// The amount is 0 or above 2^96 - 1.
+    Amount,
 }
 
-/// `noteId = Poseidon(NOTE_ID_DOMAIN, ownerHash, amount, token)`.
-pub fn note_id(owner_hash: Fr, amount: Fr, token: Fr) -> Fr {
-    generic::note_id(owner_hash, amount, token)
+impl fmt::Display for InvalidNote {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::SharedSecret => "the note secret is not below 2^254",
+            Self::Amount => "the amount is not from 1 to 2^96 - 1",
+        })
+    }
 }
 
-/// The `sharedSecret` of a delivered note: its 240-bit note secret read as a
-/// big-endian integer.
-pub fn shared_secret_from_note_secret(note_secret: &[u8; 32]) -> Result<Fr, InvalidNoteSecret> {
-    generic::shared_secret_from_note_secret(note_secret)
+impl std::error::Error for InvalidNote {}
+
+/// The spend key `spendKey`: a field element, the only credential that spends
+/// the account's notes.
+///
+/// It is erased on drop, the type is not `Clone`, and `Debug` prints no key
+/// material.
+pub struct SpendKey(Box<Fr>);
+
+impl SpendKey {
+    /// The account's spend key, `Poseidon(SPEND, sk)`.
+    pub fn from_account_secret(account_secret: &AccountSecret) -> Self {
+        Self::from_spend_secret(&account_secret.spend_secret())
+    }
+
+    /// `Poseidon(SPEND, sk)` of a 254-bit `sk`.
+    fn from_spend_secret(spend_secret: &[u8; 32]) -> Self {
+        let mut inputs = Zeroizing::new([domain_tags().spend, Fr::from(0_u8)]);
+        inputs[1] = from_be_32_checked(spend_secret).expect("a 254-bit value is below r");
+        Self(Box::new(Fr::poseidon(&inputs[..])))
+    }
+
+    /// `pkHash = Poseidon(OWNER_KEY, spendKey)`, the public owner field of the
+    /// account's notes.
+    pub fn pk_hash(&self) -> Fr {
+        let inputs = Zeroizing::new([domain_tags().owner_key, *self.0]);
+        Fr::poseidon(&inputs[..])
+    }
+
+    /// The nullifier key `nk = Poseidon(NK, spendKey)`.
+    pub fn nullifier_key(&self) -> NullifierKey {
+        let inputs = Zeroizing::new([domain_tags().nullifier_key, *self.0]);
+        NullifierKey(Box::new(Fr::poseidon(&inputs[..])))
+    }
+}
+
+impl Zeroize for SpendKey {
+    fn zeroize(&mut self) {
+        self.0.zeroize();
+    }
+}
+
+impl Drop for SpendKey {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
+}
+
+impl ZeroizeOnDrop for SpendKey {}
+
+impl fmt::Debug for SpendKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("SpendKey(..)")
+    }
+}
+
+/// The nullifier key `nk`: viewing-key material that computes the nullifiers
+/// of the account's notes. It cannot spend.
+///
+/// It is erased on drop, the type is not `Clone`, and `Debug` prints no key
+/// material.
+pub struct NullifierKey(Box<Fr>);
+
+impl NullifierKey {
+    /// `nullifier = Poseidon(NULLIFIER, nk, noteId)`.
+    pub fn nullifier(&self, note_id: Fr) -> Fr {
+        let inputs = Zeroizing::new([domain_tags().nullifier, *self.0, note_id]);
+        Fr::poseidon(&inputs[..])
+    }
+
+    /// The key whose value is `scalar`, below r.
+    #[cfg(feature = "leakage")]
+    pub(crate) fn leakage_from_bytes(scalar: &[u8; 32]) -> Self {
+        Self(Box::new(from_be_32_checked(scalar).expect("below r")))
+    }
+}
+
+impl Zeroize for NullifierKey {
+    fn zeroize(&mut self) {
+        self.0.zeroize();
+    }
+}
+
+impl Drop for NullifierKey {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
+}
+
+impl ZeroizeOnDrop for NullifierKey {}
+
+impl fmt::Debug for NullifierKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("NullifierKey(..)")
+    }
+}
+
+/// `ownerHash = Poseidon(OWNER, pkHash, sharedSecret)`. A portal's owner hash
+/// takes the portal owner blinding of its record as `shared_secret`.
+pub fn owner_hash(pk_hash: Fr, shared_secret: &[u8; 32]) -> Result<Fr, InvalidNote> {
+    let shared_secret = Zeroizing::new(shared_secret_field(shared_secret)?);
+    Ok(owner_hash_of(pk_hash, *shared_secret))
+}
+
+fn owner_hash_of(pk_hash: Fr, shared_secret: Fr) -> Fr {
+    let inputs = Zeroizing::new([domain_tags().owner, pk_hash, shared_secret]);
+    Fr::poseidon(&inputs[..])
+}
+
+/// `noteId = Poseidon(NOTE_ID, ownerHash, amount, token)`.
+pub fn note_id(owner_hash: Fr, amount: u128, token: u32) -> Result<Fr, InvalidNote> {
+    let in_range = (amount != 0) & (amount <= MAX_AMOUNT);
+    #[cfg(feature = "leakage")]
+    let in_range = crate::leakage::public_flag(in_range);
+    if !in_range {
+        return Err(InvalidNote::Amount);
+    }
+    let inputs = Zeroizing::new([
+        domain_tags().note_id,
+        owner_hash,
+        field_from_u128(amount),
+        field_from_u128(u128::from(token)),
+    ]);
+    Ok(Fr::poseidon(&inputs[..]))
+}
+
+/// A note secret as the field element `sharedSecret`.
+fn shared_secret_field(note_secret: &[u8; 32]) -> Result<Fr, InvalidNote> {
+    let in_range = note_secret[0] & 0xc0 == 0;
+    #[cfg(feature = "leakage")]
+    let in_range = crate::leakage::public_flag(in_range);
+    if !in_range {
+        return Err(InvalidNote::SharedSecret);
+    }
+    Ok(from_be_32_checked(note_secret).expect("a 254-bit value is below r"))
+}
+
+/// The field element of an integer below 2^128, converted in constant time.
+fn field_from_u128(value: u128) -> Fr {
+    let mut bytes = Zeroizing::new([0_u8; 32]);
+    bytes[16..].copy_from_slice(&value.to_be_bytes());
+    from_be_32_checked(&bytes[..]).expect("an integer below 2^128 is below r")
+}
+
+/// A delivered note's `sharedSecret`, `ownerHash` and `noteId`. The shared
+/// secret is erased on drop.
+#[derive(Clone, PartialEq, Eq)]
+pub struct DeliveredNote {
+    /// `sharedSecret`, from the note secret.
+    pub shared_secret: Fr,
+    /// `ownerHash = Poseidon(OWNER, pkHash, sharedSecret)`.
+    pub owner_hash: Fr,
+    /// `noteId = Poseidon(NOTE_ID, ownerHash, amount, token)`.
+    pub note_id: Fr,
+}
+
+impl Drop for DeliveredNote {
+    fn drop(&mut self) {
+        self.shared_secret.zeroize();
+    }
+}
+
+impl fmt::Debug for DeliveredNote {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DeliveredNote")
+            .field("owner_hash", &self.owner_hash)
+            .field("note_id", &self.note_id)
+            .finish_non_exhaustive()
+    }
 }
 
 /// The owner hash and note id of an output delivered to the holder of
 /// `pk_hash`, from its note secret, amount and token.
+///
+/// The payer calls it with the recipient's `pkHash` and the note secret of the
+/// record it made, to build the output note. The recipient calls it with its own
+/// `pkHash` and an opened record, and treats it as a note only when `note_id`
+/// equals the note id on chain.
 pub fn delivered_note(
     pk_hash: Fr,
     note_secret: &[u8; 32],
     amount: u128,
-    token: Fr,
-) -> Result<DeliveredNote, InvalidNoteSecret> {
-    generic::delivered_note(pk_hash, note_secret, amount, token)
+    token: u32,
+) -> Result<DeliveredNote, InvalidNote> {
+    let shared_secret = shared_secret_field(note_secret)?;
+    let owner_hash = owner_hash_of(pk_hash, shared_secret);
+    Ok(DeliveredNote {
+        shared_secret,
+        owner_hash,
+        note_id: note_id(owner_hash, amount, token)?,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bls12_381::field::{fr_from_dec, fr_to_be_32, fr_to_dec};
+
+    #[test]
+    fn field_from_u128_matches_arkworks() {
+        for value in [0, 1, u128::from(u64::MAX), MAX_AMOUNT, u128::MAX] {
+            assert_eq!(field_from_u128(value), Fr::from(value));
+        }
+    }
+
+    /// The values that no public call returns: `sk`, `spendKey` and `nk`.
+    #[test]
+    fn published_secrets_match() {
+        let vectors: serde_json::Value =
+            serde_json::from_str(include_str!("../../testdata/v4_ownership.json")).unwrap();
+        let accounts = vectors["accounts"].as_array().unwrap();
+        assert_eq!(accounts.len(), 5);
+        for account in accounts {
+            let text = |key: &str| account[key].as_str().unwrap();
+            let sk = fr_to_be_32(&fr_from_dec(text("sk")));
+            let spend_key = SpendKey::from_spend_secret(&sk);
+            if let Some(hex) = account["accountSecret"].as_str() {
+                let bytes = core::array::from_fn(|i| {
+                    u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap()
+                });
+                let account_secret = AccountSecret::from_device_copy(&bytes).unwrap();
+                assert_eq!(*account_secret.spend_secret(), sk);
+                assert_eq!(
+                    SpendKey::from_account_secret(&account_secret).0,
+                    spend_key.0
+                );
+            }
+            assert_eq!(*spend_key.0, fr_from_dec(text("spendKey")));
+            assert_eq!(fr_to_dec(&spend_key.pk_hash()), text("pkHash"));
+            assert_eq!(fr_to_dec(&spend_key.nullifier_key().0), text("nk"));
+        }
+        for note in vectors["notes"].as_array().unwrap() {
+            let field = |key: &str| fr_from_dec(note[key].as_str().unwrap());
+            let key = NullifierKey(Box::new(field("nk")));
+            assert_eq!(key.nullifier(field("noteId")), field("nullifier"));
+        }
+    }
+
+    #[test]
+    fn debug_prints_no_key_material() {
+        let secret = AccountSecret::from_device_copy(&[7; 32]).unwrap();
+        let spend_key = SpendKey::from_account_secret(&secret);
+        assert_eq!(format!("{spend_key:?}"), "SpendKey(..)");
+        assert_eq!(
+            format!("{:?}", spend_key.nullifier_key()),
+            "NullifierKey(..)"
+        );
+        let note = delivered_note(spend_key.pk_hash(), &[5; 32], 9, 1).unwrap();
+        assert!(!format!("{note:?}").contains(&note.shared_secret.to_string()));
+    }
 }

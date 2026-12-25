@@ -1,125 +1,148 @@
-//! The BLS12-381 hash note ownership exports: spend secret and nullifier key
-//! handles, owner hashes, note ids and delivered notes over the BLS12-381
-//! scalar field.
+//! Hash note ownership: spend key and nullifier key handles, owner hashes, note
+//! ids and delivered notes.
 //!
-//! A spend secret or nullifier key lives behind a `u64` handle and is erased by
-//! its `*_free` function; a BN254 handle is unknown here. Field elements cross
-//! as canonical decimal strings below the BLS12-381 scalar modulus; key bytes
-//! are canonical 32-byte big-endian [`CurvyBytes`] (free with
-//! `curvy_bytes_free`, which erases them). String outputs are freed with
-//! `curvy_string_free`, which erases them. Nothing is reduced.
+//! A spend key or nullifier key lives behind a `u64` handle and is erased by its
+//! `*_free` function; no function returns either key. Field elements cross as
+//! canonical decimal strings below the BLS12-381 scalar modulus; nothing is
+//! reduced. String outputs are freed with `curvy_string_free`, which erases them.
 
 use std::ffi::c_char;
 
-use super::Bls12381;
-use crate::abi::{CurvyBytes, CurvyStatus};
-use crate::ops;
+use curvy_core::bls12_381::field::{Bls12381Fr, Fr, fr_to_dec};
+use curvy_core::bls12_381::hash_ownership::{self, InvalidNote, NullifierKey, SpendKey};
+use curvy_core::mlkem_delivery::amount_from_dec;
 
-/// Builds the account's spend secret from an account secret handle: the
-/// 254-bit value `curvy_account_secret_spend_secret` writes, as a BLS12-381
-/// field element.
+use crate::abi::{
+    CurvyStatus, free_status, guard, null_output, set_last_error, str_in, str_vec_out, string_out,
+};
+use crate::account_secret::{fixed_in, with_secret};
+use crate::registry::Registry;
+
+static SPEND_KEYS: Registry<Option<SpendKey>> = Registry::new();
+static NULLIFIER_KEYS: Registry<Option<NullifierKey>> = Registry::new();
+
+fn invalid_argument(message: impl Into<String>) -> CurvyStatus {
+    set_last_error(message);
+    CurvyStatus::InvalidArgument
+}
+
+fn unknown_spend_key() -> CurvyStatus {
+    set_last_error("unknown or freed spend key handle");
+    CurvyStatus::InvalidHandle
+}
+
+fn unknown_nullifier_key() -> CurvyStatus {
+    set_last_error("unknown or freed nullifier key handle");
+    CurvyStatus::InvalidHandle
+}
+
+fn with_spend_key(handle: u64, body: impl FnOnce(&SpendKey) -> CurvyStatus) -> CurvyStatus {
+    SPEND_KEYS
+        .with(handle, |key| match key.as_ref() {
+            Some(key) => body(key),
+            None => unknown_spend_key(),
+        })
+        .unwrap_or_else(unknown_spend_key)
+}
+
+/// Parses a NUL-terminated canonical decimal field element.
+///
 /// # Safety
-/// `out` points to writable handle storage.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn curvy_bls12_381_spend_secret_from_account_secret(
-    account_secret: u64,
-    out: *mut u64,
-) -> CurvyStatus {
-    unsafe {
-        ops::hash_ownership::spend_secret_from_account_secret::<Bls12381>(account_secret, out)
+/// `ptr` is null or a NUL-terminated UTF-8 string.
+unsafe fn field_in(ptr: *const c_char, argument: &str) -> Result<Fr, CurvyStatus> {
+    let text = unsafe { str_in(ptr) }?;
+    Bls12381Fr::try_from_dec(text)
+        .map(Bls12381Fr::into_inner)
+        .map_err(|_| {
+            invalid_argument(format!(
+                "{argument} is not a canonical BLS12-381 field element"
+            ))
+        })
+}
+
+/// Parses a NUL-terminated note amount.
+///
+/// # Safety
+/// `ptr` is null or a NUL-terminated UTF-8 string.
+unsafe fn amount_in(ptr: *const c_char) -> Result<u128, CurvyStatus> {
+    let text = unsafe { str_in(ptr) }?;
+    amount_from_dec(text).ok_or_else(|| invalid_argument(InvalidNote::Amount.to_string()))
+}
+
+fn field_out(value: Result<Fr, InvalidNote>, out: *mut *mut c_char) -> CurvyStatus {
+    match value {
+        Ok(value) => string_out(fr_to_dec(&value), out),
+        Err(error) => invalid_argument(error.to_string()),
     }
 }
 
-/// Imports a spend secret from a canonical 32-byte big-endian BLS12-381 field
-/// element; returns `InvalidArgument` for any other bytes. The caller owns
-/// `bytes` and should erase them after return.
+/// Builds the account's spend key, `Poseidon(SPEND, sk)` of its spend secret
+/// `sk`, from an account secret handle.
 /// # Safety
-/// `bytes` is readable for `len` bytes; `out` points to writable handle storage.
+/// `out` points to writable handle storage.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn curvy_bls12_381_spend_secret_from_bytes(
-    bytes: *const u8,
-    len: usize,
+pub unsafe extern "C" fn curvy_bls12_381_spend_key_from_account_secret(
+    account_secret: u64,
     out: *mut u64,
 ) -> CurvyStatus {
-    unsafe { ops::hash_ownership::spend_secret_from_bytes::<Bls12381>(bytes, len, out) }
+    guard(|| {
+        if out.is_null() {
+            return null_output();
+        }
+        with_secret(account_secret, |secret| {
+            let handle = SPEND_KEYS.insert(Some(SpendKey::from_account_secret(secret)));
+            unsafe { std::ptr::write_unaligned(out, handle) };
+            CurvyStatus::Ok
+        })
+    })
 }
 
-/// Erases and frees a spend secret after its active operation completes.
+/// Erases and frees a spend key after its active operation completes.
 #[unsafe(no_mangle)]
-pub extern "C" fn curvy_bls12_381_spend_secret_free(handle: u64) -> CurvyStatus {
-    ops::hash_ownership::spend_secret_free::<Bls12381>(handle)
+pub extern "C" fn curvy_bls12_381_spend_key_free(handle: u64) -> CurvyStatus {
+    guard(|| free_status(SPEND_KEYS.remove_with(handle, |key| drop(key.take()))))
 }
 
-/// Writes the spend secret as 32 big-endian bytes, the private witness of a
-/// spend proof. `curvy_bytes_free` erases the output.
-/// # Safety
-/// `out` points to writable `CurvyBytes`. Free output with `curvy_bytes_free`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn curvy_bls12_381_spend_secret_to_bytes(
-    handle: u64,
-    out: *mut CurvyBytes,
-) -> CurvyStatus {
-    unsafe { ops::hash_ownership::spend_secret_to_bytes::<Bls12381>(handle, out) }
-}
-
-/// Writes `pkHash = Poseidon(SK_DOMAIN, sk)` over the BLS12-381 scalar field as
-/// a decimal string.
+/// Writes `pkHash = Poseidon(OWNER_KEY, spendKey)` as a decimal string.
 /// # Safety
 /// `out` points to writable string-pointer storage. Free output with
 /// `curvy_string_free`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn curvy_bls12_381_spend_secret_pk_hash(
+pub unsafe extern "C" fn curvy_bls12_381_spend_key_pk_hash(
     handle: u64,
     out: *mut *mut c_char,
 ) -> CurvyStatus {
-    unsafe { ops::hash_ownership::spend_secret_pk_hash::<Bls12381>(handle, out) }
+    guard(|| with_spend_key(handle, |key| string_out(fr_to_dec(&key.pk_hash()), out)))
 }
 
-/// Builds the nullifier key `nk = Poseidon(NK_DOMAIN, sk)` and writes its handle.
+/// Builds the nullifier key `nk = Poseidon(NK, spendKey)` and writes its handle.
 /// # Safety
 /// `out` points to writable handle storage.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn curvy_bls12_381_spend_secret_nullifier_key(
+pub unsafe extern "C" fn curvy_bls12_381_spend_key_nullifier_key(
     handle: u64,
     out: *mut u64,
 ) -> CurvyStatus {
-    unsafe { ops::hash_ownership::spend_secret_nullifier_key::<Bls12381>(handle, out) }
-}
-
-/// Imports a nullifier key from a canonical 32-byte big-endian BLS12-381 field
-/// element; returns `InvalidArgument` for any other bytes. The caller owns
-/// `bytes` and should erase them after return.
-/// # Safety
-/// `bytes` is readable for `len` bytes; `out` points to writable handle storage.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn curvy_bls12_381_nullifier_key_from_bytes(
-    bytes: *const u8,
-    len: usize,
-    out: *mut u64,
-) -> CurvyStatus {
-    unsafe { ops::hash_ownership::nullifier_key_from_bytes::<Bls12381>(bytes, len, out) }
+    guard(|| {
+        if out.is_null() {
+            return null_output();
+        }
+        with_spend_key(handle, |key| {
+            let handle = NULLIFIER_KEYS.insert(Some(key.nullifier_key()));
+            unsafe { std::ptr::write_unaligned(out, handle) };
+            CurvyStatus::Ok
+        })
+    })
 }
 
 /// Erases and frees a nullifier key after its active operation completes.
 #[unsafe(no_mangle)]
 pub extern "C" fn curvy_bls12_381_nullifier_key_free(handle: u64) -> CurvyStatus {
-    ops::hash_ownership::nullifier_key_free::<Bls12381>(handle)
+    guard(|| free_status(NULLIFIER_KEYS.remove_with(handle, |key| drop(key.take()))))
 }
 
-/// Writes the nullifier key as 32 big-endian bytes, for a viewing-key export.
-/// `curvy_bytes_free` erases the output.
-/// # Safety
-/// `out` points to writable `CurvyBytes`. Free output with `curvy_bytes_free`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn curvy_bls12_381_nullifier_key_to_bytes(
-    handle: u64,
-    out: *mut CurvyBytes,
-) -> CurvyStatus {
-    unsafe { ops::hash_ownership::nullifier_key_to_bytes::<Bls12381>(handle, out) }
-}
-
-/// Writes `nullifier = Poseidon(NULLIFIER_DOMAIN, nk, noteId)` as a decimal
-/// string, from a canonical decimal note id below the BLS12-381 scalar modulus.
+/// Writes `nullifier = Poseidon(NULLIFIER, nk, noteId)` as a decimal string,
+/// from a canonical decimal note id.
 /// # Safety
 /// `note_id` is a NUL-terminated UTF-8 decimal string; `out` points to writable
 /// string-pointer storage. Free output with `curvy_string_free`.
@@ -129,11 +152,22 @@ pub unsafe extern "C" fn curvy_bls12_381_nullifier_key_nullifier(
     note_id: *const c_char,
     out: *mut *mut c_char,
 ) -> CurvyStatus {
-    unsafe { ops::hash_ownership::nullifier_key_nullifier::<Bls12381>(handle, note_id, out) }
+    guard(|| {
+        let note_id = match unsafe { field_in(note_id, "noteId") } {
+            Ok(note_id) => note_id,
+            Err(status) => return status,
+        };
+        NULLIFIER_KEYS
+            .with(handle, |key| match key.as_ref() {
+                Some(key) => string_out(fr_to_dec(&key.nullifier(note_id)), out),
+                None => unknown_nullifier_key(),
+            })
+            .unwrap_or_else(unknown_nullifier_key)
+    })
 }
 
-/// Writes the five BLS12-381 domain tags as a JSON array of decimal strings:
-/// `[spendSecret, nullifierKey, owner, noteId, nullifier]`.
+/// Writes the six domain tags as a JSON array of decimal strings:
+/// `[spend, ownerKey, nullifierKey, owner, noteId, nullifier]`.
 /// # Safety
 /// `out` points to writable string-pointer storage. Free output with
 /// `curvy_string_free`.
@@ -141,46 +175,84 @@ pub unsafe extern "C" fn curvy_bls12_381_nullifier_key_nullifier(
 pub unsafe extern "C" fn curvy_bls12_381_hash_ownership_domain_tags(
     out: *mut *mut c_char,
 ) -> CurvyStatus {
-    unsafe { ops::hash_ownership::domain_tags::<Bls12381>(out) }
+    guard(|| {
+        let tags = hash_ownership::domain_tags();
+        str_vec_out(
+            [
+                tags.spend,
+                tags.owner_key,
+                tags.nullifier_key,
+                tags.owner,
+                tags.note_id,
+                tags.nullifier,
+            ]
+            .iter()
+            .map(fr_to_dec)
+            .collect(),
+            out,
+        )
+    })
 }
 
-/// Writes `ownerHash = Poseidon(OWNER_DOMAIN, pkHash, sharedSecret)` from
-/// canonical decimal field elements below the BLS12-381 scalar modulus.
+/// Writes `ownerHash = Poseidon(OWNER, pkHash, sharedSecret)` as a decimal
+/// string, from a canonical decimal `pk_hash` and a 32-byte note secret or
+/// portal owner blinding, whose two highest bits are 0.
 /// # Safety
-/// The inputs are NUL-terminated UTF-8 decimal strings; `out` points to
-/// writable string-pointer storage. Free output with `curvy_string_free`.
+/// `pk_hash` is a NUL-terminated UTF-8 decimal string; `shared_secret` is
+/// readable for `len` bytes; `out` points to writable string-pointer storage.
+/// Free output with `curvy_string_free`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn curvy_bls12_381_hash_ownership_owner_hash(
     pk_hash: *const c_char,
-    shared_secret: *const c_char,
+    shared_secret: *const u8,
+    len: usize,
     out: *mut *mut c_char,
 ) -> CurvyStatus {
-    unsafe { ops::hash_ownership::owner_hash::<Bls12381>(pk_hash, shared_secret, out) }
+    guard(|| {
+        let pk_hash = match unsafe { field_in(pk_hash, "pkHash") } {
+            Ok(pk_hash) => pk_hash,
+            Err(status) => return status,
+        };
+        match unsafe { fixed_in::<32>(shared_secret, len, "shared secret") } {
+            Ok(secret) => field_out(hash_ownership::owner_hash(pk_hash, &secret), out),
+            Err(status) => status,
+        }
+    })
 }
 
-/// Writes `noteId = Poseidon(NOTE_ID_DOMAIN, ownerHash, amount, token)` from
-/// canonical decimal field elements below the BLS12-381 scalar modulus.
+/// Writes `noteId = Poseidon(NOTE_ID, ownerHash, amount, token)` as a decimal
+/// string, from a canonical decimal `owner_hash`, a decimal amount from 1 to
+/// 2^96 - 1 and the token id.
 /// # Safety
-/// The inputs are NUL-terminated UTF-8 decimal strings; `out` points to
-/// writable string-pointer storage. Free output with `curvy_string_free`.
+/// `owner_hash` and `amount` are NUL-terminated UTF-8 decimal strings; `out`
+/// points to writable string-pointer storage. Free output with
+/// `curvy_string_free`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn curvy_bls12_381_hash_ownership_note_id(
     owner_hash: *const c_char,
     amount: *const c_char,
-    token: *const c_char,
+    token_id: u32,
     out: *mut *mut c_char,
 ) -> CurvyStatus {
-    unsafe { ops::hash_ownership::note_id::<Bls12381>(owner_hash, amount, token, out) }
+    guard(|| {
+        let owner_hash = match unsafe { field_in(owner_hash, "ownerHash") } {
+            Ok(owner_hash) => owner_hash,
+            Err(status) => return status,
+        };
+        match unsafe { amount_in(amount) } {
+            Ok(amount) => field_out(hash_ownership::note_id(owner_hash, amount, token_id), out),
+            Err(status) => status,
+        }
+    })
 }
 
 /// Writes `[sharedSecret, ownerHash, noteId]` as decimal strings for an output
 /// delivered to the holder of `pk_hash`: `note_secret` is the 32-byte note
-/// secret of a delivery (first two bytes zero), `amount` its decimal amount
-/// below 2^128 and `token` the token's canonical decimal BLS12-381 field
-/// element. A received output is a note only when `noteId` equals the note id
-/// on chain.
+/// secret of its record, `amount` its decimal amount from 1 to 2^96 - 1 and
+/// `token_id` its token id. A received output is a note only when `noteId` equals
+/// the note id on chain.
 /// # Safety
-/// `pk_hash`, `amount` and `token` are NUL-terminated UTF-8 decimal strings;
+/// `pk_hash` and `amount` are NUL-terminated UTF-8 decimal strings;
 /// `note_secret` is readable for `len` bytes; `out` points to writable
 /// string-pointer storage. Free output with `curvy_string_free`.
 #[unsafe(no_mangle)]
@@ -189,17 +261,31 @@ pub unsafe extern "C" fn curvy_bls12_381_hash_ownership_delivered_note(
     note_secret: *const u8,
     len: usize,
     amount: *const c_char,
-    token: *const c_char,
+    token_id: u32,
     out: *mut *mut c_char,
 ) -> CurvyStatus {
-    unsafe {
-        ops::hash_ownership::delivered_note::<Bls12381>(
-            pk_hash,
-            note_secret,
-            len,
-            amount,
-            token,
-            out,
-        )
-    }
+    guard(|| {
+        let pk_hash = match unsafe { field_in(pk_hash, "pkHash") } {
+            Ok(pk_hash) => pk_hash,
+            Err(status) => return status,
+        };
+        let note_secret = match unsafe { fixed_in::<32>(note_secret, len, "note secret") } {
+            Ok(note_secret) => note_secret,
+            Err(status) => return status,
+        };
+        let amount = match unsafe { amount_in(amount) } {
+            Ok(amount) => amount,
+            Err(status) => return status,
+        };
+        match hash_ownership::delivered_note(pk_hash, &note_secret, amount, token_id) {
+            Ok(note) => str_vec_out(
+                [note.shared_secret, note.owner_hash, note.note_id]
+                    .iter()
+                    .map(fr_to_dec)
+                    .collect(),
+                out,
+            ),
+            Err(error) => invalid_argument(error.to_string()),
+        }
+    })
 }
