@@ -19,7 +19,7 @@ account secret (hex inputs are unprefixed; the session holds one secret)
   secret from-passkey <prf-hex>             derive from a 32-byte passkey PRF output -> session
   secret from-host <hex> <label>            32 host random bytes and the generator's label -> session
   secret from-device-copy <hex>             restore from exported secret bytes -> session
-  secret unwrap <prf-hex> <blob-hex>        open a 40-byte passkey blob -> session
+  secret unwrap <prf-hex> <blob-hex>        open a 73-byte passkey blob -> session
   secret show                               origin, account check id and phrase of the session secret
   secret wrap <prf-hex>                     passkey blob for the session secret
   secret view-key [version]                 ML-KEM-1024 view key seed d || z (default version 0)
@@ -42,6 +42,7 @@ fn phrase_error(error: PhraseError) -> String {
         PhraseError::WordCount(_) => "word-count",
         PhraseError::UnknownWord { .. } => "unknown-word",
         PhraseError::Checksum => "checksum",
+        PhraseError::ZeroSecret => "zero-secret",
     };
     format!("{error} [{code}]")
 }
@@ -115,14 +116,15 @@ pub fn cmd_secret(session: &mut Option<SessionSecret>, rest: &[&str]) -> Result<
             let prf = bytes32("prf", prf)?;
             store(
                 session,
-                AccountSecret::from_passkey_prf(&prf),
+                AccountSecret::from_passkey_prf(&prf).map_err(|e| e.to_string())?,
                 origin_text(&SecretOrigin::PasskeyPrf),
             );
             Ok(())
         }
         ["from-host", bytes, label @ ..] if !label.is_empty() => {
             let bytes = bytes32("host bytes", bytes)?;
-            let (secret, origin) = AccountSecret::from_host_random(&bytes, &label.join(" "));
+            let (secret, origin) = AccountSecret::from_host_random(&bytes, &label.join(" "))
+                .map_err(|e| e.to_string())?;
             store(session, secret, origin_text(&origin));
             Ok(())
         }
@@ -130,15 +132,15 @@ pub fn cmd_secret(session: &mut Option<SessionSecret>, rest: &[&str]) -> Result<
             let bytes = bytes32("device copy", bytes)?;
             store(
                 session,
-                AccountSecret::from_device_copy(&bytes),
+                AccountSecret::from_device_copy(&bytes).map_err(|e| e.to_string())?,
                 "device copy".to_owned(),
             );
             Ok(())
         }
         ["unwrap", prf, blob] => {
             let prf = bytes32("prf", prf)?;
-            let blob = from_hex_exact::<40>(blob)
-                .map_err(|error| format!("blob: {error} (expected 80 hex characters)"))?;
+            let blob = from_hex_exact::<73>(blob)
+                .map_err(|error| format!("blob: {error} (expected 146 hex characters)"))?;
             let secret =
                 AccountSecret::unwrap_with_passkey(&prf, &blob).map_err(|e| e.to_string())?;
             store(session, secret, "passkey blob".to_owned());
@@ -157,7 +159,10 @@ pub fn cmd_secret(session: &mut Option<SessionSecret>, rest: &[&str]) -> Result<
         }
         ["wrap", prf] => {
             let prf = bytes32("prf", prf)?;
-            let blob = session_secret(session)?.secret.wrap_for_passkey(&prf);
+            let blob = session_secret(session)?
+                .secret
+                .wrap_for_passkey(&prf)
+                .map_err(|e| e.to_string())?;
             println!("blob={}", hex(&blob));
             Ok(())
         }
@@ -246,7 +251,7 @@ fn demo(session: &mut Option<SessionSecret>) -> Result<(), String> {
 
     println!("5. passkey wrap with a demo PRF output (0x42 x 32)");
     let prf = [0x42_u8; 32];
-    let blob = secret.wrap_for_passkey(&prf);
+    let blob = secret.wrap_for_passkey(&prf).map_err(|e| e.to_string())?;
     println!("   blob={}", hex(&blob));
     let opened = AccountSecret::unwrap_with_passkey(&prf, &blob).map_err(|e| e.to_string())?;
     println!(
