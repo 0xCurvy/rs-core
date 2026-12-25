@@ -336,6 +336,21 @@ report.bls12_381_encode_address_record_version_7_pk_hash_42 = hex(
   core.bls12381EncodeAddressRecord(7, "42", address.viewPublicKey),
 );
 
+// The notes tree of leaves 1 to 1500 at three counts, and a path to each root.
+const leaves = new Uint8Array(1500 * 32);
+for (let i = 0; i < 1500; i++) new DataView(leaves.buffer).setUint32(32 * i + 28, i + 1);
+const notes = new core.Bls12381NotesMmr();
+notes.append(leaves);
+report.bls12_381_notes_mmr_block_roots_1500 = hex(notes.blockRoots());
+report.bls12_381_notes_mmr_roots_and_paths_1500 = JSON.stringify(
+  [[700, 3], [1024, 1023], [1500, 1490]].map(([count, leaf]) => {
+    const path = notes.path(leaf, count);
+    const noteId = leaves.slice(32 * leaf, 32 * leaf + 32);
+    return [hex(notes.rootAt(count)), hex(path), hex(core.bls12381NotePathRoot(path, noteId))];
+  }),
+);
+notes.free();
+
 // Hash note ownership: the published test values. The C ABI returns the domain
 // tags and a delivered note as JSON string arrays.
 const ownership = JSON.parse(
