@@ -98,7 +98,7 @@ use libcrux_ml_kem::mlkem1024::{self, MlKem1024Ciphertext, MlKem1024PublicKey};
 use rayon::prelude::*;
 use sha2::Sha256;
 use sha3::{Digest, Sha3_256};
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 use short_records::SelfRecordKey;
 
@@ -430,7 +430,9 @@ impl MlKem1024ViewKey {
     }
 
     /// The tags of the self records of each spend, in input order. A spend
-    /// whose slot holds a short record with that slot's tag is this account's.
+    /// whose slot holds a short record with that slot's tag is a candidate: open the
+    /// record with [`MlKem1024ViewKey::self_records`], and count it as this account's
+    /// only when its note id is the one on chain.
     /// With the `parallel` feature they are computed on rayon's pool.
     pub fn self_record_tags(&self, spends: &[SpendContext]) -> Vec<SlotTags> {
         let tags = |spend: &SpendContext| self.self_record_key.tags(spend);
@@ -445,8 +447,8 @@ impl MlKem1024ViewKey {
     }
 
     /// Scans one announcement. Returns `None` when it is not addressed to this
-    /// view key or is not [`ANNOUNCEMENT_LEN`] bytes, and the opened output when
-    /// it is; see the module contracts for checking it.
+    /// view key, is not [`ANNOUNCEMENT_LEN`] bytes or opens to amount 0, and the
+    /// opened output otherwise; see the module contracts for checking it.
     pub fn scan_announcement(&self, announcement: &[u8]) -> Option<ReceivedPayment> {
         let announcement: &[u8; ANNOUNCEMENT_LEN] = announcement.try_into().ok()?;
         let (record, sealed) = announcement.split_at(PORTAL_RECORD_LEN);
@@ -457,7 +459,7 @@ impl MlKem1024ViewKey {
                 sealed.try_into().expect("16 bytes remain"),
                 &keys.keystream(),
                 keys.note_secret,
-            ),
+            )?,
             payment_secret: PaymentSecret(payment_secret),
         })
     }
@@ -466,7 +468,10 @@ impl MlKem1024ViewKey {
     /// one addressed to this view key, in input order. Records of another length
     /// are skipped. With the `parallel` feature the page is scanned on rayon's
     /// pool.
-    pub fn scan_announcements(&self, announcements: &[&[u8]]) -> Vec<(usize, ReceivedPayment)> {
+    pub fn scan_announcements(
+        &self,
+        announcements: &[&[u8]],
+    ) -> Vec<(usize, Box<ReceivedPayment>)> {
         scan_page(announcements, |announcement| {
             self.scan_announcement(announcement)
         })
@@ -488,7 +493,7 @@ impl MlKem1024ViewKey {
     pub fn scan_portal_records(
         &self,
         portal_records: &[&[u8]],
-    ) -> Vec<(usize, Zeroizing<[u8; 32]>)> {
+    ) -> Vec<(usize, Box<Zeroizing<[u8; 32]>>)> {
         scan_page(portal_records, |record| self.scan_portal_record(record))
     }
 
@@ -525,12 +530,13 @@ impl MlKem1024ViewKey {
 }
 
 /// The index and result of each record of a page that `scan` opens, in input
-/// order.
+/// order. Results are boxed, so that a growing list leaves no copies of them.
 fn scan_page<T: Send>(
     records: &[&[u8]],
     scan: impl Fn(&[u8]) -> Option<T> + Sync,
-) -> Vec<(usize, T)> {
-    let scan_one = |(index, record): (usize, &&[u8])| scan(record).map(|found| (index, found));
+) -> Vec<(usize, Box<T>)> {
+    let scan_one =
+        |(index, record): (usize, &&[u8])| scan(record).map(|found| (index, Box::new(found)));
     #[cfg(feature = "parallel")]
     {
         records
@@ -611,8 +617,9 @@ impl fmt::Debug for MlKem1024ViewKey {
     }
 }
 
-/// What a note holds: an amount from 1 to [`MAX_AMOUNT`] and a 4-byte token id.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// What a note holds: an amount from 1 to [`MAX_AMOUNT`] and a 4-byte token id. The
+/// amount is erased on drop, and `Debug` does not print it.
+#[derive(Clone, PartialEq, Eq)]
 pub struct PaymentOutput {
     /// The amount, from 1 to [`MAX_AMOUNT`].
     pub amount: u128,
@@ -620,8 +627,23 @@ pub struct PaymentOutput {
     pub token_id: u32,
 }
 
+impl Drop for PaymentOutput {
+    fn drop(&mut self) {
+        self.amount.zeroize();
+    }
+}
+
+impl fmt::Debug for PaymentOutput {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PaymentOutput")
+            .field("token_id", &self.token_id)
+            .finish_non_exhaustive()
+    }
+}
+
 /// An output that was opened: its amount, token id and note secret. Unverified
-/// until the caller has matched its note id on chain.
+/// until the caller has matched its note id on chain. The amount and note secret are
+/// erased on drop, and `Debug` prints neither.
 #[derive(Clone, PartialEq, Eq)]
 pub struct ReceivedOutput {
     /// The opened amount.
@@ -632,10 +654,15 @@ pub struct ReceivedOutput {
     pub note_secret: Zeroizing<[u8; 32]>,
 }
 
+impl Drop for ReceivedOutput {
+    fn drop(&mut self) {
+        self.amount.zeroize();
+    }
+}
+
 impl fmt::Debug for ReceivedOutput {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ReceivedOutput")
-            .field("amount", &self.amount)
             .field("token_id", &self.token_id)
             .finish_non_exhaustive()
     }
@@ -855,22 +882,27 @@ fn encode_output(
     Ok(sealed)
 }
 
+/// Opens an output. `None` for amount 0, which no note has: the record was altered.
 fn open_output(
     sealed: &[u8; OUTPUT_LEN],
     keystream: &[u8; OUTPUT_LEN],
     note_secret: Zeroizing<[u8; 32]>,
-) -> ReceivedOutput {
+) -> Option<ReceivedOutput> {
     let mut plain = Zeroizing::new(*sealed);
     for (byte, key) in plain.iter_mut().zip(keystream) {
         *byte ^= key;
     }
     let mut amount = [0_u8; 16];
     amount[16 - AMOUNT_LEN..].copy_from_slice(&plain[..AMOUNT_LEN]);
-    ReceivedOutput {
-        amount: u128::from_be_bytes(amount),
+    let amount = u128::from_be_bytes(amount);
+    let is_note = amount != 0;
+    #[cfg(feature = "leakage")]
+    let is_note = crate::leakage::public_flag(is_note);
+    is_note.then(|| ReceivedOutput {
+        amount,
         token_id: u32::from_be_bytes(plain[AMOUNT_LEN..].try_into().expect("4 bytes")),
         note_secret,
-    }
+    })
 }
 
 fn sha3_256(parts: &[&[u8]]) -> [u8; 32] {

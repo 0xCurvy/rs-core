@@ -118,7 +118,7 @@ fn accounts_notes_and_nullifiers_match() {
         );
         assert_eq!(
             delivered_note(pk_hash, &secret, amount, token).unwrap(),
-            ["sharedSecret", "ownerHash", "noteId"].map(|key| field(note, key))
+            ["ownerHash", "noteId"].map(|key| field(note, key))
         );
 
         let accounts = v["accounts"].as_array().unwrap();

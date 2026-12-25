@@ -52,7 +52,7 @@ impl NoteSlot {
 /// The spend a self record belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SpendContext {
-    /// The id of the pool's chain.
+    /// The id of the pool's chain, from 1. The WASM calls take ids up to `2^53 - 1`.
     pub chain_id: u64,
     /// The pool's address.
     pub pool: [u8; 20],
@@ -109,7 +109,8 @@ fn tags(key: &Hkdf<Sha256>, labels: Labels, context: &[u8]) -> SlotTags {
 ///
 /// The key is erased on drop, and `Debug` prints no key material.
 pub struct ShortRecords {
-    key: Hkdf<Sha256>,
+    /// Boxed, so that moving the records leaves no copy of the key.
+    key: Box<Hkdf<Sha256>>,
     labels: Labels,
     context: Vec<u8>,
 }
@@ -183,11 +184,11 @@ impl ShortRecords {
         if !matches {
             return None;
         }
-        Some(open_output(
+        open_output(
             sealed.try_into().expect("16 bytes remain"),
             &self.keystream(slot, note_id),
             self.note_secret(slot),
-        ))
+        )
     }
 }
 
@@ -199,11 +200,11 @@ impl fmt::Debug for ShortRecords {
 
 /// The key of a view key's self records: HKDF extracted from its seed. Erased
 /// on drop.
-pub(super) struct SelfRecordKey(Hkdf<Sha256>);
+pub(super) struct SelfRecordKey(Box<Hkdf<Sha256>>);
 
 impl SelfRecordKey {
     pub(super) fn new(view_key_seed: &[u8]) -> Self {
-        Self(hkdf(view_key_seed))
+        Self(Box::new(hkdf(view_key_seed)))
     }
 
     pub(super) fn records(&self, spend: &SpendContext) -> ShortRecords {
@@ -244,7 +245,7 @@ impl PaymentSecret {
     /// payment secret.
     pub fn linked_records(&self) -> ShortRecords {
         ShortRecords {
-            key: hkdf(&self.0[..]),
+            key: Box::new(hkdf(&self.0[..])),
             labels: LINKED,
             context: Vec::new(),
         }
@@ -297,7 +298,7 @@ impl SessionKey {
     /// uses each cycle once.
     pub fn records(&self, cycle: u32) -> Option<ShortRecords> {
         (cycle >= FIRST_SHORT_CYCLE).then(|| ShortRecords {
-            key: hkdf(&self.0[..]),
+            key: Box::new(hkdf(&self.0[..])),
             labels: SESSION,
             context: cycle.to_be_bytes().to_vec(),
         })

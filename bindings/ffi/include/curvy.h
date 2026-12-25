@@ -209,7 +209,8 @@ enum CurvyStatus curvy_account_secret_from_device_copy(const uint8_t *bytes,
 /**
  * Opens a 73-byte passkey blob with the passkey's 32-byte `prf` output for the
  * wrap PRF input. Returns `Error` when the blob has an unknown version, belongs
- * to another passkey or was altered; the last error says which.
+ * to another passkey or was altered; the last error says which. An all-zero `prf` is
+ * `InvalidArgument`.
  * # Safety
  * `prf` is readable for `prf_len` bytes, `blob` for `blob_len` bytes; `out`
  * points to writable handle storage.
@@ -253,8 +254,7 @@ enum CurvyStatus curvy_account_secret_wrap_for_passkey(uint64_t handle,
 enum CurvyStatus curvy_account_secret_account_check_id(uint64_t handle, struct CurvyBytes *out);
 
 /**
- * Writes the secret 32 secret bytes for a device copy. This is the only call
- * that exposes the secret; `curvy_bytes_free` erases the output.
+ * Writes the 32 secret bytes for a device copy. `curvy_bytes_free` erases the output.
  * # Safety
  * `out` points to writable `CurvyBytes`. Free output with `curvy_bytes_free`.
  */
@@ -672,7 +672,7 @@ enum CurvyStatus curvy_bls12_381_hash_ownership_note_id(const char *owner_hash,
                                                         char **out);
 
 /**
- * Writes `[sharedSecret, ownerHash, noteId]` as decimal strings for an output
+ * Writes `[ownerHash, noteId]` as decimal strings for an output
  * delivered to the holder of `pk_hash`: `note_secret` is the 32-byte note
  * secret of its record, `amount` its decimal amount from 1 to 2^96 - 1 and
  * `token_id` its token id. A received output is a note only when `noteId` equals
@@ -1108,7 +1108,7 @@ enum CurvyStatus curvy_bls12_381_spend_builder_total(uint64_t handle, char **out
 /**
  * Sets the note of `slot`, 0 to 2, for the owner `pk_hash`, from the 32-byte note secret
  * of the slot's record and a decimal amount, and writes its 32-byte note id. A slot set
- * before is replaced.
+ * before is replaced and its record dropped, so set the record after the note.
  * # Safety
  * `pk_hash` and `amount` are NUL-terminated UTF-8 strings; `note_secret` is readable for
  * its length; `out_note_id` points to writable `CurvyBytes`. Free output with
@@ -1123,17 +1123,21 @@ enum CurvyStatus curvy_bls12_381_spend_builder_set_output(uint64_t handle,
                                                           struct CurvyBytes *out_note_id);
 
 /**
- * Sets the 32-byte note secret of the protocol fee note, from the record of slot 3. Its
- * amount is `curvy_bls12_381_spend_builder_protocol_fee`; leave it unset when that is 0.
+ * Sets the protocol fee note from the record of slot 3: its 32-byte note secret and the
+ * decimal amount the record was made for, which must still be
+ * `curvy_bls12_381_spend_builder_protocol_fee` when the aggregation is finished. Leave it
+ * unset when that is 0. It drops the record of slot 3, so set the record after the note.
  * # Safety
- * `note_secret` is readable for `len` bytes.
+ * `note_secret` is readable for `len` bytes; `amount` is a NUL-terminated UTF-8 string.
  */
 enum CurvyStatus curvy_bls12_381_spend_builder_set_fee_note(uint64_t handle,
                                                             const uint8_t *note_secret,
-                                                            uintptr_t len);
+                                                            uintptr_t len,
+                                                            const char *amount);
 
 /**
- * Sets the record that delivers the note of `slot`, 0 to 3.
+ * Sets the record that delivers the note of `slot`: a 1592-byte announcement, or in slots
+ * 0 to 2 a 24-byte short record. The builder does not check that it opens to that note.
  * # Safety
  * `record` is readable for `len` bytes.
  */
@@ -2632,7 +2636,7 @@ enum CurvyStatus curvy_mlkem1024_view_key_view_public_key_hash(uint64_t handle,
 
 /**
  * Builds the records of the notes the account makes for itself in one spend,
- * from the pool's chain id, its 20-byte address and the spend's 32-byte first
+ * from the pool's chain id (not 0), its 20-byte address and the spend's 32-byte first
  * nullifier, and writes their handle.
  * # Safety
  * `pool` and `first_nullifier` are readable for their lengths; `out` points to
@@ -2650,8 +2654,9 @@ enum CurvyStatus curvy_mlkem1024_view_key_self_records(uint64_t handle,
  * Writes the self record tags of many spends of one pool, for a scan.
  * `first_nullifiers` holds 32 bytes for each spend; the output holds, for each
  * spend in the same order, the 8-byte tags of its four note slots. A spend
- * whose slot holds a 24-byte record that starts with that slot's tag is this
- * account's.
+ * whose slot holds a 24-byte record that starts with that slot's tag is a
+ * candidate: open the record, and count it as this account's only when its note
+ * id is the one on chain. `chain_id` is not 0.
  * # Safety
  * `pool` and `first_nullifiers` are readable for their lengths; `out` points to
  * writable `CurvyBytes`. Free output with `curvy_bytes_free`.
@@ -2707,15 +2712,18 @@ enum CurvyStatus curvy_mlkem1024_view_key_scan_portal_record(uint64_t handle,
                                                              struct CurvyBytes *out);
 
 /**
- * Scans a page of 1576-byte portal records laid end to end in `data`.
- * Writes `[index, portalOwnerBlinding, …]` for each match, in page order.
+ * Scans a page of portal records laid end to end in `data`, record `i` holding
+ * `lengths[i]` bytes; a record of another length than 1576 is skipped. Writes
+ * `[index, portalOwnerBlinding, …]` for each match, in page order.
  * # Safety
- * `data` is readable for `data_len` bytes, a multiple of 1576; `out` points to
- * writable string-pointer storage. Free output with `curvy_string_free`.
+ * `data` is readable for `data_len` bytes, `lengths` for `count` values; `out` points
+ * to writable string-pointer storage. Free output with `curvy_string_free`.
  */
 enum CurvyStatus curvy_mlkem1024_view_key_scan_portal_records(uint64_t handle,
                                                               const uint8_t *data,
                                                               uintptr_t data_len,
+                                                              const uintptr_t *lengths,
+                                                              uintptr_t count,
                                                               char **out);
 
 /**

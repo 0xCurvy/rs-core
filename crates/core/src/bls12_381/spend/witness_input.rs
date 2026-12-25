@@ -126,14 +126,6 @@ fn binary_run(steps: &[BinaryStep], len: usize) -> Vec<Option<&BinaryStep>> {
     (0..len).map(|step| steps.get(step)).collect()
 }
 
-/// Whether a path's runs fit the circuits.
-pub(super) fn path_fits(path: &NotePath) -> bool {
-    path.node.len() <= BLOCK_HEIGHT
-        && path.upper.len() <= UPPER_LEVELS
-        && path.upper.iter().all(|step| usize::from(step.slot) < ARITY)
-        && path.chain.len() <= CHAIN_STEPS
-}
-
 fn push_list<T>(
     out: &mut String,
     items: impl IntoIterator<Item = T>,

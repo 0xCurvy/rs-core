@@ -215,7 +215,7 @@ fn assert_note(v: &Value, note: &Value, opened: &[String]) {
         )
     })
     .unwrap();
-    assert_eq!(made[1..], [text(&note["ownerHash"]), text(&note["noteId"])]);
+    assert_eq!(made, [text(&note["ownerHash"]), text(&note["noteId"])]);
 }
 
 /// The published record comes out of `records` and opens to the published note.
@@ -528,16 +528,26 @@ fn payments_and_portal_records_round_trip() {
     assert_eq!(status, OK);
     let (record, blinding) = (take(record), take(blinding));
     assert_eq!(scan_portal(key, &record), blinding);
-    let scan_records = |data: &[u8]| {
+    let scan_records = |data: &[u8], lengths: &[usize]| {
         strings_call(|out| unsafe {
-            curvy_mlkem1024_view_key_scan_portal_records(key, data.as_ptr(), data.len(), out)
+            curvy_mlkem1024_view_key_scan_portal_records(
+                key,
+                data.as_ptr(),
+                data.len(),
+                lengths.as_ptr(),
+                lengths.len(),
+                out,
+            )
         })
     };
+    // Records of another length are passed over, and the real one is found after them.
+    let page = [&[7; 788][..], &[7; 788], &record].concat();
     assert_eq!(
-        scan_records(&record).unwrap(),
-        ["0".to_owned(), hex(&blinding)]
+        scan_records(&page, &[788, 788, 1576]).unwrap(),
+        ["2".to_owned(), hex(&blinding)]
     );
-    assert_refused(scan_records(&record[1..]), INVALID);
+    assert_refused(scan_records(&page, &[788, 788, 1575]), INVALID);
+    assert_refused(scan_records(&page, &[788, 788, 1577]), INVALID);
 }
 
 #[test]

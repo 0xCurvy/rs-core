@@ -2,20 +2,22 @@
 
 use core::fmt;
 
+use ark_ff::Zero;
 use zeroize::Zeroizing;
 
 use super::encoding::{
     AggregationEffects, BoundSpend, InvalidEffects, MAX_FEE_RATE, NotesRootName, PROOF_POINTS_LEN,
     SpendEffects, SpendSize, SpendTarget, WithdrawalEffects, bind_spend, encode_records,
 };
-use super::witness_input::{WitnessInput, path_fits, push_value};
+use super::witness_input::{WitnessInput, push_value};
 use crate::bls12_381::delivery::delivery_word;
 use crate::bls12_381::field::{Fr, fr_to_be_32};
 use crate::bls12_381::hash_ownership::{
     DeliveredNote, InvalidNote, NullifierKey, SpendKey, delivered_note, field_from_u128,
+    shared_secret_field,
 };
 use crate::bls12_381::notes_mmr::NotePath;
-use crate::mlkem_delivery::{MAX_AMOUNT, NOTE_SLOTS, NoteSlot};
+use crate::mlkem_delivery::{ANNOUNCEMENT_LEN, MAX_AMOUNT, NOTE_SLOTS, NoteSlot, SHORT_RECORD_LEN};
 use crate::protocol::field::from_be_bytes_mod;
 
 /// The outputs of an aggregation, the fee note not counted.
@@ -43,11 +45,12 @@ pub enum SpendError {
     RepeatedOwnerHash,
     /// The outputs and the protocol fee do not add up to the inputs.
     Unbalanced,
-    /// The protocol fee is not 0 and its note has no secret, or it is 0 and one was
-    /// given.
+    /// The owner is 0, which nobody can spend.
+    NoOwner,
+    /// The fee note is missing, is not of the protocol fee, or is set when the fee is 0.
     FeeNote,
-    /// The slot has a note and no record, a record and no note, or a record above
-    /// 65,535 bytes.
+    /// The slot has a note and no record, a record and no note, or a record of a size
+    /// that no wallet opens there.
     Record {
         /// The note slot.
         slot: usize,
@@ -69,9 +72,13 @@ impl fmt::Display for SpendError {
             Self::FeeSlot => "slot 3 is the protocol fee note's",
             Self::RepeatedOwnerHash => "two output notes have one owner hash",
             Self::Unbalanced => "the outputs and the protocol fee do not add up to the inputs",
-            Self::FeeNote => "a fee note is needed exactly when the protocol fee is not 0",
+            Self::NoOwner => "a note needs an owner",
+            Self::FeeNote => "a fee note of the protocol fee is needed, and none when it is 0",
             Self::Record { slot } => {
-                return write!(f, "slot {slot} needs a record exactly when it has a note");
+                return write!(
+                    f,
+                    "slot {slot} needs a record that opens there, and none without a note"
+                );
             }
             Self::WithdrawalHasOutputs => "a withdrawal creates no notes",
             Self::Effects(error) => return error.fmt(f),
@@ -110,7 +117,7 @@ pub struct SpendTerms {
 
 struct Input {
     note: DeliveredNote,
-    amount: u128,
+    amount: Zeroizing<u128>,
     path: NotePath,
     nullifier: Fr,
 }
@@ -118,7 +125,12 @@ struct Input {
 struct Output {
     note: DeliveredNote,
     pk_hash: Fr,
-    amount: u128,
+    amount: Zeroizing<u128>,
+}
+
+struct FeeNote {
+    secret: Zeroizing<[u8; 32]>,
+    amount: Zeroizing<u128>,
 }
 
 /// The protocol fee on `leaving`, the sum of the outputs that go to another owner:
@@ -151,11 +163,20 @@ pub fn protocol_fee(leaving: u128, fee_rate: u16) -> Result<u128, InvalidEffects
 /// Every rule of the circuit is checked before a proof is attempted. The slots left
 /// over are padding, which looks like any other slot on chain.
 ///
+/// The builder cannot tell whether a note will be found, so the caller makes sure that:
+///
+/// - each record was made for its note: this owner, note secret, amount and token, and
+///   for a short record this note id;
+/// - self records use the pool, the chain and [`SpendBuilder::first_nullifier`];
+/// - a payee's `pkHash` and view key come from one address record;
+/// - the fee rate, fee owner and fee view key are the pool's current ones;
+/// - the notes root is one the pool holds, and no output's note id is in the pool.
+///
 /// The first note added goes into slot 0. Its nullifier keys the account's own
 /// records ([`SpendBuilder::first_nullifier`]). When a payment is proved again, add
 /// the first attempt's first note first, until a final block holds its nullifier.
 ///
-/// Keys and note secrets are erased on drop.
+/// Keys, note secrets and amounts are erased on drop.
 pub struct SpendBuilder {
     spend_key: SpendKey,
     pk_hash: Fr,
@@ -164,7 +185,7 @@ pub struct SpendBuilder {
     /// Never grown, so that no old buffer keeps a secret.
     inputs: Vec<Input>,
     outputs: Vec<Option<Output>>,
-    fee_secret: Option<Box<Zeroizing<[u8; 32]>>>,
+    fee_note: Option<Box<FeeNote>>,
     records: [Vec<u8>; NOTE_SLOTS],
 }
 
@@ -178,7 +199,7 @@ impl SpendBuilder {
             terms,
             inputs: Vec::with_capacity(terms.size.inputs()),
             outputs: (0..OUTPUTS).map(|_| None).collect(),
-            fee_secret: None,
+            fee_note: None,
             records: Default::default(),
         }
     }
@@ -195,7 +216,7 @@ impl SpendBuilder {
             return Err(SpendError::TooManyInputs);
         }
         let note = delivered_note(self.pk_hash, note_secret, amount, self.terms.token)?;
-        if !path_fits(&path) || path.root(note.note_id) != self.terms.notes_root {
+        if path.root(note.note_id) != self.terms.notes_root {
             return Err(SpendError::NoteNotUnderRoot);
         }
         let nullifier = self.nullifier_key.nullifier(note.note_id);
@@ -204,7 +225,7 @@ impl SpendBuilder {
         }
         self.inputs.push(Input {
             note,
-            amount,
+            amount: Zeroizing::new(amount),
             path,
             nullifier,
         });
@@ -218,11 +239,12 @@ impl SpendBuilder {
 
     /// The sum of the input notes.
     pub fn total(&self) -> u128 {
-        self.inputs.iter().map(|input| input.amount).sum()
+        self.inputs.iter().map(|input| *input.amount).sum()
     }
 
     /// Sets the note of `slot`, 0 to 2, for the owner `pk_hash`, and returns its note
-    /// id. The note secret comes from the slot's record. A slot set before is replaced.
+    /// id. The note secret comes from the slot's record. A slot set before is replaced
+    /// and its record dropped, so set the record after the note.
     pub fn set_output(
         &mut self,
         slot: NoteSlot,
@@ -234,25 +256,44 @@ impl SpendBuilder {
             .outputs
             .get_mut(slot.index())
             .ok_or(SpendError::FeeSlot)?;
+        if pk_hash.is_zero() {
+            return Err(SpendError::NoOwner);
+        }
         let note = delivered_note(pk_hash, note_secret, amount, self.terms.token)?;
         let note_id = note.note_id;
         *output = Some(Output {
             note,
             pk_hash,
-            amount,
+            amount: Zeroizing::new(amount),
         });
+        self.records[slot.index()].clear();
         Ok(note_id)
     }
 
-    /// Sets the note secret of the protocol fee note, from the record of slot 3. Its
-    /// amount is [`SpendBuilder::protocol_fee`]; no fee note is set when that is 0.
-    pub fn set_fee_note(&mut self, note_secret: &[u8; 32]) {
-        self.fee_secret = Some(Box::new(Zeroizing::new(*note_secret)));
+    /// Sets the protocol fee note from the record of slot 3: its note secret and the
+    /// amount the record was made for, which must still be [`SpendBuilder::protocol_fee`]
+    /// when the aggregation is finished. No fee note is set when that is 0. It drops the
+    /// record of slot 3, so set the record after the note.
+    pub fn set_fee_note(&mut self, note_secret: &[u8; 32], amount: u128) -> Result<(), SpendError> {
+        let _ = Zeroizing::new(shared_secret_field(note_secret)?);
+        self.fee_note = Some(Box::new(FeeNote {
+            secret: Zeroizing::new(*note_secret),
+            amount: Zeroizing::new(amount),
+        }));
+        self.records[NOTE_SLOTS - 1].clear();
+        Ok(())
     }
 
-    /// Sets the record that delivers the note of `slot`.
-    pub fn set_record(&mut self, slot: NoteSlot, record: &[u8]) {
-        self.records[slot.index()] = record.to_vec();
+    /// Sets the record that delivers the note of `slot`: an announcement, or in slots 0
+    /// to 2 a short record. The builder does not check that it opens to that note.
+    pub fn set_record(&mut self, slot: NoteSlot, record: &[u8]) -> Result<(), SpendError> {
+        let slot = slot.index();
+        let short = record.len() == SHORT_RECORD_LEN && slot < OUTPUTS;
+        if record.len() != ANNOUNCEMENT_LEN && !short {
+            return Err(SpendError::Record { slot });
+        }
+        self.records[slot] = record.to_vec();
+        Ok(())
     }
 
     /// The protocol fee on the outputs set so far: those to the spender's own `pkHash`
@@ -264,7 +305,7 @@ impl SpendBuilder {
             .flatten()
             .filter(|output| output.pk_hash != self.pk_hash);
         Ok(protocol_fee(
-            leaving.map(|output| output.amount).sum(),
+            leaving.map(|output| *output.amount).sum(),
             fee_rate,
         )?)
     }
@@ -274,7 +315,8 @@ impl SpendBuilder {
         let first = self.first_nullifier().ok_or(SpendError::NoInputs)?;
         let real = self.inputs.iter().map(|input| input.nullifier);
         let padding = (self.inputs.len()..self.terms.size.inputs())
-            .map(|slot| self.nullifier_key.padding_nullifier(first, slot as u32));
+            .map(|slot| self.nullifier_key.padding_nullifier(first, slot as u32))
+            .map(|nullifier| nullifier.expect("a slot from 1 to 9"));
         Ok(real.chain(padding).collect())
     }
 
@@ -283,14 +325,18 @@ impl SpendBuilder {
         let nullifiers = self.nullifiers()?;
         let fee = self.protocol_fee(fee_rate)?;
         let outputs = self.outputs.iter().flatten();
-        if outputs.map(|output| output.amount).sum::<u128>() + fee != self.total() {
+        if outputs.map(|output| *output.amount).sum::<u128>() + fee != self.total() {
             return Err(SpendError::Unbalanced);
         }
-        let fee_note = match (&self.fee_secret, fee) {
-            (None, 0) => None,
-            (Some(secret), 1..) => {
-                Some(delivered_note(fee_pk_hash, secret, fee, self.terms.token)?)
-            }
+        let fee_note = match &self.fee_note {
+            None if fee == 0 => None,
+            Some(_) if fee != 0 && fee_pk_hash.is_zero() => return Err(SpendError::NoOwner),
+            Some(set) if fee != 0 && *set.amount == fee => Some(delivered_note(
+                fee_pk_hash,
+                &set.secret,
+                fee,
+                self.terms.token,
+            )?),
             _ => return Err(SpendError::FeeNote),
         };
 
@@ -320,12 +366,8 @@ impl SpendBuilder {
                 delivery_words[slot] = delivery_word(record);
             }
         }
-        let records =
-            encode_records(&self.records.each_ref().map(Vec::as_slice)).ok_or_else(|| {
-                let long = |record: &Vec<u8>| record.len() > usize::from(u16::MAX);
-                let slot = self.records.iter().position(long).unwrap_or_default();
-                SpendError::Record { slot }
-            })?;
+        let records = encode_records(&self.records.each_ref().map(Vec::as_slice))
+            .expect("set_record checks each length");
 
         let effects = SpendEffects::Aggregation(AggregationEffects {
             version: self.terms.version,
@@ -347,7 +389,7 @@ impl SpendBuilder {
             push_value(out, output.map_or(&zero, |o| &o.note.shared_secret));
         });
         input.list("outputAmounts", outputs(), |out, output| {
-            let amount = output.map_or(0, |output| output.amount);
+            let amount = output.map_or(0, |output| *output.amount);
             push_value(out, &Zeroizing::new(field_from_u128(amount)));
         });
         input.value(
@@ -370,7 +412,7 @@ impl SpendBuilder {
     ) -> Result<PreparedSpend, SpendError> {
         let nullifiers = self.nullifiers()?;
         if self.outputs.iter().any(Option::is_some)
-            || self.fee_secret.is_some()
+            || self.fee_note.is_some()
             || self.records.iter().any(|record| !record.is_empty())
         {
             return Err(SpendError::WithdrawalHasOutputs);
@@ -404,7 +446,7 @@ impl SpendBuilder {
         input.value("notesRoot", &self.terms.notes_root);
         input.value("token", &field_from_u128(u128::from(self.terms.token)));
         input.list("inputAmounts", inputs(), |out, note| {
-            let amount = note.map_or(0, |note| note.amount);
+            let amount = note.map_or(0, |note| *note.amount);
             push_value(out, &Zeroizing::new(field_from_u128(amount)));
         });
         input.list("inputSharedSecrets", inputs(), |out, note| {

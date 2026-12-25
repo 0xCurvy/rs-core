@@ -426,3 +426,29 @@ fn short_records_open_in_their_own_spend_and_slot_only() {
     }
     assert_eq!(tags.len(), spends.len());
 }
+
+/// Whoever knows a view public key can alter a record they made so that it opens to
+/// amount 0. No note has that amount, so a scan passes over it.
+#[test]
+fn a_record_altered_to_amount_0_is_passed_over() {
+    let key = MlKem1024ViewKey::from_view_key_seed(&[3; 64]);
+    let output = PaymentOutput {
+        amount: 1,
+        token_id: 7,
+    };
+    let sent = send_payment(key.view_public_key(), &output).unwrap();
+    let mut altered = sent.announcement;
+    // The amount is the 12 bytes before the 4-byte token id.
+    altered[ANNOUNCEMENT_LEN - 5] ^= 1;
+    assert_eq!(key.scan_announcement(&altered), None);
+    let found = key.scan_announcements(&[&altered, &sent.announcement]);
+    assert_eq!(found.len(), 1);
+    assert_eq!((found[0].0, found[0].1.output.amount), (1, 1));
+
+    let records = sent.payment_secret.linked_records();
+    let (slot, note_id) = (NoteSlot::ALL[1], [5; 32]);
+    let mut record = records.seal(slot, &output, &note_id).unwrap();
+    assert!(records.open(slot, &record, &note_id).is_some());
+    record[SHORT_RECORD_LEN - 5] ^= 1;
+    assert_eq!(records.open(slot, &record, &note_id), None);
+}

@@ -12,15 +12,11 @@
 use wasm_bindgen::prelude::*;
 use zeroize::Zeroizing;
 
+pub(super) use crate::common::StringParam;
 use crate::common::{StringArrayError, integer_in_range, string_array};
 
 #[wasm_bindgen]
 extern "C" {
-    /// A JavaScript value that [`StringParam::text`] checks, declared `string`
-    /// in the TypeScript signature.
-    #[wasm_bindgen(typescript_type = "string")]
-    pub type StringParam;
-
     /// A JavaScript value that [`StringArrayParam::texts`] checks, declared
     /// `string[]` in the TypeScript signature.
     #[wasm_bindgen(typescript_type = "string[]")]
@@ -30,16 +26,6 @@ extern "C" {
     /// `number` in the TypeScript signature.
     #[wasm_bindgen(typescript_type = "number")]
     pub type NumberParam;
-}
-
-impl StringParam {
-    /// The text of a primitive string. Any other value, a `String` object
-    /// included, is an error that names `name` and not the value.
-    pub(super) fn text(&self, name: &str) -> Result<Zeroizing<String>, JsError> {
-        self.as_string()
-            .map(Zeroizing::new)
-            .ok_or_else(|| JsError::new(&format!("{name} must be a string")))
-    }
 }
 
 impl StringArrayParam {
