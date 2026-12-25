@@ -28,8 +28,6 @@ const LABELS = {
 
 const MLKEM = { name: "ML-KEM-1024" };
 const SCAN_TAG_LEN = 8;
-const NOTE_SECRET_LEN = 30;
-const PORTAL_OWNER_BLINDING_LEN = 32;
 
 const be32 = (n) => {
   const out = new Uint8Array(4);
@@ -59,8 +57,6 @@ const sha3 = (...parts) => {
   return new Uint8Array(hash.digest());
 };
 
-// A 30-byte value left-padded with two zero bytes.
-const pad32 = (bytes30) => concat([0, 0], bytes30);
 // The top two bits cleared: a 254-bit big-endian integer.
 const clear254 = (bytes32) => concat([bytes32[0] & 0x3f], bytes32.slice(1));
 
@@ -96,43 +92,42 @@ async function derive(key, { kemCiphertext, sharedSecret }) {
 }
 
 function amountBytes(amount) {
-  if (amount < 0n || amount >= 1n << 96n) throw new Error(`amount out of range: ${amount}`);
+  if (amount < 1n || amount >= 1n << 96n) throw new Error(`amount out of range: ${amount}`);
   const out = new Uint8Array(12);
   for (let i = 11, rest = amount; i >= 0; i--, rest >>= 8n) out[i] = Number(rest & 0xffn);
   return out;
 }
 
-async function output(paymentSecret, outputIndex, { amount, tokenId }) {
-  const keys = await hkdf(paymentSecret, info(LABELS.outputKeys, be32(outputIndex)), 32 + NOTE_SECRET_LEN);
+async function output(paymentSecret, { amount, tokenId }) {
+  const keys = await hkdf(paymentSecret, info(LABELS.outputKeys, be32(0)), 64);
   const outputPayloadKey = keys.slice(0, 32);
-  const noteSecret = pad32(keys.slice(32));
+  const noteSecret = clear254(keys.slice(32));
   const keystream = await hkdf(outputPayloadKey, info(LABELS.outputKeystream), 16);
   const plain = concat(amountBytes(amount), be32(tokenId));
-  const compactOutput = plain.map((byte, i) => byte ^ keystream[i]);
+  const sealedOutput = plain.map((byte, i) => byte ^ keystream[i]);
   return {
     amount: amount.toString(),
     tokenId,
     outputPayloadKey: hex(outputPayloadKey),
     noteSecret: hex(noteSecret),
     keystream: hex(keystream),
-    compactOutput: hex(compactOutput),
+    sealedOutput: hex(sealedOutput),
   };
 }
 
-async function payment(keys, recipient, outputs) {
+async function payment(keys, recipient, value) {
   const key = keys[recipient];
   const kem = await encapsulate(key);
   const { paymentSecret, scanTag } = await derive(key, kem);
-  const opened = [];
-  for (const [outputIndex, value] of outputs.entries()) opened.push(await output(paymentSecret, outputIndex, value));
-  const announcement = concat(kem.kemCiphertext, scanTag, ...opened.map((o) => unhex(o.compactOutput)));
+  const opened = await output(paymentSecret, value);
+  const announcement = concat(kem.kemCiphertext, scanTag, unhex(opened.sealedOutput));
   return {
     recipient,
     kemCiphertext: hex(kem.kemCiphertext),
     sharedSecret: hex(kem.sharedSecret),
     scanTag: hex(scanTag),
     paymentSecret: hex(paymentSecret),
-    outputs: opened,
+    output: opened,
     announcement: hex(announcement),
   };
 }
@@ -141,7 +136,7 @@ async function portalRecord(keys, recipient) {
   const key = keys[recipient];
   const kem = await encapsulate(key);
   const { paymentSecret, scanTag } = await derive(key, kem);
-  const blinding = await hkdf(paymentSecret, info(LABELS.portalOwnerBlinding), PORTAL_OWNER_BLINDING_LEN);
+  const blinding = await hkdf(paymentSecret, info(LABELS.portalOwnerBlinding), 32);
   return {
     recipient,
     kemCiphertext: hex(kem.kemCiphertext),
@@ -169,24 +164,12 @@ for (const seed of seeds) keys.push(await viewKey(seed));
 
 const MAX_AMOUNT = (1n << 96n) - 1n;
 const payments = [
-  await payment(keys, 0, [{ amount: 1_000_000n, tokenId: 1 }]),
-  await payment(keys, 0, [
-    { amount: 0n, tokenId: 0 },
-    { amount: MAX_AMOUNT, tokenId: 0xffffffff },
-  ]),
-  await payment(keys, 0, [
-    { amount: 1n, tokenId: 7 },
-    { amount: 25_000_000_000_000_000_000n, tokenId: 2 },
-    { amount: 123_456_789n, tokenId: 3 },
-  ]),
-  await payment(keys, 0, [
-    { amount: 10n, tokenId: 1 },
-    { amount: 20n, tokenId: 1 },
-    { amount: 30n, tokenId: 1 },
-    { amount: 40n, tokenId: 1 },
-  ]),
-  await payment(keys, 1, [{ amount: 5n, tokenId: 9 }]),
-  await payment(keys, 2, [{ amount: 77n, tokenId: 4 }, { amount: 88n, tokenId: 5 }]),
+  await payment(keys, 0, { amount: 1_000_000n, tokenId: 1 }),
+  await payment(keys, 0, { amount: MAX_AMOUNT, tokenId: 0xffffffff }),
+  await payment(keys, 0, { amount: 1n, tokenId: 0 }),
+  await payment(keys, 0, { amount: 25_000_000_000_000_000_000n, tokenId: 2 }),
+  await payment(keys, 1, { amount: 5n, tokenId: 9 }),
+  await payment(keys, 2, { amount: 77n, tokenId: 4 }),
 ];
 const portalRecords = [await portalRecord(keys, 0), await portalRecord(keys, 0), await portalRecord(keys, 1)];
 
@@ -211,24 +194,21 @@ const rejectedPortalRecords = [
   { case: "random bytes", scanner: 0, portalRecord: hex(randomPortalRecord) },
 ];
 
-// Output 1 of payments[1] with the top byte of its amount flipped: the scan
-// still accepts the announcement and opens a different amount.
+// The top byte of the amount in payments[1] flipped: the scan still accepts the
+// announcement and opens a different amount.
 const altered = payments[1];
 const alteredOutputs = [
   {
     case: "output byte flipped",
     scanner: 0,
-    announcement: flip(altered.announcement, CT + SCAN_TAG_LEN + 16, 0x01),
-    outputs: [
-      { amount: altered.outputs[0].amount, tokenId: altered.outputs[0].tokenId },
-      { amount: (BigInt(altered.outputs[1].amount) ^ (1n << 88n)).toString(), tokenId: altered.outputs[1].tokenId },
-    ],
+    announcement: flip(altered.announcement, CT + SCAN_TAG_LEN, 0x01),
+    output: { amount: (BigInt(altered.output.amount) ^ (1n << 88n)).toString(), tokenId: altered.output.tokenId },
   },
 ];
 
 const out = {
   _comment:
-    "ML-KEM-1024 delivery vectors. viewKeys: ML-KEM-1024 key generation from the 64-byte seed (d || z) and SHA3-256 of the view public key. payments and portalRecords: WebCrypto encapsulation; paymentSecret = SHA3-256(be32(1) || sharedSecret || labels.paymentSecret || viewPublicKeyHash || SHA3-256(kemCiphertext)); scanTag, output keys, keystreams and portalOwnerBlinding are HKDF-SHA-256 with salt labels.deliverySalt and info = label, or label 0x00 parameters. noteSecret is a 30-byte HKDF output left-padded with two zero bytes; portalOwnerBlinding is a 32-byte HKDF output with its top two bits cleared. Computed with WebCrypto and node:crypto by scripts/lib/mlkem1024-delivery-vectors.mjs. Byte strings are unprefixed lowercase hex; amounts are decimal strings.",
+    "ML-KEM-1024 delivery vectors. viewKeys: ML-KEM-1024 key generation from the 64-byte seed (d || z) and SHA3-256 of the view public key. payments and portalRecords: WebCrypto encapsulation; paymentSecret = SHA3-256(be32(1) || sharedSecret || labels.paymentSecret || viewPublicKeyHash || SHA3-256(kemCiphertext)); scanTag, output keys, keystreams and portalOwnerBlinding are HKDF-SHA-256 with salt labels.deliverySalt and info = label, or label 0x00 parameters. noteSecret and portalOwnerBlinding are 32-byte HKDF outputs with the top two bits cleared. Computed with WebCrypto and node:crypto by scripts/lib/mlkem1024-delivery-vectors.mjs. Byte strings are unprefixed lowercase hex; amounts are decimal strings.",
   labels: LABELS,
   viewKeys: keys.map((key) => ({
     viewKeySeed: key.seedHex,

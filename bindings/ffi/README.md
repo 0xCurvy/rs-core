@@ -240,52 +240,60 @@ the key.
 | Function | Output |
 |---|---|
 | `curvy_mlkem1024_view_key_view_public_key` / `_view_public_key_hash` | `CurvyBytes`: 1568-byte key / 32-byte SHA3-256 |
-| `curvy_mlkem1024_view_key_scan_announcement` | JSON `[channelKeyHex, amount, tokenId, noteSecretHex, …]`, `[]` when not addressed |
-| `curvy_mlkem1024_view_key_scan_announcements` | JSON `[index, channelKeyHex, outputCount, amount, tokenId, noteSecretHex, …]` per match |
+| `curvy_mlkem1024_view_key_scan_announcement` | JSON `[paymentSecretHex, amount, tokenId, noteSecretHex]`, `[]` when not addressed |
+| `curvy_mlkem1024_view_key_scan_announcements` | JSON `[index, paymentSecretHex, amount, tokenId, noteSecretHex, …]`, five entries per match |
 | `curvy_mlkem1024_view_key_scan_portal_record` | `CurvyBytes`: 32-byte portal owner blinding, or empty |
 | `curvy_mlkem1024_view_key_scan_portal_records` | JSON `[index, portalOwnerBlindingHex, …]` per match |
-| `curvy_mlkem1024_view_key_set_scan_mode` / `_scan_mode` | sets / writes `CurvyMlKem1024ScanMode` |
-| `curvy_mlkem1024_view_key_self_channel_key` | `CurvyBytes`: 32-byte self channel key |
-| `curvy_mlkem1024_send_payment` | `CurvyBytes`: announcement, 32-byte note secrets concatenated, and the 32-byte channel key |
+| `curvy_mlkem1024_view_key_set_scan_mode` / `_scan_mode` | sets / writes the scan mode, a `uint32_t`: 0 conformant, 1 fast |
+| `curvy_mlkem1024_view_key_self_records` | short records handle of the account's own notes in a spend |
+| `curvy_mlkem1024_view_key_self_record_tags` | `CurvyBytes`: the tags of the self records of many spends, 32 bytes for each 32-byte nullifier |
+| `curvy_mlkem1024_send_payment` | `CurvyBytes`: 1592-byte announcement, 32-byte note secret and 32-byte payment secret |
 | `curvy_mlkem1024_send_portal_record` | `CurvyBytes`: 1576-byte portal record and 32-byte portal owner blinding |
 | `curvy_mlkem1024_view_public_key_hash` | `CurvyBytes`: SHA3-256 of a checked view public key |
 
 - JSON outputs are flat string arrays (free with `curvy_string_free`); amounts
   are decimal strings. `curvy_bytes_free` erases `CurvyBytes`.
 - `curvy_mlkem1024_view_key_scan_announcements` takes the page's announcements
-  laid end to end and their lengths; `curvy_mlkem1024_send_payment` takes the
-  amounts as a JSON array of decimal strings and one `uint32_t` token id per
-  amount.
+  laid end to end and their lengths. A record of another length is passed over
+  without an error.
+- An amount is a decimal string from 1 to 2^96 - 1.
 - A scan result is a candidate: recompute the note id and compare it with the
   note id on chain. Scan on the user's own device.
-- `CurvyMlKem1024ScanMode_Fast` decapsulates only announcements whose scan tag
-  matches after K-PKE.Decrypt and `G`; `Conformant`, the starting mode,
-  decapsulates every one (FIPS 203). Fast mode is not a FIPS 203 algorithm.
+- Mode 1, fast, decapsulates only announcements whose scan tag matches after
+  K-PKE.Decrypt and `G`; mode 0, conformant and the starting mode, decapsulates
+  every one (FIPS 203). Fast mode is not a FIPS 203 algorithm.
 
-## ML-KEM-1024 channel key handles
+## ML-KEM-1024 short record handles
 
-`curvy_mlkem1024_channel_key_*` mirrors the WASM `MlKem1024ChannelKey`.
-`curvy_mlkem1024_channel_key_from_bytes` takes a 32-byte channel key from a
-payment, a scan, a re-key or `curvy_mlkem1024_view_key_self_channel_key` and
-writes a handle; `curvy_mlkem1024_channel_key_free` erases the key.
+`curvy_mlkem1024_short_records_*` mirrors the WASM `MlKem1024ShortRecords`: the
+24-byte records of one spend for a recipient that already shares a key with the
+payer. `curvy_mlkem1024_short_records_free` erases the key.
 
 | Function | Output |
 |---|---|
-| `curvy_mlkem1024_channel_key_to_bytes` | `CurvyBytes`: the 32 key bytes |
-| `curvy_mlkem1024_channel_key_lookup_tag` | `CurvyBytes`: 8-byte lookup tag of a `uint32_t` payment index |
-| `curvy_mlkem1024_channel_key_lookup_tags` | `CurvyBytes`: up to `count` (at most 65536) lookup tags from `first_index`, concatenated |
-| `curvy_mlkem1024_channel_key_send_tagged_output` | `CurvyBytes`: 24-byte tagged output and its 32-byte note secret |
-| `curvy_mlkem1024_channel_key_open_tagged_output` | JSON `[amount, tokenId, noteSecretHex]`, `[]` when the tag is not that index's |
-| `curvy_mlkem1024_channel_key_send_rekey` | `CurvyBytes`: re-key, 32-byte note secrets concatenated, and the new channel key |
-| `curvy_mlkem1024_channel_key_open_rekey` | JSON `[channelKeyHex, amount, tokenId, noteSecretHex, …]`, `[]` when not addressed |
+| `curvy_mlkem1024_short_records_linked` | handle for notes to whoever opens the announcement in slot 3, from its payment secret |
+| `curvy_mlkem1024_short_records_session` | handle for a session's cycle, from 2; the payer uses each cycle once |
+| `curvy_mlkem1024_session_key` | `CurvyBytes`: the 32-byte session key of a payment secret, for storage |
+| `curvy_mlkem1024_short_records_note_secret` | `CurvyBytes`: the 32-byte note secret of a slot, 0 to 3 |
+| `curvy_mlkem1024_short_records_seal` | `CurvyBytes`: the 24-byte record of a slot |
+| `curvy_mlkem1024_short_records_open` | JSON `[amount, tokenId, noteSecretHex]`, `[]` when the tag is not that slot's |
+| `curvy_mlkem1024_short_records_tags` | `CurvyBytes`: the four 8-byte tags, concatenated |
 
-- Each tagged output takes one payment index, counted from 0; the payer uses
-  each index once. A re-key replaces the channel key on both sides, and the next
-  tagged output uses index 0 of the new key.
-- `curvy_mlkem1024_channel_key_open_rekey` takes the recipient's view key handle
-  and returns `InvalidArgument` when the re-key is not `1584 + 16·n` bytes.
+- To make a record: take the slot's note secret, compute the note id, then seal.
+- The pool is a 20-byte address; nullifiers and note ids are 32 big-endian bytes.
 - Opened outputs are candidates: recompute the note id and compare it with the
   note id on chain.
+
+## Address records
+
+| Function | Output |
+|---|---|
+| `curvy_bls12_381_encode_address_record` | `CurvyBytes`: the 1606-byte record an account publishes to be paid |
+| `curvy_bls12_381_decode_address_record` | JSON `[features, keyVersion, pkHash, viewPublicKeyHex, code]`; `code` is what two people compare |
+| `curvy_bls12_381_delivery_word` | decimal `keccak256(record) mod r`, `0` for an empty record |
+
+Another version or length, a `pkHash` that is 0 or not canonical, and an invalid
+view public key return `InvalidArgument`. A payer ignores features it does not know.
 
 ## Hash note ownership
 

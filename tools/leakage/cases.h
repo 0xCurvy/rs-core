@@ -6,7 +6,7 @@ static const char *case_names[] = {
   "sign_seed", "sign_scalar", "blake512", "poseidon_secret", "decimal",
   "owner_hash_decimal", "poseidon_vartime", "mlkem_fast_filter",
   "mlkem_fast_filter_secret", "spend_key", "nullifier", "delivered_note",
-  "channel_tagged_output", "jubjub_mul_secret"
+  "short_record", "jubjub_mul_secret"
 };
 extern void curvy_leakage_run(uint32_t operation, const uint8_t *input, uint8_t *output);
 
@@ -21,6 +21,7 @@ static void constrain_input(unsigned operation, uint8_t input[96]) {
     for (unsigned j = 32; j < 36; j++) input[j] = 0;
     input[47] |= 1;
   }
+  if (operation == 17) input[43] |= 1; /* An amount from 1. */
   if (operation == 9 || operation == 10) {
     for (unsigned j = 0; j < 78; j++) input[j] = '0' + input[j] % 10;
     input[0] = '0'; input[1] = '0'; /* Always below 2^256. */

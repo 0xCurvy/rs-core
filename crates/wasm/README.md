@@ -80,12 +80,13 @@ declarations name.
 | `bls12381NewMeta`, `bls12381GetMeta`, `bls12381Send`, `bls12381Scan`, `bls12381ViewerScan`, `bls12381IsValidG1Point` | stealth addressing: secp256k1 spending keys, BLS12-381 G1 viewing and ephemeral keys |
 | `bls12381PaddingAnnouncement` | `[R, viewTag]` for a note that has no recipient, distributed as `bls12381Send`'s for a random recipient |
 | `Bls12381SpendKey`, `Bls12381NullifierKey`, `bls12381HashOwnershipOwnerHash`, `bls12381HashOwnershipNoteId`, `bls12381HashOwnershipDeliveredNote`, `bls12381HashOwnershipDomainTags` | hash note ownership |
+| `bls12381EncodeAddressRecord`, `bls12381DecodeAddressRecord`, `bls12381DeliveryWord` | address records and the delivery word of a record |
 
 The result classes `Bls12381NotesFrontierAppend`, `Bls12381NotesFrontierCompletedShard`,
 `Bls12381ShardedInclusionProof`, `Bls12381ShardedOwnedNoteWitness`,
 `Bls12381CalldataBinding` and `Bls12381BoundPendingCommitment` hold BLS12-381 values;
 `ScanMatch` and `ViewerMatch` hold strings and are shared by both curves, as are
-`AccountSecret`, `MlKem1024ViewKey`, `MlKem1024ChannelKey` and the other account
+`AccountSecret`, `MlKem1024ViewKey`, `MlKem1024ShortRecords` and the other account
 secret and ML-KEM-1024 exports, which hold no field element.
 
 ```js
@@ -267,21 +268,23 @@ Instances have `phrase()`, `wrapForPasskey(prf)` (73-byte blob),
 | `MlKem1024ViewKey.fromViewKeySeed(seed)` | the view key of a 64-byte seed `d ‖ z` |
 | `MlKem1024ViewKey.fromAccountSecret(secret, keyVersion)` | the view key of an `AccountSecret` for a key version |
 | `viewPublicKey()` / `viewPublicKeyHash()` | the 1568-byte key payers send to / its SHA3-256 |
-| `scanAnnouncement(announcement)` | `{ outputs, channelKey }` when addressed to this key, else `undefined` |
-| `scanAnnouncements(page)` | `[{ index, outputs, channelKey }]` for the matches in an array of announcements |
+| `scanAnnouncement(announcement)` | `{ output, paymentSecret }` when addressed to this key, else `undefined` |
+| `scanAnnouncements(page)` | `[{ index, output, paymentSecret }]` for the matches in an array of announcements |
 | `scanPortalRecord(record)` | the 32-byte portal owner blinding, else `undefined` |
 | `scanPortalRecords(page)` | `[{ index, portalOwnerBlinding }]` |
 | `setScanMode("conformant" \| "fast")` / `scanMode()` | sets / reads the scan mode |
-| `selfChannelKey()` | the 32-byte key of this view key's self channel |
-| `mlkem1024SendPayment(viewPublicKey, outputs)` | `{ announcement, noteSecrets, channelKey }` |
+| `selfRecords(chainId, pool, firstNullifier)` | the `MlKem1024ShortRecords` of the account's own notes in a spend |
+| `selfRecordTags(chainId, pool, firstNullifiers)` | the tags of the self records of many spends: 32 bytes for each 32-byte nullifier |
+| `mlkem1024SendPayment(viewPublicKey, output)` | `{ announcement, noteSecret, paymentSecret }` |
 | `mlkem1024SendPortalRecord(viewPublicKey)` | `{ portalRecord, portalOwnerBlinding }` |
 | `mlkem1024ViewPublicKeyHash(viewPublicKey)` | SHA3-256 of a checked view public key |
 
-- `outputs` are `{ amount, tokenId }`: `amount` a decimal string below `2 ** 96`,
-  `tokenId` an integer from 0 to `2 ** 32 - 1`. Scans return
+- `output` is `{ amount, tokenId }`: `amount` a decimal string from 1 to
+  `2 ** 96 - 1`, `tokenId` an integer from 0 to `2 ** 32 - 1`. Scans return
   `{ amount, tokenId, noteSecret }`.
-- Note secrets are 32 bytes whose first two bytes are zero; portal owner
-  blindings are 32 bytes, 254-bit values. Erase them (`fill(0)`) after use.
+- Note secrets and portal owner blindings are 32 big-endian bytes, 254-bit
+  values. Erase them and payment secrets (`fill(0)`) after use.
+- A scan passes over a record of another length without an error.
 - A scan result is a candidate: recompute the note id from `noteSecret`,
   `amount` and `tokenId` and compare it with the note id on chain.
 - Scan on the user's own device. Let nothing observable outside the device
@@ -291,40 +294,44 @@ Instances have `phrase()`, `wrapForPasskey(prf)` (73-byte blob),
   `"fast"` decapsulates only announcements whose scan tag matches after
   K-PKE.Decrypt and `G`; both modes accept the same announcements. Fast mode is
   not a FIPS 203 algorithm.
-- Errors carry a `code`: `"invalid-view-public-key"`, `"announcement-length"`
-  or `"rekey-length"` (with `length`), `"no-outputs"`, `"amount-too-large"`,
-  `"invalid-amount"` and `"invalid-token-id"` (each with `outputIndex`),
-  `"invalid-payment-index"`, `"invalid-count"`, or `"randomness"`.
+- Errors carry a `code`: `"invalid-view-public-key"`, `"invalid-amount"`,
+  `"invalid-token-id"`, `"invalid-slot"`, `"invalid-cycle"`,
+  `"invalid-chain-id"` or `"randomness"`.
 
-## ML-KEM-1024 channels
+### Short records
 
-An announcement opens a channel: `mlkem1024SendPayment` and the scans return
-its 32-byte `channelKey`. `MlKem1024ChannelKey.fromBytes(channelKey)` holds a
-channel key; `free()` erases it.
+`MlKem1024ShortRecords` makes and opens the 24-byte records of one spend for a
+recipient that already shares a key with the payer. `free()` erases its key.
 
 | Call | Returns |
 |---|---|
-| `toBytes()` | the 32 key bytes, for storage |
-| `lookupTag(paymentIndex)` | the 8-byte lookup tag of a payment index |
-| `lookupTags(firstIndex, count)` | the tags of up to `count` indexes from `firstIndex`, in index order |
-| `sendTaggedOutput(paymentIndex, output)` | `{ taggedOutput, noteSecret }`: 24 bytes, lookup tag then encrypted output |
-| `openTaggedOutput(paymentIndex, taggedOutput)` | `{ amount, tokenId, noteSecret }`, or `undefined` when the tag is not that index's tag |
-| `sendRekey(paymentIndex, viewPublicKey, outputs)` | `{ rekey, noteSecrets, channelKey }`: the index's lookup tag, then an announcement |
-| `openRekey(viewKey, paymentIndex, rekey)` | `{ outputs, channelKey }`, or `undefined` |
+| `viewKey.selfRecords(chainId, pool, firstNullifier)` | the records of the spender's own notes |
+| `MlKem1024ShortRecords.linked(paymentSecret)` | the records of notes for whoever opens the announcement in slot 3 |
+| `MlKem1024ShortRecords.session(sessionKey, cycle)` | the records of a session's cycle, from 2; the payer uses each cycle once |
+| `mlkem1024SessionKey(paymentSecret)` | the 32-byte session key, for storage |
+| `noteSecret(slot)` | the 32-byte note secret of the note in slot 0 to 3 |
+| `seal(slot, output, noteId)` | the 24-byte record |
+| `open(slot, record, noteId)` | `{ amount, tokenId, noteSecret }`, or `undefined` when the tag is not that slot's |
+| `tags()` | the four 8-byte tags, concatenated |
 
-- Each tagged output takes one payment index, counted from 0; the payer uses
-  each index once. The recipient keeps a table of each channel's next lookup
-  tags and opens the tagged output whose tag it finds at that index.
-- A re-key at a payment index replaces the channel key with the returned
-  `channelKey` on both sides; the next tagged output uses index 0 of the new
-  key. The caller decides when to re-key. A re-key is `1584 + 16·n` bytes for
-  `n` outputs.
-- `MlKem1024ViewKey.selfChannelKey()` is a channel for the account's own
-  outputs, such as change, derived from the view key seed of that key version.
-- Payment indexes are integers from 0 to `2 ** 32 - 1`; `lookupTags` returns
-  at most 65536 tags. Channel keys are secret: erase the arrays (`fill(0)`)
-  once stored.
+- To make a record: take `noteSecret(slot)`, compute the note id, then `seal`.
+- `pool` is the pool's 20-byte address; `firstNullifier` and `noteId` are 32
+  big-endian bytes; `chainId` is a number.
 - Opened outputs are candidates, like scan results: check the note id on chain.
+
+### Address records
+
+With the feature `bls12-381`:
+
+| Call | Returns |
+|---|---|
+| `bls12381EncodeAddressRecord(keyVersion, pkHash, viewPublicKey)` | the 1606-byte record an account publishes to be paid |
+| `bls12381DecodeAddressRecord(record)` | `{ features, keyVersion, pkHash, viewPublicKey, code }`; `code` is what two people compare |
+| `bls12381DeliveryWord(record)` | the word a proof binds a delivery record with, decimal; `"0"` for an empty record |
+
+Address record errors carry a `code`: `"unknown-version"` (with `version`),
+`"invalid-length"` (with `length`), `"invalid-pk-hash"` or
+`"invalid-view-public-key"`. A payer ignores features it does not know.
 
 ## Hash note ownership
 
