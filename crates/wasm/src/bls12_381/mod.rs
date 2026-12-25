@@ -36,6 +36,7 @@ mod hash_ownership;
 mod notes;
 mod notes_mmr;
 mod params;
+mod spend;
 mod stealth;
 mod trees;
 
@@ -55,6 +56,9 @@ pub use hash_ownership::{
 };
 pub use notes::{note_id, nullifier, owner_hash, poseidon};
 pub use notes_mmr::{Bls12381NotesMmr, bls12_381_note_path_root};
+pub use spend::{
+    Bls12381PortalRecovery, Bls12381Spend, Bls12381SpendBuilder, bls12_381_proof_points,
+};
 pub use stealth::{
     get_meta, is_valid_g1_point, new_meta, padding_announcement, scan, send, shared_secret,
     viewer_scan,

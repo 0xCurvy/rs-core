@@ -827,6 +827,9 @@ console.log("Calldata binding and bound pending-commitment vectors passed");
   recordChecks++;
   for (const length of [0, 23, 25, 1592]) same(records.open(0, new Uint8Array(length), nullifier), undefined, `length ${length}`);
   records.free();
+  // An input whose length cannot be read leaves the object free to use and to erase.
+  assert.throws(() => payee.selfRecords(1, new Proxy(new Uint8Array(20), {}), nullifier), /pool could not be read/);
+  recordChecks++;
   payee.free();
   console.log(`ML-KEM-1024 short record checks passed: ${recordChecks}`);
 }
@@ -1716,7 +1719,7 @@ function checkBls12381() {
       const parameters = (list) =>
         list === "" ? [] : list.split(", ").map((entry) => {
           const [name, type] = entry.split(": ");
-          assert.ok(["string", "string[]", "number", "Uint8Array", "AccountSecret"].includes(type), `${name}: ${type} has no wrong-type values`);
+          assert.ok(["string", "string[]", "number", "Uint8Array", "AccountSecret", "Bls12381SpendKey"].includes(type), `${name}: ${type} has no wrong-type values`);
           return { name, type };
         });
       for (const line of declarations.split("\n")) {
@@ -1795,6 +1798,13 @@ function checkBls12381() {
         ["an instance of another class", wasm.Bls12381SpendKey.fromAccountSecret(ownershipAccount)],
         ["a freed instance", (() => { const freed = wasm.AccountSecret.fromDeviceCopy(new Uint8Array(32).fill(1)); freed.free(); return freed; })()],
       ],
+      Bls12381SpendKey: () => [
+        ["a number", 1], ["a string", "1"], ["null", null], ["undefined", undefined], ["an object", {}],
+        ["an object that cannot convert", coerces], ["a Uint8Array", new Uint8Array(32)],
+        ["an object on its prototype", Object.create(wasm.Bls12381SpendKey.prototype)],
+        ["an instance of another class", wasm.AccountSecret.fromDeviceCopy(new Uint8Array(32).fill(1))],
+        ["a freed instance", (() => { const freed = spendOwner(); freed.free(); return freed; })()],
+      ],
     };
 
     // A valid call of each export, and for a class the object to call it on
@@ -1838,6 +1848,26 @@ function checkBls12381() {
     };
     const notesMmrSummary = (tree) => [tree.noteCount, tree.rootAt(tree.noteCount), tree.heldBlocks()];
     const ownershipAccount = wasm.AccountSecret.fromDeviceCopy(new Uint8Array(32).fill(9));
+    const spendOwner = () => wasm.Bls12381SpendKey.fromAccountSecret(ownershipAccount);
+    const spendPkHash = spendOwner().pkHash();
+    const spendTree = new wasm.Bls12381NotesMmr();
+    spendTree.append(bytes(BigInt(wasm.bls12381HashOwnershipDeliveredNote(spendPkHash, new Uint8Array(32), "5", 7).noteId)));
+    const spendBuilder = () => new wasm.Bls12381SpendBuilder(spendOwner(), 1, new Uint8Array(20), 1, 2, 7, spendTree.rootAt(1));
+    const spendOfOne = () => {
+      const spend = spendBuilder();
+      spend.addInput(new Uint8Array(32), "5", spendTree.path(0, 1));
+      return spend;
+    };
+    const spendToSelf = () => {
+      const spend = spendOfOne();
+      spend.setOutput(0, spendPkHash, new Uint8Array(32), "5");
+      spend.setRecord(0, new Uint8Array(24));
+      return spend;
+    };
+    const spendSummary = (spend) => [spend.total, spend.firstNullifier, spend.protocolFee(1000)];
+    const spendProof = JSON.stringify({
+      pi_a: ["1", "2", "1"], pi_b: [["3", "4"], ["5", "6"], ["1", "0"]], pi_c: ["7", "8", "1"], protocol: "groth16", curve: "bls12381",
+    });
     const addressRecord = new Uint8Array(Buffer.from(require(path.join(TD, "v4_delivery.json")).accounts.payee.addressRecord, "hex"));
     const cases = {
       bls12381Poseidon: { valid: () => [["1", "2"]] },
@@ -1897,6 +1927,17 @@ function checkBls12381() {
       "Bls12381ShardedNotesTree.witness": { make: () => { const tree = shardedRestored(); tree.adoptFrozenWitness(...frozenWitness); return tree; }, summary: shardedSummary, valid: () => [frozenNote.noteId] },
       "Bls12381ShardedNotesTree.rewindLiveTo": { make: () => shardedRestored(), summary: shardedSummary, valid: () => [22] },
       "Bls12381ShardedNotesTree.completedShardRoot": { make: () => shardedRestored(), summary: shardedSummary, valid: () => [0] },
+      "Bls12381SpendBuilder.constructor": { valid: () => [spendOwner(), 1, new Uint8Array(20), 1, 2, 7, bytes(3)] },
+      "Bls12381SpendBuilder.addInput": { make: () => spendBuilder(), summary: spendSummary, valid: () => [new Uint8Array(32), "5", spendTree.path(0, 1)] },
+      "Bls12381SpendBuilder.setOutput": { make: () => spendBuilder(), summary: spendSummary, valid: () => [0, "1", new Uint8Array(32), "5"] },
+      "Bls12381SpendBuilder.setFeeNote": { make: () => spendBuilder(), summary: spendSummary, valid: () => [new Uint8Array(32)] },
+      "Bls12381SpendBuilder.setRecord": { make: () => spendBuilder(), summary: spendSummary, valid: () => [0, new Uint8Array(24)] },
+      "Bls12381SpendBuilder.protocolFee": { make: () => spendBuilder(), summary: spendSummary, valid: () => [2] },
+      "Bls12381SpendBuilder.aggregation": { make: () => spendToSelf(), summary: spendSummary, valid: () => [2, "1"] },
+      "Bls12381SpendBuilder.withdrawal": { make: () => spendOfOne(), summary: spendSummary, valid: () => [new Uint8Array(20), "0", 5] },
+      "Bls12381Spend.proofBytes": { make: () => spendOfOne().withdrawal(new Uint8Array(20), "0", 5), summary: (spend) => spend.effects(), valid: () => [spendProof, 1, 5] },
+      "Bls12381PortalRecovery.constructor": { valid: () => [spendOwner(), new Uint8Array(32), 1, new Uint8Array(20), new Uint8Array(20), new Uint8Array(20)] },
+      bls12381ProofPoints: { valid: () => [spendProof] },
       bls12381NotePathRoot: { valid: () => [notesMmr().path(0, 5), bytes(1)] },
       "Bls12381NotesMmr.fromBlocks": { valid: () => [bytes(3), bytes(4, 5)] },
       "Bls12381NotesMmr.append": { make: () => notesMmr(), summary: notesMmrSummary, valid: () => [bytes(9)] },
@@ -1928,7 +1969,7 @@ function checkBls12381() {
         // The refusal names the parameter: in the signature's spelling, its camelCase one, or
         // for `words` the element it reports (`word 0 is not a string`). The glue refuses a
         // class parameter by the class's name.
-        if (type !== "Uint8Array" && type !== "AccountSecret") {
+        if (!["Uint8Array", "AccountSecret", "Bls12381SpendKey"].includes(type)) {
           const spellings = [name, camel(name), name.replace(/s$/, "")];
           assert.ok(spellings.some((spelling) => error.message.includes(spelling)), `${key}: ${name} as ${label}: ${error.message}`);
         }
@@ -1953,6 +1994,8 @@ function checkBls12381() {
       const summary = object && entry.summary(object);
       params.forEach(({ name, type }, index) => {
         for (const [label, value] of wrongValues[type](entry.valid()[index])) {
+          // A chain id goes up to 2 ** 53 - 1.
+          if (name === "chainId" && /^2 \*\* 3[23]/.test(label)) continue;
           const args = entry.valid();
           args[index] = value;
           refusal(key, name, type, label, () => run(object, args));
@@ -2069,6 +2112,90 @@ function checkBls12381() {
     tree.free();
   }
 
+  // Spends and portal recoveries: what the pool is sent, and refused calls.
+  {
+    const fill = (value, length = 32) => new Uint8Array(length).fill(value);
+    const be32 = (decimal) => new Uint8Array(Buffer.from(BigInt(decimal).toString(16).padStart(64, "0"), "hex"));
+    const keyOf = (value) => wasm.Bls12381SpendKey.fromAccountSecret(wasm.AccountSecret.fromDeviceCopy(fill(value)));
+    const [key, payee, feeKey] = [9, 8, 7].map(keyOf);
+    const id = (pkHash, secret, amount) => be32(wasm.bls12381HashOwnershipDeliveredNote(pkHash, secret, amount, 7).noteId);
+    const tree = new wasm.Bls12381NotesMmr();
+    tree.append(new Uint8Array(Buffer.concat([id(key.pkHash(), fill(1), "400"), be32(5), id(key.pkHash(), fill(2), "600")])));
+    const root = tree.rootAt(3);
+    const start = (size = 2) => new wasm.Bls12381SpendBuilder(key, 1, fill(0x44, 20), 1, size, 7, root);
+    const both = (size) => {
+      const spend = start(size);
+      spend.addInput(fill(1), "400", tree.path(0, 3));
+      spend.addInput(fill(2), "600", tree.path(2, 3));
+      return spend;
+    };
+    const code = (invoke, expected, slot) => {
+      assert.throws(invoke, (error) => {
+        assert.ok(error instanceof Error && !(error instanceof WebAssembly.RuntimeError), String(error));
+        assert.strictEqual(error.code, expected);
+        assert.strictEqual(error.slot, slot);
+        return true;
+      });
+      blsChecks++;
+    };
+    const proofJson = JSON.stringify({
+      pi_a: ["1", "2", "1"], pi_b: [["3", "4"], ["5", "6"], ["1", "0"]], pi_c: ["7", "8", "1"], protocol: "groth16", curve: "bls12381",
+    });
+
+    const empty = start();
+    beq(empty.firstNullifier, undefined, "no input yet");
+    code(() => empty.withdrawal(fill(1, 20), "0", 0), "no-inputs");
+    code(() => empty.addInput(fill(1), "401", tree.path(0, 3)), "note-not-under-root");
+    code(() => empty.addInput(fill(1), "0", tree.path(0, 3)), "invalid-amount");
+    code(() => empty.addInput(fill(0xff), "400", tree.path(0, 3)), "invalid-note-secret");
+    empty.addInput(fill(1), "400", tree.path(0, 3));
+    code(() => empty.addInput(fill(1), "400", tree.path(0, 3)), "repeated-input");
+    empty.addInput(fill(2), "600", tree.path(2, 3));
+    code(() => empty.addInput(fill(2), "600", tree.path(2, 3)), "too-many-inputs");
+
+    const payment = both(5);
+    beq(payment.total, "1000", "total");
+    const paid = payment.setOutput(0, payee.pkHash(), fill(3), "500");
+    bdeep(paid, id(payee.pkHash(), fill(3), "500"), "the payee's note id");
+    beq(payment.protocolFee(2), "1", "protocol fee");
+    code(() => payment.aggregation(2, feeKey.pkHash()), "unbalanced");
+    code(() => payment.setOutput(3, key.pkHash(), fill(4), "499"), "fee-slot");
+    payment.setOutput(2, key.pkHash(), fill(4), "499");
+    code(() => payment.aggregation(2, feeKey.pkHash()), "fee-note-mismatch");
+    payment.setFeeNote(fill(5));
+    code(() => payment.aggregation(2, feeKey.pkHash()), "record-mismatch", 0);
+    for (const [slot, record] of [[0, "payee"], [2, "change"], [3, "fee"]]) payment.setRecord(slot, new Uint8Array(Buffer.from(record)));
+    code(() => payment.aggregation(1001, feeKey.pkHash()), "out-of-range");
+    code(() => payment.aggregation(2, "01"), "invalid-field-element");
+    code(() => payment.withdrawal(fill(1, 20), "0", 0), "withdrawal-has-outputs");
+    const spend = payment.aggregation(2, feeKey.pkHash());
+    beq(spend.nullifiers().length, 160, "a nullifier for every slot");
+    bdeep(spend.nullifiers().slice(0, 32), payment.firstNullifier, "slot 0's nullifier");
+    beq(spend.effects().length, 326, "aggregation effects");
+    const proof = spend.proofBytes(proofJson, 2, 9);
+    bdeep(proof.slice(0, 512), wasm.bls12381ProofPoints(proofJson), "points");
+    bdeep(proof.slice(512, 544), spend.publicSignals().slice(0, 32), "commitment");
+    beq(Buffer.from(proof.slice(544)).toString("latin1"), "\x02\0\0\0\x09\0\x05payee\0\0\0\x06change\0\x03fee", "root name and records");
+    const input = JSON.parse(spend.circuitInput());
+    bdeep(be32(input.x), spend.publicSignals().slice(64), "x");
+    beq(input.inputAmounts.length, 5, "input slots");
+
+    const withdrawal = both().withdrawal(fill(0xc0, 20), "5", 50000);
+    beq(withdrawal.effects().length, 108, "withdrawal effects");
+    beq(withdrawal.spendId().length, 32, "spend id");
+    beq(withdrawal.proofBytes(proofJson, 0, 0).length, 549, "a withdrawal has no records");
+    refusedWith(() => withdrawal.proofBytes(proofJson, 0, 1), /rootIndex/);
+    refusedWith(() => withdrawal.proofBytes("{}", 0, 0), /proofJson/);
+    refusedWith(() => both().withdrawal(fill(1, 20), "01", 0), /networkFee/);
+    refusedWith(() => both(3), /size/);
+
+    const recover = (blinding) => new wasm.Bls12381PortalRecovery(key, blinding, 31337, fill(0x12, 20), fill(0xee, 20), fill(0xbe, 20));
+    const recovery = recover(fill(3));
+    beq(recovery.ownerHash(), wasm.bls12381HashOwnershipOwnerHash(key.pkHash(), fill(3)), "the portal's owner hash");
+    bdeep(be32(JSON.parse(recovery.circuitInput()).x), recovery.publicSignals().slice(64), "the recovery's x");
+    code(() => recover(fill(0xff)), "invalid-note-secret");
+  }
+
   // Address records and delivery words: the published test values and the error codes.
   {
     const v = require(path.join(TD, "v4_delivery.json"));
@@ -2134,7 +2261,7 @@ function checkBls12381() {
     const { SPEND, OWNER_KEY, NK, OWNER, NOTE_ID, NULLIFIER } = v.tags;
     bdeep(
       wasm.bls12381HashOwnershipDomainTags(),
-      { spend: SPEND.value, ownerKey: OWNER_KEY.value, nullifierKey: NK.value, owner: OWNER.value, noteId: NOTE_ID.value, nullifier: NULLIFIER.value },
+      { spend: SPEND.value, ownerKey: OWNER_KEY.value, nullifierKey: NK.value, owner: OWNER.value, noteId: NOTE_ID.value, nullifier: NULLIFIER.value, padding: require(path.join(TD, "v4_spend_encoding.json")).tags.PADDING.value },
       "domain tags",
     );
     for (const note of v.notes) {

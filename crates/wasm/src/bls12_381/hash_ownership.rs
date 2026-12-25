@@ -28,6 +28,7 @@ export interface HashOwnershipDomainTags {
   owner: string;
   noteId: string;
   nullifier: string;
+  padding: string;
 }
 
 /**
@@ -71,7 +72,7 @@ fn invalid_field_element(argument: &str) -> JsValue {
     error
 }
 
-fn invalid_note(error: InvalidNote) -> JsValue {
+pub(super) fn invalid_note(error: InvalidNote) -> JsValue {
     let code = match error {
         InvalidNote::SharedSecret => "invalid-note-secret",
         InvalidNote::Amount => "invalid-amount",
@@ -81,7 +82,7 @@ fn invalid_note(error: InvalidNote) -> JsValue {
 
 /// A note's amount: a primitive string holding a canonical decimal from 1 to
 /// `2 ** 96 - 1`.
-fn amount_input(value: &StringParam) -> Result<u128, JsValue> {
+pub(super) fn amount_input(value: &StringParam) -> Result<u128, JsValue> {
     amount_from_dec(&value.text("amount")?).ok_or_else(|| invalid_note(InvalidNote::Amount))
 }
 
@@ -91,7 +92,7 @@ fn token_input(value: &NumberParam) -> Result<u32, JsValue> {
 
 /// The canonical decimal field element `argument`: a primitive string below the
 /// BLS12-381 scalar modulus.
-fn field_input(value: &StringParam, argument: &str) -> Result<Fr, JsValue> {
+pub(super) fn field_input(value: &StringParam, argument: &str) -> Result<Fr, JsValue> {
     let text = value.text(argument)?;
     Bls12381Fr::try_from_dec(&text)
         .map(Bls12381Fr::into_inner)
@@ -108,7 +109,7 @@ fn bytes_32(input: &js_sys::Uint8Array, what: &str) -> Result<Zeroizing<[u8; 32]
 /// in WebAssembly memory. Call `free()` to erase it.
 #[wasm_bindgen]
 pub struct Bls12381SpendKey {
-    key: SpendKey,
+    pub(super) key: SpendKey,
 }
 
 #[wasm_bindgen]
@@ -156,7 +157,7 @@ impl Bls12381NullifierKey {
     }
 }
 
-/// The six domain tags: `SHA-256(label) mod r` of each label.
+/// The domain tags: `SHA-256(label) mod r` of each label.
 #[wasm_bindgen(
     js_name = bls12381HashOwnershipDomainTags,
     unchecked_return_type = "HashOwnershipDomainTags"
@@ -170,6 +171,7 @@ pub fn hash_ownership_domain_tags() -> JsValue {
     set(&object, "owner", &fr_to_dec(&tags.owner));
     set(&object, "noteId", &fr_to_dec(&tags.note_id));
     set(&object, "nullifier", &fr_to_dec(&tags.nullifier));
+    set(&object, "padding", &fr_to_dec(&tags.padding));
     object.into()
 }
 
