@@ -59,6 +59,8 @@
       // Optional trusted SAGE program digest. Without it the derived cache is
       // neither read nor written and every load recompiles the graph.
       expectedSageProgramSha256: params.get("sageProgramHash") || null,
+      // `curve=bls12-381` needs a package built with --sparrow --bls12-381.
+      curve: params.get("curve") || "bn254",
       batchProfile: params.get("profile") === "batch",
       windowBits: appliedWindowBits,
       msmChunkPoints: appliedMsmChunkPoints,

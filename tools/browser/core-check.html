@@ -1,0 +1,43 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Curvy browser core module checks</title>
+<style>body{font:16px system-ui;max-width:900px;margin:48px auto;padding:0 24px}button{font:inherit;padding:12px 20px}pre{white-space:pre-wrap}</style>
+<h1>Core module checks</h1>
+<button id="run">Run core checks</button>
+<pre id="result" role="status">Ready</pre>
+<script type="module">
+import { runCoreCheck } from './core-check.mjs';
+const query = new URLSearchParams(location.search);
+const result = document.querySelector('#result');
+const check = (condition, message) => { if (!condition) throw new Error(message); };
+// `mode` is `threaded` (crates/wasm/pkg-web-threads, a pool of `threads` workers) or
+// `portable` (crates/wasm/pkg-web); `bls12381=1` says the build has the BLS12-381
+// exports and `=0` that it has none.
+document.querySelector('#run').onclick = async () => {
+  document.querySelector('#run').disabled = true;
+  result.textContent = 'Running';
+  try {
+    const mode = query.get('mode') || 'threaded';
+    check(['threaded', 'portable'].includes(mode), 'unknown mode');
+    check(crossOriginIsolated, 'cross-origin isolation is required');
+    const threads = mode === 'threaded' ? Number(query.get('threads') || 2) : 0;
+    check(Number.isInteger(threads) && threads >= 0 && threads <= 16, 'invalid thread count');
+    const bls12381 = query.get('bls12381') === '1';
+    const worker = new Worker('/tools/browser/core-worker.mjs', { type: 'module' });
+    const report = await runCoreCheck({
+      worker,
+      request: {
+        moduleUrl: `/crates/wasm/pkg-web${mode === 'threaded' ? '-threads' : ''}/curvy_wasm.js`,
+        threads,
+        features: { threaded: mode === 'threaded', bls12381 },
+        vectorsUrl: '/crates/core/testdata/',
+      },
+    });
+    result.textContent = JSON.stringify({ passed: true, mode, threads, crossOriginIsolated, userAgent: navigator.userAgent, ...report }, null, 2);
+    result.dataset.state = 'passed';
+  } catch (error) {
+    result.textContent = JSON.stringify({ passed: false, error: String(error), stack: error.stack }, null, 2);
+    result.dataset.state = 'failed';
+  }
+};
+</script>

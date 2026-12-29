@@ -59,6 +59,7 @@ export async function runProof({
     expectedZkeySha256: profile.artifacts.zkey.sha256,
     // Without a trusted program pin the derived cache is neither read nor written.
     expectedSageProgramSha256: profile.sageProgramSha256 ?? null,
+    curve: profile.curve,
     batchProfile: profile.batchProfile,
     windowBits: settings.windowBits,
     msmChunkPoints: settings.msmChunkPoints,
@@ -101,6 +102,7 @@ export async function runProof({
     proverProfile: prover.profile,
     profileId: profile.id,
     profileLabel: profile.label,
+    curve: profile.curve,
     settings,
     runtime: settings.threaded ? "rust-wasm-threads" : "rust-wasm-single-thread",
     environment: {

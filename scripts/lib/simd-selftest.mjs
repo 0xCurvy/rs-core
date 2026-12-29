@@ -1,11 +1,15 @@
 #!/usr/bin/env node
 // Run the opt-in WASM SIMD features' differential self-tests, randomized
-// stress rounds and relative kernel benchmark (curvy-prover
+// stress rounds and relative kernel benchmarks (curvy-prover
 // `wasm-simd-selftest`; suite: tools/browser/simd-selftest-suite.mjs).
 //
 //   scripts/build.sh wasm-nodejs --sparrow --simd --simd-selftest
 //   scripts/check.sh simd                      # Node, portable build
 //   scripts/check.sh simd --stress 60          # plus 60 s of stress
+//
+//   scripts/build.sh wasm-nodejs --sparrow --simd --simd-selftest --bls12-381
+//   scripts/check.sh simd --expect msm,sparrow,fft,bls12-381
+//                                              # BN254 and BLS12-381 kernels
 //
 //   scripts/build.sh wasm-web-threads --sparrow --simd --simd-selftest
 //   scripts/check.sh simd --engine chromium --mode threaded
@@ -21,9 +25,18 @@
 //   --seed N --seeds N         fixed-suite seeds N, N+1, ... (default 1, 3)
 //   --stress SECONDS           time-bounded randomized stress (default 0)
 //   --stress-seed N            first stress seed (default random, printed)
-//   --bench-rounds N           SIMD vs arkworks MSM rounds (default 5; 0 skips)
-//   --min-speedup X            fail below this median speedup (default 1.4)
-//   --expect msm,sparrow,fft   self-tests the build must export (default all)
+//   --bench-rounds N           SIMD vs arkworks rounds, MSM and FFT (default 5;
+//                              0 skips)
+//   --min-speedup X            fail a BN254 MSM below this median speedup
+//                              (default 1.4)
+//   --min-speedup-bls X        the same for BLS12-381 MSMs (default: --min-speedup
+//                              if given, else 1.3)
+//   --min-fft-speedup X        fail an FFT below this median speedup (default
+//                              0: report only)
+//   --fft-bench-log N          log2 of the FFT benchmark's domain (default 14)
+//   --expect msm,sparrow,fft   self-tests the build must export (default these
+//                              three); add bls12-381 to require a --bls12-381
+//                              build
 //   --repro KIND:SEED:ARG      rerun one failing call, as a failure prints it
 //
 // Why not cargo-fuzz: the SIMD kernels exist only for wasm32 with simd128
@@ -49,7 +62,7 @@ for (let i = 0; i < args.length; i++) {
   assert.ok(match && i + 1 < args.length, `bad argument ${args[i]} (see the header of scripts/lib/simd-selftest.mjs)`);
   flags[match[1]] = args[++i];
 }
-const known = ['engine', 'mode', 'pkg', 'threads', 'seed', 'seeds', 'stress', 'stress-seed', 'bench-rounds', 'min-speedup', 'expect', 'repro', 'port'];
+const known = ['engine', 'mode', 'pkg', 'threads', 'seed', 'seeds', 'stress', 'stress-seed', 'bench-rounds', 'min-speedup', 'min-speedup-bls', 'min-fft-speedup', 'fft-bench-log', 'expect', 'repro', 'port'];
 for (const key of Object.keys(flags)) assert.ok(known.includes(key), `unknown option --${key}`);
 const number = (key, fallback) => {
   if (!(key in flags)) return fallback;
@@ -69,6 +82,9 @@ const options = {
   stressSeed: 'stress-seed' in flags ? number('stress-seed') : null,
   benchRounds: number('bench-rounds', defaults.benchRounds),
   minSpeedup: number('min-speedup', defaults.minSpeedup),
+  minSpeedupBls: number('min-speedup-bls', 'min-speedup' in flags ? number('min-speedup') : defaults.minSpeedupBls),
+  minFftSpeedup: number('min-fft-speedup', defaults.minFftSpeedup),
+  fftBenchLog: number('fft-bench-log', defaults.fftBenchLog),
   expect: flags.expect ? flags.expect.split(',').filter(Boolean) : defaults.expect,
 };
 let repro = null;

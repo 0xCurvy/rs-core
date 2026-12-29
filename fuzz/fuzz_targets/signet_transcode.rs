@@ -5,6 +5,7 @@
 //! artifact the decoder accepts, must transcode whatever it accepts back to the
 //! same bytes, and its output must be accepted exactly when the source is and
 //! then evaluate to the same assignment.
+#![allow(deprecated)]
 use curvy_signet::{FormatVersion, transcode};
 use curvy_witness::{Limits, WitnessGraph};
 use libfuzzer_sys::fuzz_target;

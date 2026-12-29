@@ -5,6 +5,7 @@
 //! proof. Rounds alternate ascending/descending window order to reduce thermal
 //! and cache-order bias. Pass `adaptive` (or `0`) as a window to time
 //! `StreamingConfig::native_adaptive`'s per-query widths alongside the fixed ones.
+#![allow(deprecated)]
 
 use std::{env, fs, fs::File, time::Instant};
 

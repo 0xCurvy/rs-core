@@ -1,3 +1,5 @@
+#![allow(deprecated)]
+
 use std::ffi::{CStr, CString, c_char};
 
 use curvy_ffi::{

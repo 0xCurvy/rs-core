@@ -7,6 +7,7 @@
 //! and constraint-system semantics that this parser cannot. Point validity alone
 //! does not make a key well formed, so the CRS check runs here too - a key can be
 //! built from perfectly good points and still be malformed.
+#![allow(deprecated)]
 
 use std::{
     env,

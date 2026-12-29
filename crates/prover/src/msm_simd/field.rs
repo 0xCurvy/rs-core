@@ -1,10 +1,10 @@
 //! The arithmetic interface shared by the kernel's field representations, so
-//! the MSM kernel is written once for G1 (`U29x9`) and G2 (`Fq2Simd`).
+//! the MSM kernel is written once for G1 (`U29`) and G2 (`Fq2Simd`), over
+//! any curve whose base field has a preset.
 
-use ark_bn254::Fq;
-use ark_ff::{BigInt, Field, PrimeField};
+use ark_ff::Field;
 
-/// A BN254 base-field element in some Montgomery representation.
+/// A base-field element in some Montgomery representation.
 ///
 /// Representations may keep values only *weakly* reduced (for example in
 /// `[0, 2p)`); `equals`, `is_zero` and `to_ark` compare and convert modulo p.
@@ -31,17 +31,4 @@ pub trait PocField: Copy + Send + Sync + 'static + core::fmt::Debug {
     fn inverse(&self) -> Self {
         Self::from_ark(&Field::inverse(&self.to_ark()).expect("non-zero"))
     }
-}
-
-/// The Montgomery form of an arkworks element (`a * 2^256 mod p`).
-#[inline(always)]
-pub fn ark_mont_limbs(x: &Fq) -> [u64; 4] {
-    (x.0).0
-}
-
-/// Build an arkworks element from its Montgomery form, which must be `< p`.
-#[inline(always)]
-pub fn ark_from_mont_limbs(limbs: [u64; 4]) -> Fq {
-    debug_assert!(BigInt(limbs) < Fq::MODULUS);
-    Fq::new_unchecked(BigInt(limbs))
 }

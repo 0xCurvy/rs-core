@@ -9,9 +9,12 @@ does not measure mobile performance; use a physical device.
 ## Build
 
 ```bash
-scripts/build.sh wasm-web --sparrow
-scripts/build.sh wasm-web-threads --sparrow
+scripts/build.sh wasm-web --sparrow --bls12-381
+scripts/build.sh wasm-web-threads --sparrow --bls12-381
 ```
+
+`--bls12-381` adds `WasmBls12381StreamingProver`; a build for BN254 profiles only
+can leave it out.
 
 The threaded build needs a secure, cross-origin-isolated page.
 
@@ -20,8 +23,11 @@ The threaded build needs a secure, cross-origin-isolated page.
 Copy `tools/mobile-harness/config.example.json` and add one profile per circuit.
 Paths are absolute or relative to the configuration file. Each profile pins the
 SHA-256 of its graph, zkey, manifest and input, and may set `sageProgramSha256`
-(see [SAGE cache](#sage-cache)). Generate the configuration from deployment
-metadata.
+(see [SAGE cache](#sage-cache)) and `curve`, `"bn254"` (the default) or
+`"bls12-381"`. A `bls12-381` profile proves with `WasmBls12381StreamingProver`:
+its zkey, manifest and SIGNET graph are for a circuit compiled with
+`circom --prime bls12381`, and the build has `--bls12-381`. Generate the
+configuration from deployment metadata.
 
 Check paths, digests and settings without opening a port:
 
@@ -95,14 +101,17 @@ cargo run -p curvy-prover --features sage --example derive_sage_cache -- \
   path/to/circuit.signet SOURCE_SIGNET_SHA256 target/circuit.sage batch
 ```
 
+For a `bls12-381` profile build the example with `--features sage,bls12-381` and
+add `bls12-381` as its last argument.
+
 It prints `program_sha256`. The value depends on the source graph and the SAGE
 compiler version (`sageCacheVersion()`). A wrong pin fails the run. A cached
 program that fails validation is evicted and recompiled.
 
 ## Reports
 
-Each report records the versions, artifact digests, browser and device, runtime
-mode, worker count, window bits, MSM chunk points, manifest chunk bytes, SAGE pin
+Each report records the versions, curve, artifact digests, browser and device,
+runtime mode, worker count, window bits, MSM chunk points, manifest chunk bytes, SAGE pin
 and cache status, phase timings and the self-verification result.
 `proofAndVerifyMs` includes the streamed zkey read in manifest mode.
 

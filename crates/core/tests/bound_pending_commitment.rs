@@ -2,6 +2,7 @@
 //! proofs of Curvy's bound circuits: each vector records the words a proof was made for
 //! and the `[commitment, y, x]` it verified with. Word counts and tree states no proof
 //! covers come from an independent implementation that reproduces those proofs.
+#![allow(deprecated)]
 
 use ark_ff::AdditiveGroup;
 use curvy_core::calldata::{MAX_CALLDATA_WORDS, bind_calldata, bind_calldata_packed};

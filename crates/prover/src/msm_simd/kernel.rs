@@ -1,5 +1,5 @@
-//! A BN254 batch-affine Pippenger MSM, generic over the curve (G1 or G2) and
-//! the base-field representation.
+//! A batch-affine Pippenger MSM, generic over the curve (BN254 or BLS12-381,
+//! G1 or G2) and the base-field representation.
 //!
 //! This is a line-by-line port of `AffineBuckets` from
 //! `crates/prover/src/msm.rs` (signed windows, batches of pairwise distinct
@@ -11,15 +11,14 @@
 //! whole window runs in the chosen field. Only the final combination of the
 //! ~20 window sums uses arkworks' projective arithmetic.
 //!
-//! BN254 G1 and G2 both have `a = 0`, so the `a`-terms of the formulas are
-//! dropped (asserted in `msm`).
+//! The G1 and G2 groups of both curves have `a = 0`, so the `a`-terms of the
+//! formulas are dropped (asserted in `msm`).
 
 use core::cmp::Ordering;
 
-use ark_bn254::Fr;
 use ark_ec::short_weierstrass::{Affine, Projective, SWCurveConfig};
 use ark_ec::{AdditiveGroup, AffineRepr};
-use ark_ff::{BigInt, PrimeField, Zero};
+use ark_ff::{BigInt, Zero};
 
 use crate::msm_simd::field::PocField;
 
@@ -510,7 +509,7 @@ where
     assert!(C::COEFF_A.is_zero(), "the formulas assume a = 0");
     let size = bases.len().min(scalars.len());
     let (bases, scalars) = (&bases[..size], &scalars[..size]);
-    let windows = (Fr::MODULUS_BIT_SIZE as usize).div_ceil(width);
+    let windows = crate::msm::signed_windows::<C::ScalarField>(width);
     #[cfg(feature = "parallel")]
     {
         use rayon::prelude::*;

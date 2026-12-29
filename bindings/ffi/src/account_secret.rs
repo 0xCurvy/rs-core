@@ -356,6 +356,24 @@ pub unsafe extern "C" fn curvy_account_secret_mlkem1024_view_key_seed(
     })
 }
 
+/// Writes the account's 32-byte spend secret, big-endian with the first two
+/// bytes zero. It spends every note the account owns; `curvy_bytes_free`
+/// erases the output. `curvy_spend_secret_from_account_secret` keeps it behind a
+/// handle instead.
+/// # Safety
+/// `out` points to writable `CurvyBytes`. Free output with `curvy_bytes_free`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn curvy_account_secret_spend_secret(
+    handle: u64,
+    out: *mut CurvyBytes,
+) -> CurvyStatus {
+    guard(|| {
+        with_secret(handle, |secret| {
+            bytes_out(secret.spend_secret().to_vec(), out)
+        })
+    })
+}
+
 /// Writes the WebAuthn `prf` evaluation input for the passkey that derives the secret.
 /// # Safety
 /// `out` points to writable `CurvyBytes`. Free output with `curvy_bytes_free`.

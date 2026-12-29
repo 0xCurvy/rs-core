@@ -1,5 +1,6 @@
 //! Compare dense arkworks rows with Curvy's CSR evaluator. This binary needs
 //! `--features compact-matrix` because the prototype is deliberately opt-in.
+#![allow(deprecated)]
 
 #[cfg(feature = "compact-matrix")]
 use std::{env, hint::black_box, time::Instant};

@@ -14,10 +14,10 @@ import {
   proveResponse,
 } from "./sparrow-cache-api.mjs";
 
-const SOURCE_HASH = "11".repeat(32);
 const ZKEY_HASH = "22".repeat(32);
 const GRAPH_URL = "https://curvy.test/circuit.signet";
 const GRAPH = Uint8Array.of(7, 8, 9);
+const SOURCE_HASH = sha256(GRAPH);
 const PROGRAM = Uint8Array.of(83, 65, 71, 69, 80, 67, 48, 49, 1, 2, 3, 4);
 const PROGRAM_HASH = sha256(PROGRAM);
 
@@ -65,6 +65,66 @@ test("SAGE is compiled once, round-trip checked, and reused from the derived cac
 
   await deleteCachedSagePrograms(cache, SOURCE_HASH, false);
   assert.equal(await cachedSageProgramMetadata(cache, SOURCE_HASH, false), null);
+});
+
+test("the curve option selects the streaming prover class", async () => {
+  const cache = new MemoryCache();
+  await cache.put(GRAPH_URL, new Response(GRAPH));
+  const wasm = fakeWasm();
+  wasm.WasmBls12381StreamingProver = class extends wasm.WasmStreamingProver {};
+
+  const bn254 = await loadOrCompileStreamingProver(options(wasm, cache));
+  assert.equal(bn254.prover.constructor, wasm.WasmStreamingProver);
+  const explicit = await loadOrCompileStreamingProver({ ...options(wasm, cache), curve: "bn254" });
+  assert.equal(explicit.prover.constructor, wasm.WasmStreamingProver);
+  const bls = await loadOrCompileStreamingProver({ ...options(wasm, cache), curve: "bls12-381" });
+  assert.equal(bls.prover.constructor, wasm.WasmBls12381StreamingProver);
+  assert.equal(bls.cacheHit, true, "the derived program cache is keyed by the graph digest");
+
+  await assert.rejects(
+    loadOrCompileStreamingProver({ ...options(wasm, cache), curve: "bn128" }),
+    /unknown curve bn128; use one of bn254, bls12-381/,
+  );
+  const withoutBls = fakeWasm();
+  await assert.rejects(
+    loadOrCompileStreamingProver({ ...options(withoutBls, cache), curve: "bls12-381" }),
+    /does not export WasmBls12381StreamingProver; build it with SPARROW and BLS12-381/,
+  );
+  await assert.rejects(
+    loadOrCompileStreamingProver({ ...options(wasm, cache), curve: "__proto__" }),
+    /unknown curve __proto__/,
+  );
+});
+
+test("a curve that does not match the graph leaves the cached graph and program in place", async (t) => {
+  const cache = new MemoryCache();
+  await cache.put(GRAPH_URL, new Response(GRAPH));
+  const wasm = fakeWasm();
+  wasm.WasmBls12381StreamingProver = class {
+    static fromSignetWithConfig() {
+      throw new Error("unsupported witness graph field identifier 1");
+    }
+    static fromCompiledSageWithConfig() {
+      throw new Error("invalid precompiled SAGE program: invalid header");
+    }
+  };
+  await loadOrCompileStreamingProver(options(wasm, cache));
+  const before = (await cache.keys()).map((request) => request.url).sort();
+  assert.equal(before.length, 2);
+  const fetches = mockFetch(t, () => new Response(GRAPH));
+
+  await assert.rejects(
+    loadOrCompileStreamingProver({ ...options(wasm, cache), curve: "bls12-381" }),
+    /pinned cached SAGE program was rejected: invalid precompiled SAGE program/,
+  );
+  await assert.rejects(
+    loadOrCompileStreamingProver({ ...options(wasm, cache), curve: "bls12-381", expectedSageProgramSha256: null }),
+    /unsupported witness graph field identifier 1/,
+  );
+  assert.deepEqual((await cache.keys()).map((request) => request.url).sort(), before);
+  assert.equal(fetches.length, 0);
+  const warm = await loadOrCompileStreamingProver(options(wasm, cache));
+  assert.equal(warm.cacheHit, true);
 });
 
 test("a corrupted SAGE cache entry is evicted and rebuilt from the authenticated graph", async () => {
@@ -452,7 +512,7 @@ function fakeWasm() {
       assert.equal(windowBits, 10);
       assert.equal(msmChunkPoints, 65_536);
       calls.source += 1;
-      return new Prover(true);
+      return new this(true);
     }
 
     static fromCompiledSageWithConfig(
@@ -472,7 +532,7 @@ function fakeWasm() {
       assert.equal(windowBits, 10);
       assert.equal(msmChunkPoints, 65_536);
       calls.compiled += 1;
-      return new Prover(false);
+      return new this(false);
     }
 
     constructor(source) {

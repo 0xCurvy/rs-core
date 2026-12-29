@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
 import { mkdtemp, readFile, writeFile, open, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -8,6 +7,8 @@ import test from "node:test";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { createRequire } from "node:module";
+
+import { digest, multiplierGraph, packFields } from "./support/fixtures.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const require = createRequire(import.meta.url);
@@ -574,75 +575,6 @@ test("waiting proofs leave the shared libuv pool available", async () => {
   assert.equal(result.completed, 32);
   assert.ok(result.completedAtIO < 32, JSON.stringify(result));
 });
-
-function multiplierGraph() {
-  const chunks = [];
-  const pushU16 = (value) => {
-    const bytes = Buffer.alloc(2);
-    bytes.writeUInt16LE(value);
-    chunks.push(bytes);
-  };
-  const pushU32 = (value) => {
-    const bytes = Buffer.alloc(4);
-    bytes.writeUInt32LE(value);
-    chunks.push(bytes);
-  };
-  const pushU64 = (value) => {
-    const bytes = Buffer.alloc(8);
-    bytes.writeBigUInt64LE(value);
-    chunks.push(bytes);
-  };
-
-  chunks.push(Buffer.from("CVYWIT01"));
-  pushU16(1);
-  pushU16(1);
-  pushU32(64);
-  chunks.push(Buffer.alloc(32));
-  pushU32(4);
-  pushU32(4);
-  pushU32(2);
-  pushU32(3);
-
-  for (let input = 0; input <= 2; input++) {
-    chunks.push(Buffer.from([0]));
-    pushU32(input);
-  }
-  chunks.push(Buffer.from([2, 0]));
-  pushU32(1);
-  pushU32(2);
-
-  for (const signal of [0, 3, 1, 2]) pushU32(signal);
-  for (const [name, signal] of [
-    ["a", 1],
-    ["b", 2],
-  ]) {
-    pushU64(fnv1a(name));
-    pushU32(signal);
-    pushU32(1);
-  }
-  return Buffer.concat(chunks);
-}
-
-function fnv1a(value) {
-  let hash = 0xcbf29ce484222325n;
-  for (const byte of Buffer.from(value)) {
-    hash = BigInt.asUintN(64, (hash ^ BigInt(byte)) * 0x100000001b3n);
-  }
-  return hash;
-}
-
-function digest(bytes) {
-  return createHash("sha256").update(bytes).digest("hex");
-}
-
-function packFields(values) {
-  return Buffer.concat(
-    values.map((value) => {
-      const encoded = value.toString(16).padStart(64, "0");
-      return Buffer.from(encoded, "hex");
-    }),
-  );
-}
 
 test("pending batches reject resource-exhausting sizes without changing the tree", () => {
   const tree = new binding.IndexedMerkleTree(30, "[]");

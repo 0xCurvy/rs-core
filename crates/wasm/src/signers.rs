@@ -7,16 +7,7 @@ use curvy_core::{
 use wasm_bindgen::prelude::*;
 use zeroize::Zeroizing;
 
-fn key_bytes(input: &js_sys::Uint8Array) -> Result<Zeroizing<[u8; 32]>, JsError> {
-    if !input.is_instance_of::<js_sys::Uint8Array>() || input.length() != 32 {
-        return Err(JsError::new(
-            "key must be a Uint8Array containing exactly 32 bytes",
-        ));
-    }
-    let mut bytes = Zeroizing::new([0_u8; 32]);
-    input.copy_to(&mut bytes[..]);
-    Ok(bytes)
-}
+use crate::common::key_bytes;
 
 fn signature_values(signature: Signature) -> Vec<String> {
     vec![
@@ -27,6 +18,9 @@ fn signature_values(signature: Signature) -> Vec<String> {
 }
 
 /// An owned 32-byte seed signer. Call `free()` to erase the owned seed.
+///
+/// @deprecated BN254 is removed in a future release
+#[deprecated(note = "BN254 is removed in a future release")]
 #[wasm_bindgen]
 pub struct SeedSigner {
     key: Box<SeedNoteSigner>,
@@ -59,6 +53,9 @@ impl SeedSigner {
 
 /// An owned scalar signer. Keys are canonical nonzero little-endian scalars.
 /// Call `free()` to erase the owned key.
+///
+/// @deprecated BN254 is removed in a future release
+#[deprecated(note = "BN254 is removed in a future release")]
 #[wasm_bindgen]
 pub struct ScalarSigner {
     key: Box<ScalarSigningKey>,
@@ -95,6 +92,9 @@ impl ScalarSigner {
 }
 
 /// Public key from a raw 32-byte little-endian scalar, including zero.
+///
+/// @deprecated BN254 is removed in a future release
+#[deprecated(note = "BN254 is removed in a future release")]
 #[wasm_bindgen(js_name = ephemeralPubKeyBytes)]
 pub fn ephemeral_pub_key_bytes_wasm(scalar: js_sys::Uint8Array) -> Result<Vec<String>, JsError> {
     let bytes = key_bytes(&scalar)?;

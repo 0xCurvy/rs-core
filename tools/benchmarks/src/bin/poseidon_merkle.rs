@@ -1,5 +1,6 @@
 //! Application-level Poseidon A/B using Curvy's real indexed Merkle tree.
 //! Build normally and with `--features poseidon-optimized`.
+#![allow(deprecated)]
 
 use std::{env, hint::black_box, time::Instant};
 

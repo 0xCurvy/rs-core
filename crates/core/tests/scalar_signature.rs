@@ -1,3 +1,5 @@
+#![allow(deprecated)]
+
 use curvy_core::babyjubjub::{
     BabyJubError, BabyJubPoint, BabyJubScalar, BabyJubSecretScalar, SUB_ORDER,
 };

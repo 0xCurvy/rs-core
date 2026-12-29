@@ -12,6 +12,22 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
+// CURVY_DEPRECATED(note) marks the BN254 functions, which are removed in a
+// future release.
+// A definition made before this header is included takes precedence; it must
+// take one argument, the note.
+#ifndef CURVY_DEPRECATED
+#if defined(__cplusplus) && __cplusplus >= 201402L
+#define CURVY_DEPRECATED(note) [[deprecated(note)]]
+#elif defined(__GNUC__) || defined(__clang__)
+#define CURVY_DEPRECATED(note) __attribute__((deprecated(note)))
+#elif defined(_MSC_VER)
+#define CURVY_DEPRECATED(note) __declspec(deprecated(note))
+#else
+#define CURVY_DEPRECATED(note)
+#endif
+#endif
+
 
 typedef enum CurvyStatus {
   CurvyStatus_Ok = 0,
@@ -105,12 +121,6 @@ enum CurvyStatus curvy_version(char **out);
 enum CurvyStatus curvy_init(void);
 
 /**
- * # Safety
- * `inputs_json` must be a NUL-terminated JSON array of decimal strings.
- */
-enum CurvyStatus curvy_poseidon(const char *inputs_json, char **out);
-
-/**
  * Hashes raw 256-bit decimal inputs without field reduction.
  *
  * # Safety
@@ -119,188 +129,18 @@ enum CurvyStatus curvy_poseidon(const char *inputs_json, char **out);
 enum CurvyStatus curvy_sha256_bigint(const char *inputs_json, char **out);
 
 /**
- * Binds calldata words the way the aggregator's bound circuits and contract
- * do, as the proof's public signals `[commitment, y, x]`.
- *
- * Words must be canonical decimals below the field modulus: a word and that
- * word plus the modulus are one value to the proof but two to the contract.
- * At most 8,192 words.
- *
- * # Safety
- * `words_json` must be a NUL-terminated JSON array of decimal strings.
- */
-enum CurvyStatus curvy_bind_calldata(const char *words_json, char **out);
-
-/**
- * # Safety
- * All pointers must be NUL-terminated UTF-8 decimal strings.
- */
-enum CurvyStatus curvy_owner_hash(const char *pub_x,
-                                  const char *pub_y,
-                                  const char *shared_secret,
-                                  char **out);
-
-/**
- * # Safety
- * All pointers must be NUL-terminated UTF-8 decimal strings.
- */
-enum CurvyStatus curvy_note_id(const char *owner_hash,
-                               const char *amount,
-                               const char *token,
-                               char **out);
-
-/**
- * # Safety
- * All pointers must be NUL-terminated UTF-8 decimal strings.
- */
-enum CurvyStatus curvy_nullifier(const char *shared_secret,
-                                 const char *pub_x,
-                                 const char *pub_y,
-                                 char **out);
-
-/**
- * `[x, y]` from a hex private key.
- *
- * # Safety
- * `private_key_hex` must be a NUL-terminated UTF-8 string.
- */
-enum CurvyStatus curvy_pub_from_private_key(const char *private_key_hex, char **out);
-
-/**
- * Returns `[x, y] = scalar * Base8` without seed derivation.
- *
- * # Safety
- * `scalar` must be a NUL-terminated UTF-8 decimal string.
- */
-enum CurvyStatus curvy_pub_from_scalar(const char *scalar, char **out);
-
-/**
- * Returns `R = scalar * Base8` as `[x, y]`.
- *
- * # Safety
- * `scalar` must be a NUL-terminated UTF-8 decimal string.
- */
-enum CurvyStatus curvy_ephemeral_pub_key(const char *scalar, char **out);
-
-/**
- * EdDSA-Poseidon signature `[R8.x, R8.y, S]` from a hex private key.
- *
- * # Safety
- * Both pointers must be NUL-terminated UTF-8 strings.
- */
-enum CurvyStatus curvy_sign(const char *message, const char *private_key_hex, char **out);
-
-/**
- * Direct-scalar Curvy signature `[R8.x, R8.y, S]`.
- *
- * # Safety
- * Both pointers must be NUL-terminated UTF-8 decimal strings.
- */
-enum CurvyStatus curvy_sign_with_scalar(const char *message, const char *scalar, char **out);
-
-/**
- * Verify a scalar-native Curvy signature.
- *
- * Malformed or non-canonical inputs are an error; a well-formed but invalid
- * signature writes `0` and returns `Ok`. Conflating the two would let a
- * verification failure look like a parse failure.
- *
- * # Safety
- * All pointers must be NUL-terminated UTF-8 decimal strings.
- */
-enum CurvyStatus curvy_verify_scalar_signature(const char *message,
-                                               const char *public_x,
-                                               const char *public_y,
-                                               const char *r8_x,
-                                               const char *r8_y,
-                                               const char *s,
-                                               int *out);
-
-/**
- * Maps `(amount, token)` to `[encryptedAmount, encryptedToken]`.
- *
- * # Safety
- * All pointers must be NUL-terminated UTF-8 decimal strings.
- */
-enum CurvyStatus curvy_encrypt_amount_token(const char *amount,
-                                            const char *token,
-                                            const char *shared_secret,
-                                            const char *ephemeral_key_x,
-                                            const char *ephemeral_key_y,
-                                            char **out);
-
-/**
- * Maps `(encryptedAmount, encryptedToken)` to `[amount, token]`.
- *
- * # Safety
- * All pointers must be NUL-terminated UTF-8 decimal strings.
- */
-enum CurvyStatus curvy_decrypt_amount_token(const char *encrypted_amount,
-                                            const char *encrypted_token,
-                                            const char *shared_secret,
-                                            const char *ephemeral_key_x,
-                                            const char *ephemeral_key_y,
-                                            char **out);
-
-/**
- * Fresh random meta-keys `[k, v, K, V]`.
- */
-enum CurvyStatus curvy_new_meta(char **out);
-
-/**
- * Public meta-keys `[k, v, K, V]` for the given private spend/view keys.
- *
- * # Safety
- * Both pointers must be NUL-terminated UTF-8 strings.
- */
-enum CurvyStatus curvy_get_meta(const char *k, const char *v, char **out);
-
-/**
- * Announces a payment to `(K, V)` as `[r, R, viewTag, spendingPubKey]`.
- *
- * # Safety
- * Both pointers must be NUL-terminated UTF-8 strings.
- */
-enum CurvyStatus curvy_send(const char *big_k, const char *big_v, char **out);
-
-/**
- * Returns `[index, spendingPubKey, spendingPrivKey, ...]`.
- *
- * Matches are candidates because the one-byte view tag admits false positives.
- *
- * # Safety
- * `k`/`v` must be NUL-terminated strings; `rs_json`/`view_tags_json` must be
- * NUL-terminated JSON arrays of strings.
- */
-enum CurvyStatus curvy_scan(const char *k,
-                            const char *v,
-                            const char *rs_json,
-                            const char *view_tags_json,
-                            char **out);
-
-/**
- * Returns `[index, spendingPubKey, ...]` for view-only scanning.
- *
- * # Safety
- * See [`curvy_scan`].
- */
-enum CurvyStatus curvy_viewer_scan(const char *v,
-                                   const char *big_k,
-                                   const char *rs_json,
-                                   const char *view_tags_json,
-                                   char **out);
-
-/**
- * # Safety
- * `point` must be a NUL-terminated UTF-8 string.
- */
-int curvy_is_valid_bn254_point(const char *point);
-
-/**
  * # Safety
  * `point` must be a NUL-terminated UTF-8 string.
  */
 int curvy_is_valid_secp256k1_point(const char *point);
+
+uint32_t curvy_notes_tree_depth(void);
+
+uint32_t curvy_notes_tree_version(void);
+
+uint32_t curvy_notes_shard_height(void);
+
+uint32_t curvy_notes_shard_size(void);
 
 /**
  * Returns this thread's last error, or null. Copy it before the next fallible call.
@@ -443,6 +283,16 @@ enum CurvyStatus curvy_account_secret_mlkem1024_view_key_seed(uint64_t handle,
                                                               struct CurvyBytes *out);
 
 /**
+ * Writes the account's 32-byte spend secret, big-endian with the first two
+ * bytes zero. It spends every note the account owns; `curvy_bytes_free`
+ * erases the output. `curvy_spend_secret_from_account_secret` keeps it behind a
+ * handle instead.
+ * # Safety
+ * `out` points to writable `CurvyBytes`. Free output with `curvy_bytes_free`.
+ */
+enum CurvyStatus curvy_account_secret_spend_secret(uint64_t handle, struct CurvyBytes *out);
+
+/**
  * Writes the WebAuthn `prf` evaluation input for the passkey that derives the secret.
  * # Safety
  * `out` points to writable `CurvyBytes`. Free output with `curvy_bytes_free`.
@@ -472,6 +322,2046 @@ enum CurvyStatus curvy_account_secret_english_wordlist(char **out);
  * storage. Free output with `curvy_string_free`.
  */
 enum CurvyStatus curvy_account_secret_english_words_by_prefix(const char *prefix, char **out);
+
+/**
+ * Poseidon hash of 1 to 16 field elements, as a decimal.
+ *
+ * Every input is a canonical decimal below the scalar modulus.
+ *
+ * # Safety
+ * `inputs_json` must be a NUL-terminated JSON array of decimal strings.
+ */
+enum CurvyStatus curvy_bls12_381_poseidon(const char *inputs_json, char **out);
+
+/**
+ * Binds calldata words the way the aggregator's bound circuits and contract
+ * do, as the proof's public signals `[commitment, y, x]`.
+ *
+ * Words must be canonical decimals below the scalar modulus: a word and that
+ * word plus the modulus are one value to the proof but two to the contract.
+ * At most 8,192 words.
+ *
+ * # Safety
+ * `words_json` must be a NUL-terminated JSON array of decimal strings.
+ */
+enum CurvyStatus curvy_bls12_381_bind_calldata(const char *words_json, char **out);
+
+/**
+ * `Poseidon([pub.x, pub.y, sharedSecret])` of three canonical field-element
+ * decimals.
+ *
+ * # Safety
+ * All pointers must be NUL-terminated UTF-8 decimal strings.
+ */
+enum CurvyStatus curvy_bls12_381_owner_hash(const char *pub_x,
+                                            const char *pub_y,
+                                            const char *shared_secret,
+                                            char **out);
+
+/**
+ * `Poseidon([ownerHash, amount, token])` of three canonical field-element
+ * decimals.
+ *
+ * # Safety
+ * All pointers must be NUL-terminated UTF-8 decimal strings.
+ */
+enum CurvyStatus curvy_bls12_381_note_id(const char *owner_hash,
+                                         const char *amount,
+                                         const char *token,
+                                         char **out);
+
+/**
+ * `Poseidon([sharedSecret, pub.x, pub.y])` of three canonical field-element
+ * decimals.
+ *
+ * # Safety
+ * All pointers must be NUL-terminated UTF-8 decimal strings.
+ */
+enum CurvyStatus curvy_bls12_381_nullifier(const char *shared_secret,
+                                           const char *pub_x,
+                                           const char *pub_y,
+                                           char **out);
+
+/**
+ * `[x, y]`, the Jubjub public key of a seed given as 32 bytes of unprefixed hex.
+ *
+ * # Safety
+ * `private_key_hex` must be a NUL-terminated UTF-8 string.
+ */
+enum CurvyStatus curvy_bls12_381_pub_from_private_key(const char *private_key_hex, char **out);
+
+/**
+ * `[x, y] = scalar * G` for a canonical non-zero scalar below the Jubjub
+ * subgroup order, without seed derivation.
+ *
+ * # Safety
+ * `scalar` must be a NUL-terminated UTF-8 decimal string.
+ */
+enum CurvyStatus curvy_bls12_381_pub_from_scalar(const char *scalar, char **out);
+
+/**
+ * EdDSA-Poseidon signature `[R8.x, R8.y, S]` over a canonical field-element
+ * message from a seed given as 32 bytes of unprefixed hex.
+ *
+ * # Safety
+ * Both pointers must be NUL-terminated UTF-8 strings.
+ */
+enum CurvyStatus curvy_bls12_381_sign(const char *message, const char *private_key_hex, char **out);
+
+/**
+ * Direct-scalar signature `[R8.x, R8.y, S]` over a canonical field-element
+ * message with a canonical non-zero scalar below the Jubjub subgroup order.
+ *
+ * # Safety
+ * Both pointers must be NUL-terminated UTF-8 decimal strings.
+ */
+enum CurvyStatus curvy_bls12_381_sign_with_scalar(const char *message,
+                                                  const char *scalar,
+                                                  char **out);
+
+/**
+ * Verifies a signature of either signer.
+ *
+ * Malformed or non-canonical inputs are an error, as is a public key or `R8`
+ * that is off the curve, outside the prime-order subgroup or the identity; a
+ * well-formed but invalid signature writes `0` and returns `Ok`.
+ *
+ * # Safety
+ * All pointers must be NUL-terminated UTF-8 decimal strings.
+ */
+enum CurvyStatus curvy_bls12_381_verify_signature(const char *message,
+                                                  const char *public_x,
+                                                  const char *public_y,
+                                                  const char *r8_x,
+                                                  const char *r8_y,
+                                                  const char *s,
+                                                  int *out);
+
+/**
+ * Returns `1` when `point` is `"X.Y"`: canonical decimal coordinates of a
+ * BLS12-381 G1 point that is on the curve, in the prime-order subgroup and not
+ * the identity, and `0` for any other input.
+ *
+ * # Safety
+ * `point` must be a NUL-terminated UTF-8 string.
+ */
+int curvy_bls12_381_is_valid_g1_point(const char *point);
+
+/**
+ * Maps `(amount, token)` to `[encryptedAmount, encryptedToken]`.
+ *
+ * `amount`, `token` and `shared_secret` are canonical decimals below the scalar
+ * modulus, and `(ephemeral_key_x, ephemeral_key_y)` is a G1 point: the
+ * announcement `R` of `curvy_bls12_381_send`.
+ *
+ * # Safety
+ * All pointers must be NUL-terminated UTF-8 decimal strings.
+ */
+enum CurvyStatus curvy_bls12_381_encrypt_amount_token(const char *amount,
+                                                      const char *token,
+                                                      const char *shared_secret,
+                                                      const char *ephemeral_key_x,
+                                                      const char *ephemeral_key_y,
+                                                      char **out);
+
+/**
+ * Maps `(encryptedAmount, encryptedToken)` to `[amount, token]`. The arguments
+ * are those of `curvy_bls12_381_encrypt_amount_token`.
+ *
+ * # Safety
+ * All pointers must be NUL-terminated UTF-8 decimal strings.
+ */
+enum CurvyStatus curvy_bls12_381_decrypt_amount_token(const char *encrypted_amount,
+                                                      const char *encrypted_token,
+                                                      const char *shared_secret,
+                                                      const char *ephemeral_key_x,
+                                                      const char *ephemeral_key_y,
+                                                      char **out);
+
+/**
+ * Fresh random meta-keys `[k, v, K, V]`: private keys as 64 hex digits, `K` on
+ * secp256k1 and `V` in G1 as `"X.Y"`.
+ */
+enum CurvyStatus curvy_bls12_381_new_meta(char **out);
+
+/**
+ * Public meta-keys `[k, v, K, V]` for the given private spend/view keys, each
+ * 32 bytes of unprefixed canonical non-zero hex.
+ *
+ * # Safety
+ * Both pointers must be NUL-terminated UTF-8 strings.
+ */
+enum CurvyStatus curvy_bls12_381_get_meta(const char *k, const char *v, char **out);
+
+/**
+ * Announces a payment to `(K, V)` as `[r, R, viewTag, spendingPubKey]`. `R` is
+ * the G1 ephemeral key of the note.
+ *
+ * # Safety
+ * Both pointers must be NUL-terminated UTF-8 strings.
+ */
+enum CurvyStatus curvy_bls12_381_send(const char *big_k, const char *big_v, char **out);
+
+/**
+ * `[R, viewTag]` of a note that has no recipient, such as the padding of an
+ * aggregation's unused outputs: a random G1 point `R` as `"X.Y"` and a
+ * two-character view tag, in the form `curvy_bls12_381_send` returns those two
+ * values. A padding note takes both `R` and the view tag from it. Takes no
+ * input; every call returns a fresh announcement.
+ */
+enum CurvyStatus curvy_bls12_381_padding_announcement(char **out);
+
+/**
+ * Returns `[index, spendingPubKey, spendingPrivKey, ...]`.
+ *
+ * Matches are candidates because the two-character view tag admits false
+ * positives. A malformed announcement is a non-match.
+ *
+ * # Safety
+ * `k`/`v` must be NUL-terminated strings; `rs_json`/`view_tags_json` must be
+ * NUL-terminated JSON arrays of strings.
+ */
+enum CurvyStatus curvy_bls12_381_scan(const char *k,
+                                      const char *v,
+                                      const char *rs_json,
+                                      const char *view_tags_json,
+                                      char **out);
+
+/**
+ * Returns `[index, spendingPubKey, ...]` for view-only scanning.
+ *
+ * # Safety
+ * See [`curvy_bls12_381_scan`].
+ */
+enum CurvyStatus curvy_bls12_381_viewer_scan(const char *v,
+                                             const char *big_k,
+                                             const char *rs_json,
+                                             const char *view_tags_json,
+                                             char **out);
+
+/**
+ * The note's shared secret from its one-time spending public key
+ * (`"X.Y"` on secp256k1, as `curvy_bls12_381_send` and the scans return it): the
+ * secp256k1 x coordinate reduced modulo the scalar modulus, as a decimal. The
+ * note's owner hash, nullifier and cipher take this value.
+ *
+ * # Safety
+ * `spending_pub_key` must be a NUL-terminated UTF-8 string.
+ */
+enum CurvyStatus curvy_bls12_381_shared_secret(const char *spending_pub_key, char **out);
+
+/**
+ * `[hi, lo]`, the two witness slots of a G1 ephemeral key `(x, y)`: the
+ * 48-byte compressed encoding of the point split into two 24-byte big-endian
+ * limbs, as decimals. The point must be on the curve, in the prime-order
+ * subgroup and not the identity.
+ *
+ * # Safety
+ * Both pointers must be NUL-terminated UTF-8 decimal strings.
+ */
+enum CurvyStatus curvy_bls12_381_encode_ephemeral_key(const char *x, const char *y, char **out);
+
+/**
+ * `[x, y]`, the G1 ephemeral key of the witness slots `(hi, lo)`, as decimals.
+ * The slots are canonical decimals below `2^192` that encode a compressed point
+ * in the prime-order subgroup that is not the identity.
+ *
+ * # Safety
+ * Both pointers must be NUL-terminated UTF-8 decimal strings.
+ */
+enum CurvyStatus curvy_bls12_381_decode_ephemeral_key(const char *hi, const char *lo, char **out);
+
+/**
+ * Builds the account's spend secret from an account secret handle: the
+ * 240-bit value `curvy_account_secret_spend_secret` writes, which is the same
+ * for both curves, as a BLS12-381 field element.
+ * # Safety
+ * `out` points to writable handle storage.
+ */
+enum CurvyStatus curvy_bls12_381_spend_secret_from_account_secret(uint64_t account_secret,
+                                                                  uint64_t *out);
+
+/**
+ * Imports a spend secret from a canonical 32-byte big-endian BLS12-381 field
+ * element; returns `InvalidArgument` for any other bytes. The caller owns
+ * `bytes` and should erase them after return.
+ * # Safety
+ * `bytes` is readable for `len` bytes; `out` points to writable handle storage.
+ */
+enum CurvyStatus curvy_bls12_381_spend_secret_from_bytes(const uint8_t *bytes,
+                                                         uintptr_t len,
+                                                         uint64_t *out);
+
+/**
+ * Erases and frees a spend secret after its active operation completes.
+ */
+enum CurvyStatus curvy_bls12_381_spend_secret_free(uint64_t handle);
+
+/**
+ * Writes the spend secret as 32 big-endian bytes, the private witness of a
+ * spend proof. `curvy_bytes_free` erases the output.
+ * # Safety
+ * `out` points to writable `CurvyBytes`. Free output with `curvy_bytes_free`.
+ */
+enum CurvyStatus curvy_bls12_381_spend_secret_to_bytes(uint64_t handle, struct CurvyBytes *out);
+
+/**
+ * Writes `pkHash = Poseidon(SK_DOMAIN, sk)` over the BLS12-381 scalar field as
+ * a decimal string.
+ * # Safety
+ * `out` points to writable string-pointer storage. Free output with
+ * `curvy_string_free`.
+ */
+enum CurvyStatus curvy_bls12_381_spend_secret_pk_hash(uint64_t handle, char **out);
+
+/**
+ * Builds the nullifier key `nk = Poseidon(NK_DOMAIN, sk)` and writes its handle.
+ * # Safety
+ * `out` points to writable handle storage.
+ */
+enum CurvyStatus curvy_bls12_381_spend_secret_nullifier_key(uint64_t handle, uint64_t *out);
+
+/**
+ * Imports a nullifier key from a canonical 32-byte big-endian BLS12-381 field
+ * element; returns `InvalidArgument` for any other bytes. The caller owns
+ * `bytes` and should erase them after return.
+ * # Safety
+ * `bytes` is readable for `len` bytes; `out` points to writable handle storage.
+ */
+enum CurvyStatus curvy_bls12_381_nullifier_key_from_bytes(const uint8_t *bytes,
+                                                          uintptr_t len,
+                                                          uint64_t *out);
+
+/**
+ * Erases and frees a nullifier key after its active operation completes.
+ */
+enum CurvyStatus curvy_bls12_381_nullifier_key_free(uint64_t handle);
+
+/**
+ * Writes the nullifier key as 32 big-endian bytes, for a viewing-key export.
+ * `curvy_bytes_free` erases the output.
+ * # Safety
+ * `out` points to writable `CurvyBytes`. Free output with `curvy_bytes_free`.
+ */
+enum CurvyStatus curvy_bls12_381_nullifier_key_to_bytes(uint64_t handle, struct CurvyBytes *out);
+
+/**
+ * Writes `nullifier = Poseidon(NULLIFIER_DOMAIN, nk, noteId)` as a decimal
+ * string, from a canonical decimal note id below the BLS12-381 scalar modulus.
+ * # Safety
+ * `note_id` is a NUL-terminated UTF-8 decimal string; `out` points to writable
+ * string-pointer storage. Free output with `curvy_string_free`.
+ */
+enum CurvyStatus curvy_bls12_381_nullifier_key_nullifier(uint64_t handle,
+                                                         const char *note_id,
+                                                         char **out);
+
+/**
+ * Writes the five BLS12-381 domain tags as a JSON array of decimal strings:
+ * `[spendSecret, nullifierKey, owner, noteId, nullifier]`.
+ * # Safety
+ * `out` points to writable string-pointer storage. Free output with
+ * `curvy_string_free`.
+ */
+enum CurvyStatus curvy_bls12_381_hash_ownership_domain_tags(char **out);
+
+/**
+ * Writes `ownerHash = Poseidon(OWNER_DOMAIN, pkHash, sharedSecret)` from
+ * canonical decimal field elements below the BLS12-381 scalar modulus.
+ * # Safety
+ * The inputs are NUL-terminated UTF-8 decimal strings; `out` points to
+ * writable string-pointer storage. Free output with `curvy_string_free`.
+ */
+enum CurvyStatus curvy_bls12_381_hash_ownership_owner_hash(const char *pk_hash,
+                                                           const char *shared_secret,
+                                                           char **out);
+
+/**
+ * Writes `noteId = Poseidon(NOTE_ID_DOMAIN, ownerHash, amount, token)` from
+ * canonical decimal field elements below the BLS12-381 scalar modulus.
+ * # Safety
+ * The inputs are NUL-terminated UTF-8 decimal strings; `out` points to
+ * writable string-pointer storage. Free output with `curvy_string_free`.
+ */
+enum CurvyStatus curvy_bls12_381_hash_ownership_note_id(const char *owner_hash,
+                                                        const char *amount,
+                                                        const char *token,
+                                                        char **out);
+
+/**
+ * Writes `[sharedSecret, ownerHash, noteId]` as decimal strings for an output
+ * delivered to the holder of `pk_hash`: `note_secret` is the 32-byte note
+ * secret of a delivery (first two bytes zero), `amount` its decimal amount
+ * below 2^128 and `token` the token's canonical decimal BLS12-381 field
+ * element. A received output is a note only when `noteId` equals the note id
+ * on chain.
+ * # Safety
+ * `pk_hash`, `amount` and `token` are NUL-terminated UTF-8 decimal strings;
+ * `note_secret` is readable for `len` bytes; `out` points to writable
+ * string-pointer storage. Free output with `curvy_string_free`.
+ */
+enum CurvyStatus curvy_bls12_381_hash_ownership_delivered_note(const char *pk_hash,
+                                                               const uint8_t *note_secret,
+                                                               uintptr_t len,
+                                                               const char *amount,
+                                                               const char *token,
+                                                               char **out);
+
+/**
+ * Selects client limits when false and batch-prover limits when true.
+ *
+ * # Safety
+ * `graph`/`len` must describe a readable region; `expected_sha256` must be a
+ * NUL-terminated 64-character hex string.
+ */
+enum CurvyStatus curvy_bls12_381_witness_graph_new(const uint8_t *graph,
+                                                   uintptr_t len,
+                                                   const char *expected_sha256,
+                                                   bool batch_profile,
+                                                   uint64_t *out);
+
+enum CurvyStatus curvy_bls12_381_witness_graph_free(uint64_t handle);
+
+enum CurvyStatus curvy_bls12_381_witness_graph_assignment_size(uint64_t handle, uint32_t *out);
+
+/**
+ * Evaluate the graph and return the assignment as a JSON array of decimal
+ * strings.
+ *
+ * # Safety
+ * `input_json` must be a NUL-terminated UTF-8 JSON string.
+ */
+enum CurvyStatus curvy_bls12_381_witness_graph_calculate(uint64_t handle,
+                                                         const char *input_json,
+                                                         char **out);
+
+/**
+ * Evaluate the graph and return concatenated canonical 32-byte big-endian
+ * assignment field elements.
+ *
+ * # Safety
+ * `input_json` must be a NUL-terminated UTF-8 JSON string.
+ */
+enum CurvyStatus curvy_bls12_381_witness_graph_calculate_packed(uint64_t handle,
+                                                                const char *input_json,
+                                                                struct CurvyBytes *out);
+
+/**
+ * # Safety
+ * `zkey`/`len` must describe a readable region; `expected_sha256` must be a
+ * NUL-terminated 64-character hex string.
+ */
+enum CurvyStatus curvy_bls12_381_prover_new(const uint8_t *zkey,
+                                            uintptr_t len,
+                                            const char *expected_sha256,
+                                            uint64_t *out);
+
+enum CurvyStatus curvy_bls12_381_prover_free(uint64_t handle);
+
+enum CurvyStatus curvy_bls12_381_prover_num_constraints(uint64_t handle, uint32_t *out);
+
+enum CurvyStatus curvy_bls12_381_prover_num_public(uint64_t handle, uint32_t *out);
+
+/**
+ * The SHA-256 of the loaded key's verifying key as 64 lowercase hex
+ * characters. Compare it against the deployed verifier before submitting
+ * proofs; the zkey digest pins the artifact, this pins the verifier.
+ *
+ * # Safety
+ * `out` must be writable and the returned string must be released with
+ * `curvy_string_free`.
+ */
+enum CurvyStatus curvy_bls12_381_prover_verifying_key_digest(uint64_t handle, char **out);
+
+/**
+ * Prove from a serialised `.wtns` witness.
+ *
+ * # Safety
+ * `wtns`/`len` must describe a readable region.
+ */
+enum CurvyStatus curvy_bls12_381_prover_prove(uint64_t handle,
+                                              const uint8_t *wtns,
+                                              uintptr_t len,
+                                              char **out);
+
+/**
+ * # Safety
+ * Both buffer pointers must describe readable regions; both sha256 pointers
+ * must be NUL-terminated 64-character hex strings.
+ */
+enum CurvyStatus curvy_bls12_381_resident_prover_new(const uint8_t *zkey,
+                                                     uintptr_t zkey_len,
+                                                     const char *expected_zkey_sha256,
+                                                     const uint8_t *graph,
+                                                     uintptr_t graph_len,
+                                                     const char *expected_graph_sha256,
+                                                     uint64_t *out);
+
+enum CurvyStatus curvy_bls12_381_resident_prover_free(uint64_t handle);
+
+/**
+ * Compile an authenticated witness graph to SAGE for resident proving.
+ *
+ * # Safety
+ * Buffer pointers must describe readable regions; hashes must be NUL-terminated
+ * hex strings. `out` must be writable. Client artifact limits apply.
+ */
+enum CurvyStatus curvy_bls12_381_resident_prover_new_sage(const uint8_t *zkey,
+                                                          uintptr_t zkey_len,
+                                                          const char *expected_zkey_sha256,
+                                                          const uint8_t *graph,
+                                                          uintptr_t graph_len,
+                                                          const char *expected_graph_sha256,
+                                                          uint64_t *out);
+
+/**
+ * Load a compiled SAGE cache pinned independently from its source graph.
+ * The original graph file is unnecessary, but its trusted digest is required.
+ *
+ * # Safety
+ * Buffer pointers must describe readable regions; all three hashes must be
+ * NUL-terminated hex strings. `out` must be writable. Client limits apply.
+ */
+enum CurvyStatus curvy_bls12_381_resident_prover_new_compiled_sage(const uint8_t *zkey,
+                                                                   uintptr_t zkey_len,
+                                                                   const char *expected_zkey_sha256,
+                                                                   const uint8_t *program,
+                                                                   uintptr_t program_len,
+                                                                   const char *expected_program_sha256,
+                                                                   const char *expected_graph_sha256,
+                                                                   uint64_t *out);
+
+enum CurvyStatus curvy_bls12_381_resident_prover_num_constraints(uint64_t handle, uint32_t *out);
+
+enum CurvyStatus curvy_bls12_381_resident_prover_num_public(uint64_t handle, uint32_t *out);
+
+/**
+ * Returns the stable developer-facing mode string (`resident`).
+ *
+ * # Safety
+ * `out` must be writable and the returned string must be released with
+ * `curvy_string_free`.
+ */
+enum CurvyStatus curvy_bls12_381_resident_prover_mode(uint64_t handle, char **out);
+
+/**
+ * Returns the architecture profile string (`HAWK`).
+ *
+ * # Safety
+ * `out` must be writable and the returned string must be released with
+ * `curvy_string_free`.
+ */
+enum CurvyStatus curvy_bls12_381_resident_prover_profile(uint64_t handle, char **out);
+
+/**
+ * Returns the SHA-256 of the loaded key's verifying key as 64 lowercase hex
+ * characters. Compare it against the deployed verifier before submitting
+ * proofs; the zkey digest pins the artifact, this pins the verifier.
+ *
+ * # Safety
+ * `out` must be writable and the returned string must be released with
+ * `curvy_string_free`.
+ */
+enum CurvyStatus curvy_bls12_381_resident_prover_verifying_key_digest(uint64_t handle, char **out);
+
+/**
+ * Calculates, proves, and self-verifies without exporting the witness.
+ *
+ * # Safety
+ * `input_json` must be a NUL-terminated UTF-8 JSON string.
+ */
+enum CurvyStatus curvy_bls12_381_resident_prover_prove(uint64_t handle,
+                                                       const char *input_json,
+                                                       char **out);
+
+/**
+ * Imports a 32-byte seed whose derived secret scalar is non-zero. The caller
+ * owns the input and may wipe it after return.
+ * # Safety
+ * `seed` is readable for `len` bytes; `out` points to writable handle storage.
+ */
+enum CurvyStatus curvy_bls12_381_seed_signer_new(const uint8_t *seed, uintptr_t len, uint64_t *out);
+
+/**
+ * Imports a canonical nonzero 32-byte little-endian scalar below the Jubjub
+ * subgroup order. The caller owns the input and may wipe it after return.
+ * # Safety
+ * `scalar` is readable for `len` bytes; `out` points to writable handle storage.
+ */
+enum CurvyStatus curvy_bls12_381_scalar_signer_new(const uint8_t *scalar,
+                                                   uintptr_t len,
+                                                   uint64_t *out);
+
+/**
+ * Erases and frees an owned seed signer after its active operation completes.
+ */
+enum CurvyStatus curvy_bls12_381_seed_signer_free(uint64_t handle);
+
+/**
+ * Erases and frees an owned scalar signer after its active operation completes.
+ */
+enum CurvyStatus curvy_bls12_381_scalar_signer_free(uint64_t handle);
+
+/**
+ * Returns `[x, y]` as a JSON array of decimal strings.
+ * # Safety
+ * `out` points to writable string-pointer storage. Free output with `curvy_string_free`.
+ */
+enum CurvyStatus curvy_bls12_381_seed_signer_public_key(uint64_t handle, char **out);
+
+/**
+ * Returns `[x, y]` as a JSON array of decimal strings.
+ * # Safety
+ * `out` points to writable string-pointer storage. Free output with `curvy_string_free`.
+ */
+enum CurvyStatus curvy_bls12_381_scalar_signer_public_key(uint64_t handle, char **out);
+
+/**
+ * Signs a canonical decimal field-element message, returning `[R8.x, R8.y, S]`
+ * as JSON.
+ * # Safety
+ * `message` is NUL-terminated UTF-8; `out` is writable string-pointer storage.
+ * Free output with `curvy_string_free`.
+ */
+enum CurvyStatus curvy_bls12_381_seed_signer_sign(uint64_t handle, const char *message, char **out);
+
+/**
+ * Signs a canonical decimal field-element message, returning `[R8.x, R8.y, S]`
+ * as JSON.
+ * # Safety
+ * `message` is NUL-terminated UTF-8; `out` is writable string-pointer storage.
+ * Free output with `curvy_string_free`.
+ */
+enum CurvyStatus curvy_bls12_381_scalar_signer_sign(uint64_t handle,
+                                                    const char *message,
+                                                    char **out);
+
+/**
+ * Verifies a packed inclusion proof against a tree of the expected `depth`.
+ *
+ * Writes `1` only when `siblings` holds exactly `depth` packed fields and the
+ * path from `leaf` at `index` reaches `root`. A proof for another depth,
+ * including a truncated proof whose `leaf` is an internal node, writes `0`.
+ *
+ * # Safety
+ * All buffer pointers must describe readable regions of the given lengths.
+ */
+enum CurvyStatus curvy_bls12_381_verify_merkle_proof(uint32_t depth,
+                                                     const uint8_t *leaf,
+                                                     uintptr_t leaf_len,
+                                                     uint32_t index,
+                                                     const uint8_t *siblings,
+                                                     uintptr_t siblings_len,
+                                                     const uint8_t *root,
+                                                     uintptr_t root_len,
+                                                     int *out);
+
+enum CurvyStatus curvy_bls12_381_proof_free(uint64_t handle);
+
+enum CurvyStatus curvy_bls12_381_proof_index(uint64_t handle, uint32_t *out);
+
+enum CurvyStatus curvy_bls12_381_proof_leaf(uint64_t handle, struct CurvyBytes *out);
+
+enum CurvyStatus curvy_bls12_381_proof_root(uint64_t handle, struct CurvyBytes *out);
+
+enum CurvyStatus curvy_bls12_381_proof_siblings(uint64_t handle, struct CurvyBytes *out);
+
+enum CurvyStatus curvy_bls12_381_merkle_new(uint32_t depth, uint64_t *out);
+
+/**
+ * # Safety
+ * `packed_leaves`/`len` must describe a readable region.
+ */
+enum CurvyStatus curvy_bls12_381_merkle_from_leaves(uint32_t depth,
+                                                    const uint8_t *packed_leaves,
+                                                    uintptr_t len,
+                                                    uint64_t *out);
+
+enum CurvyStatus curvy_bls12_381_merkle_free(uint64_t handle);
+
+enum CurvyStatus curvy_bls12_381_merkle_depth(uint64_t handle, uint32_t *out);
+
+enum CurvyStatus curvy_bls12_381_merkle_leaf_count(uint64_t handle, uint32_t *out);
+
+enum CurvyStatus curvy_bls12_381_merkle_root(uint64_t handle, struct CurvyBytes *out);
+
+enum CurvyStatus curvy_bls12_381_merkle_leaves(uint64_t handle, struct CurvyBytes *out);
+
+/**
+ * # Safety
+ * `leaf`/`len` must describe a readable region.
+ */
+enum CurvyStatus curvy_bls12_381_merkle_insert(uint64_t handle,
+                                               const uint8_t *leaf,
+                                               uintptr_t len,
+                                               uint32_t *out);
+
+/**
+ * # Safety
+ * `packed_leaves`/`len` must describe a readable region.
+ */
+enum CurvyStatus curvy_bls12_381_merkle_insert_many(uint64_t handle,
+                                                    const uint8_t *packed_leaves,
+                                                    uintptr_t len);
+
+/**
+ * Writes `-1` when the leaf is absent.
+ *
+ * # Safety
+ * `leaf`/`len` must describe a readable region.
+ */
+enum CurvyStatus curvy_bls12_381_merkle_get_index(uint64_t handle,
+                                                  const uint8_t *leaf,
+                                                  uintptr_t len,
+                                                  int64_t *out);
+
+enum CurvyStatus curvy_bls12_381_merkle_truncate(uint64_t handle, uint32_t leaf_count);
+
+/**
+ * Appends a pending batch and builds the calldata-bound pending-notes
+ * circuit's input for it, as a JSON string array
+ * `[circuitInputJson, newNotesRoot, newNoteIndex, commitment, y, x]`.
+ * `circuitInputJson` is the witness input, `x` included; the other values are
+ * decimal, and the last three are the proof's public signals in their order.
+ * `commitPendingNotes` is sent the ids as passed here, without padding.
+ *
+ * Nothing changes unless every id is accepted: `batch_size` between 1 and
+ * 4,096, at least one id, at most `batch_size`, none zero, none repeated, none
+ * already in the tree. Those refusals return `InvalidArgument`; a full tree
+ * returns `Error`.
+ *
+ * # Safety
+ * `packed_note_ids`/`len` must describe a readable region of 32-byte fields.
+ */
+enum CurvyStatus curvy_bls12_381_merkle_build_bound_pending_commitment(uint64_t handle,
+                                                                       uint32_t batch_size,
+                                                                       const uint8_t *packed_note_ids,
+                                                                       uintptr_t len,
+                                                                       char **out);
+
+/**
+ * The calldata-bound circuit's `frontier` input for the next batch, packed
+ * bottom to top: the left-hand node where the next free leaf's path turns
+ * right, zero where it turns left. Fails when the tree is full.
+ */
+enum CurvyStatus curvy_bls12_381_merkle_next_leaf_frontier(uint64_t handle, struct CurvyBytes *out);
+
+/**
+ * # Safety
+ * `leaf`/`len` must describe a readable region.
+ */
+enum CurvyStatus curvy_bls12_381_merkle_proof(uint64_t handle,
+                                              const uint8_t *leaf,
+                                              uintptr_t len,
+                                              uint64_t *out);
+
+enum CurvyStatus curvy_bls12_381_merkle_proof_at(uint64_t handle, uint32_t index, uint64_t *out);
+
+enum CurvyStatus curvy_bls12_381_ordered_new(uint32_t depth, uint64_t *out);
+
+/**
+ * # Safety
+ * `packed_leaves`/`len` must describe a readable region.
+ */
+enum CurvyStatus curvy_bls12_381_ordered_from_leaves(uint32_t depth,
+                                                     const uint8_t *packed_leaves,
+                                                     uintptr_t len,
+                                                     uint64_t *out);
+
+enum CurvyStatus curvy_bls12_381_ordered_free(uint64_t handle);
+
+enum CurvyStatus curvy_bls12_381_ordered_depth(uint64_t handle, uint32_t *out);
+
+enum CurvyStatus curvy_bls12_381_ordered_leaf_count(uint64_t handle, uint32_t *out);
+
+enum CurvyStatus curvy_bls12_381_ordered_root(uint64_t handle, struct CurvyBytes *out);
+
+/**
+ * # Safety
+ * `leaf`/`len` must describe a readable region.
+ */
+enum CurvyStatus curvy_bls12_381_ordered_insert(uint64_t handle,
+                                                const uint8_t *leaf,
+                                                uintptr_t len,
+                                                uint32_t *out);
+
+/**
+ * # Safety
+ * `packed_leaves`/`len` must describe a readable region.
+ */
+enum CurvyStatus curvy_bls12_381_ordered_insert_many(uint64_t handle,
+                                                     const uint8_t *packed_leaves,
+                                                     uintptr_t len);
+
+enum CurvyStatus curvy_bls12_381_ordered_proof_at(uint64_t handle, uint32_t index, uint64_t *out);
+
+enum CurvyStatus curvy_bls12_381_sharded_new(uint32_t depth, uint32_t shard_height, uint64_t *out);
+
+/**
+ * # Safety
+ * `snapshot`/`len` must describe a readable region.
+ */
+enum CurvyStatus curvy_bls12_381_sharded_restore(const uint8_t *snapshot,
+                                                 uintptr_t len,
+                                                 uint64_t *out);
+
+/**
+ * # Safety
+ * Both buffer pointers must describe readable regions of the given lengths.
+ */
+enum CurvyStatus curvy_bls12_381_sharded_restore_parts(uint32_t depth,
+                                                       uint32_t shard_height,
+                                                       const uint8_t *completed_roots,
+                                                       uintptr_t completed_roots_len,
+                                                       const uint8_t *live_leaves,
+                                                       uintptr_t live_leaves_len,
+                                                       uint64_t *out);
+
+enum CurvyStatus curvy_bls12_381_sharded_free(uint64_t handle);
+
+enum CurvyStatus curvy_bls12_381_sharded_depth(uint64_t handle, uint32_t *out);
+
+enum CurvyStatus curvy_bls12_381_sharded_leaf_count(uint64_t handle, uint32_t *out);
+
+enum CurvyStatus curvy_bls12_381_sharded_shard_height(uint64_t handle, uint32_t *out);
+
+enum CurvyStatus curvy_bls12_381_sharded_shard_size(uint64_t handle, uint32_t *out);
+
+enum CurvyStatus curvy_bls12_381_sharded_completed_shard_count(uint64_t handle, uint32_t *out);
+
+enum CurvyStatus curvy_bls12_381_sharded_owned_note_count(uint64_t handle, uint32_t *out);
+
+enum CurvyStatus curvy_bls12_381_sharded_root(uint64_t handle, struct CurvyBytes *out);
+
+enum CurvyStatus curvy_bls12_381_sharded_snapshot(uint64_t handle, struct CurvyBytes *out);
+
+enum CurvyStatus curvy_bls12_381_sharded_completed_shard_roots(uint64_t handle,
+                                                               struct CurvyBytes *out);
+
+enum CurvyStatus curvy_bls12_381_sharded_completed_shard_root(uint64_t handle,
+                                                              uint32_t shard_index,
+                                                              struct CurvyBytes *out);
+
+enum CurvyStatus curvy_bls12_381_sharded_live_leaves(uint64_t handle, struct CurvyBytes *out);
+
+/**
+ * # Safety
+ * `note_id`/`len` must describe a readable region.
+ */
+enum CurvyStatus curvy_bls12_381_sharded_append(uint64_t handle,
+                                                const uint8_t *note_id,
+                                                uintptr_t len);
+
+/**
+ * # Safety
+ * `packed_note_ids`/`len` must describe a readable region.
+ */
+enum CurvyStatus curvy_bls12_381_sharded_append_many(uint64_t handle,
+                                                     const uint8_t *packed_note_ids,
+                                                     uintptr_t len);
+
+/**
+ * # Safety
+ * `note_id`/`len` must describe a readable region.
+ */
+enum CurvyStatus curvy_bls12_381_sharded_mark_owned(uint64_t handle,
+                                                    const uint8_t *note_id,
+                                                    uintptr_t len,
+                                                    uint32_t leaf_index);
+
+/**
+ * # Safety
+ * `note_id`/`len` must describe a readable region.
+ */
+enum CurvyStatus curvy_bls12_381_sharded_unmark_owned(uint64_t handle,
+                                                      const uint8_t *note_id,
+                                                      uintptr_t len,
+                                                      int *out);
+
+/**
+ * # Safety
+ * Both buffer pointers must describe readable regions of the given lengths.
+ */
+enum CurvyStatus curvy_bls12_381_sharded_adopt_frozen_witness(uint64_t handle,
+                                                              const uint8_t *note_id,
+                                                              uintptr_t note_id_len,
+                                                              uint32_t leaf_index,
+                                                              const uint8_t *siblings,
+                                                              uintptr_t siblings_len);
+
+enum CurvyStatus curvy_bls12_381_sharded_rewind_live_to(uint64_t handle,
+                                                        uint32_t leaf_count,
+                                                        struct CurvyBytes *out);
+
+/**
+ * # Safety
+ * `note_id`/`len` must describe a readable region.
+ */
+enum CurvyStatus curvy_bls12_381_sharded_witness(uint64_t handle,
+                                                 const uint8_t *note_id,
+                                                 uintptr_t len,
+                                                 uint64_t *out);
+
+enum CurvyStatus curvy_bls12_381_sharded_owned_notes(uint64_t handle, struct CurvyBytes *out);
+
+enum CurvyStatus curvy_bls12_381_sharded_drain_dirty_owned_notes(uint64_t handle,
+                                                                 struct CurvyBytes *out);
+
+enum CurvyStatus curvy_bls12_381_frontier_new(uint32_t depth, uint32_t shard_height, uint64_t *out);
+
+enum CurvyStatus curvy_bls12_381_frontier_production(uint64_t *out);
+
+/**
+ * # Safety
+ * `snapshot`/`len` must describe a readable region.
+ */
+enum CurvyStatus curvy_bls12_381_frontier_restore(const uint8_t *snapshot,
+                                                  uintptr_t len,
+                                                  uint64_t *out);
+
+enum CurvyStatus curvy_bls12_381_frontier_free(uint64_t handle);
+
+enum CurvyStatus curvy_bls12_381_frontier_depth(uint64_t handle, uint32_t *out);
+
+enum CurvyStatus curvy_bls12_381_frontier_leaf_count(uint64_t handle, uint32_t *out);
+
+enum CurvyStatus curvy_bls12_381_frontier_shard_count(uint64_t handle, uint32_t *out);
+
+enum CurvyStatus curvy_bls12_381_frontier_shard_height(uint64_t handle, uint32_t *out);
+
+enum CurvyStatus curvy_bls12_381_frontier_shard_size(uint64_t handle, uint32_t *out);
+
+enum CurvyStatus curvy_bls12_381_frontier_root(uint64_t handle, struct CurvyBytes *out);
+
+enum CurvyStatus curvy_bls12_381_frontier_snapshot(uint64_t handle, struct CurvyBytes *out);
+
+/**
+ * One append, packed as
+ * `[u32 leafIndex][u8 hasCompletedShard][u32 shardIndex][32B shardRoot]`.
+ *
+ * # Safety
+ * `leaf`/`len` must describe a readable region.
+ */
+enum CurvyStatus curvy_bls12_381_frontier_append(uint64_t handle,
+                                                 const uint8_t *leaf,
+                                                 uintptr_t len,
+                                                 struct CurvyBytes *out);
+
+/**
+ * Bulk append; returns the completed shards as
+ * `[u32 count]` then per shard `[u32 shardIndex][32B root]`.
+ *
+ * # Safety
+ * `packed_leaves`/`len` must describe a readable region.
+ */
+enum CurvyStatus curvy_bls12_381_frontier_append_many(uint64_t handle,
+                                                      const uint8_t *packed_leaves,
+                                                      uintptr_t len,
+                                                      struct CurvyBytes *out);
+
+/**
+ * See [`curvy_bls12_381_merkle_build_bound_pending_commitment`]. A frontier keeps no
+ * leaves, so it cannot refuse an id that is already in the tree.
+ *
+ * # Safety
+ * `packed_note_ids`/`len` must describe a readable region of 32-byte fields.
+ */
+enum CurvyStatus curvy_bls12_381_frontier_build_bound_pending_commitment(uint64_t handle,
+                                                                         uint32_t batch_size,
+                                                                         const uint8_t *packed_note_ids,
+                                                                         uintptr_t len,
+                                                                         char **out);
+
+/**
+ * See [`curvy_bls12_381_merkle_next_leaf_frontier`].
+ */
+enum CurvyStatus curvy_bls12_381_frontier_next_leaf_frontier(uint64_t handle,
+                                                             struct CurvyBytes *out);
+
+/**
+ * # Safety
+ * `inputs_json` must be a NUL-terminated JSON array of decimal strings.
+ */
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_poseidon")
+enum CurvyStatus curvy_poseidon(const char *inputs_json,
+                                char **out);
+
+/**
+ * Binds calldata words the way the aggregator's bound circuits and contract
+ * do, as the proof's public signals `[commitment, y, x]`.
+ *
+ * Words must be canonical decimals below the field modulus: a word and that
+ * word plus the modulus are one value to the proof but two to the contract.
+ * At most 8,192 words.
+ *
+ * # Safety
+ * `words_json` must be a NUL-terminated JSON array of decimal strings.
+ */
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_bind_calldata")
+enum CurvyStatus curvy_bind_calldata(const char *words_json,
+                                     char **out);
+
+/**
+ * # Safety
+ * All pointers must be NUL-terminated UTF-8 decimal strings.
+ */
+CURVY_DEPRECATED("BN254 is removed in a future release")
+enum CurvyStatus curvy_owner_hash(const char *pub_x,
+                                  const char *pub_y,
+                                  const char *shared_secret,
+                                  char **out);
+
+/**
+ * # Safety
+ * All pointers must be NUL-terminated UTF-8 decimal strings.
+ */
+CURVY_DEPRECATED("BN254 is removed in a future release")
+enum CurvyStatus curvy_note_id(const char *owner_hash,
+                               const char *amount,
+                               const char *token,
+                               char **out);
+
+/**
+ * # Safety
+ * All pointers must be NUL-terminated UTF-8 decimal strings.
+ */
+CURVY_DEPRECATED("BN254 is removed in a future release")
+enum CurvyStatus curvy_nullifier(const char *shared_secret,
+                                 const char *pub_x,
+                                 const char *pub_y,
+                                 char **out);
+
+/**
+ * `[x, y]` from a hex private key.
+ *
+ * # Safety
+ * `private_key_hex` must be a NUL-terminated UTF-8 string.
+ */
+CURVY_DEPRECATED("BN254 is removed in a future release")
+enum CurvyStatus curvy_pub_from_private_key(const char *private_key_hex,
+                                            char **out);
+
+/**
+ * Returns `[x, y] = scalar * Base8` without seed derivation.
+ *
+ * # Safety
+ * `scalar` must be a NUL-terminated UTF-8 decimal string.
+ */
+CURVY_DEPRECATED("BN254 is removed in a future release")
+enum CurvyStatus curvy_pub_from_scalar(const char *scalar,
+                                       char **out);
+
+/**
+ * Returns `R = scalar * Base8` as `[x, y]`.
+ *
+ * # Safety
+ * `scalar` must be a NUL-terminated UTF-8 decimal string.
+ */
+CURVY_DEPRECATED("BN254 is removed in a future release")
+enum CurvyStatus curvy_ephemeral_pub_key(const char *scalar,
+                                         char **out);
+
+/**
+ * EdDSA-Poseidon signature `[R8.x, R8.y, S]` from a hex private key.
+ *
+ * # Safety
+ * Both pointers must be NUL-terminated UTF-8 strings.
+ */
+CURVY_DEPRECATED("BN254 is removed in a future release")
+enum CurvyStatus curvy_sign(const char *message,
+                            const char *private_key_hex,
+                            char **out);
+
+/**
+ * Direct-scalar Curvy signature `[R8.x, R8.y, S]`.
+ *
+ * # Safety
+ * Both pointers must be NUL-terminated UTF-8 decimal strings.
+ */
+CURVY_DEPRECATED("BN254 is removed in a future release")
+enum CurvyStatus curvy_sign_with_scalar(const char *message,
+                                        const char *scalar,
+                                        char **out);
+
+/**
+ * Verify a scalar-native Curvy signature.
+ *
+ * Malformed or non-canonical inputs are an error; a well-formed but invalid
+ * signature writes `0` and returns `Ok`. Conflating the two would let a
+ * verification failure look like a parse failure.
+ *
+ * # Safety
+ * All pointers must be NUL-terminated UTF-8 decimal strings.
+ */
+CURVY_DEPRECATED("BN254 is removed in a future release")
+enum CurvyStatus curvy_verify_scalar_signature(const char *message,
+                                               const char *public_x,
+                                               const char *public_y,
+                                               const char *r8_x,
+                                               const char *r8_y,
+                                               const char *s,
+                                               int *out);
+
+/**
+ * Maps `(amount, token)` to `[encryptedAmount, encryptedToken]`.
+ *
+ * # Safety
+ * All pointers must be NUL-terminated UTF-8 decimal strings.
+ */
+CURVY_DEPRECATED("BN254 is removed in a future release")
+enum CurvyStatus curvy_encrypt_amount_token(const char *amount,
+                                            const char *token,
+                                            const char *shared_secret,
+                                            const char *ephemeral_key_x,
+                                            const char *ephemeral_key_y,
+                                            char **out);
+
+/**
+ * Maps `(encryptedAmount, encryptedToken)` to `[amount, token]`.
+ *
+ * # Safety
+ * All pointers must be NUL-terminated UTF-8 decimal strings.
+ */
+CURVY_DEPRECATED("BN254 is removed in a future release")
+enum CurvyStatus curvy_decrypt_amount_token(const char *encrypted_amount,
+                                            const char *encrypted_token,
+                                            const char *shared_secret,
+                                            const char *ephemeral_key_x,
+                                            const char *ephemeral_key_y,
+                                            char **out);
+
+/**
+ * Fresh random meta-keys `[k, v, K, V]`.
+ */
+CURVY_DEPRECATED("BN254 is removed in a future release")
+enum CurvyStatus curvy_new_meta(char **out);
+
+/**
+ * Public meta-keys `[k, v, K, V]` for the given private spend/view keys.
+ *
+ * # Safety
+ * Both pointers must be NUL-terminated UTF-8 strings.
+ */
+CURVY_DEPRECATED("BN254 is removed in a future release")
+enum CurvyStatus curvy_get_meta(const char *k,
+                                const char *v,
+                                char **out);
+
+/**
+ * Announces a payment to `(K, V)` as `[r, R, viewTag, spendingPubKey]`.
+ *
+ * # Safety
+ * Both pointers must be NUL-terminated UTF-8 strings.
+ */
+CURVY_DEPRECATED("BN254 is removed in a future release")
+enum CurvyStatus curvy_send(const char *big_k,
+                            const char *big_v,
+                            char **out);
+
+/**
+ * Returns `[index, spendingPubKey, spendingPrivKey, ...]`.
+ *
+ * Matches are candidates because the one-byte view tag admits false positives.
+ *
+ * # Safety
+ * `k`/`v` must be NUL-terminated strings; `rs_json`/`view_tags_json` must be
+ * NUL-terminated JSON arrays of strings.
+ */
+CURVY_DEPRECATED("BN254 is removed in a future release")
+enum CurvyStatus curvy_scan(const char *k,
+                            const char *v,
+                            const char *rs_json,
+                            const char *view_tags_json,
+                            char **out);
+
+/**
+ * Returns `[index, spendingPubKey, ...]` for view-only scanning.
+ *
+ * # Safety
+ * See [`curvy_scan`].
+ */
+CURVY_DEPRECATED("BN254 is removed in a future release")
+enum CurvyStatus curvy_viewer_scan(const char *v,
+                                   const char *big_k,
+                                   const char *rs_json,
+                                   const char *view_tags_json,
+                                   char **out);
+
+/**
+ * # Safety
+ * `point` must be a NUL-terminated UTF-8 string.
+ */
+CURVY_DEPRECATED("BN254 is removed in a future release")
+int curvy_is_valid_bn254_point(const char *point);
+
+/**
+ * Builds the account's spend secret from an account secret handle.
+ * # Safety
+ * `out` points to writable handle storage.
+ */
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_spend_secret_from_account_secret")
+enum CurvyStatus curvy_spend_secret_from_account_secret(uint64_t account_secret,
+                                                        uint64_t *out);
+
+/**
+ * Imports a spend secret from a canonical 32-byte big-endian field element;
+ * returns `InvalidArgument` for any other bytes. The caller owns `bytes` and
+ * should erase them after return.
+ * # Safety
+ * `bytes` is readable for `len` bytes; `out` points to writable handle storage.
+ */
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_spend_secret_from_bytes")
+enum CurvyStatus curvy_spend_secret_from_bytes(const uint8_t *bytes,
+                                               uintptr_t len,
+                                               uint64_t *out);
+
+/**
+ * Erases and frees a spend secret after its active operation completes.
+ */
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_spend_secret_free")
+enum CurvyStatus curvy_spend_secret_free(uint64_t handle);
+
+/**
+ * Writes the spend secret as 32 big-endian bytes, the private witness of a
+ * spend proof. `curvy_bytes_free` erases the output.
+ * # Safety
+ * `out` points to writable `CurvyBytes`. Free output with `curvy_bytes_free`.
+ */
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_spend_secret_to_bytes")
+enum CurvyStatus curvy_spend_secret_to_bytes(uint64_t handle,
+                                             struct CurvyBytes *out);
+
+/**
+ * Writes `pkHash = Poseidon(SK_DOMAIN, sk)` as a decimal string.
+ * # Safety
+ * `out` points to writable string-pointer storage. Free output with
+ * `curvy_string_free`.
+ */
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_spend_secret_pk_hash")
+enum CurvyStatus curvy_spend_secret_pk_hash(uint64_t handle,
+                                            char **out);
+
+/**
+ * Builds the nullifier key `nk = Poseidon(NK_DOMAIN, sk)` and writes its handle.
+ * # Safety
+ * `out` points to writable handle storage.
+ */
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_spend_secret_nullifier_key")
+enum CurvyStatus curvy_spend_secret_nullifier_key(uint64_t handle,
+                                                  uint64_t *out);
+
+/**
+ * Imports a nullifier key from a canonical 32-byte big-endian field element;
+ * returns `InvalidArgument` for any other bytes. The caller owns `bytes` and
+ * should erase them after return.
+ * # Safety
+ * `bytes` is readable for `len` bytes; `out` points to writable handle storage.
+ */
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_nullifier_key_from_bytes")
+enum CurvyStatus curvy_nullifier_key_from_bytes(const uint8_t *bytes,
+                                                uintptr_t len,
+                                                uint64_t *out);
+
+/**
+ * Erases and frees a nullifier key after its active operation completes.
+ */
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_nullifier_key_free")
+enum CurvyStatus curvy_nullifier_key_free(uint64_t handle);
+
+/**
+ * Writes the nullifier key as 32 big-endian bytes, for a viewing-key export.
+ * `curvy_bytes_free` erases the output.
+ * # Safety
+ * `out` points to writable `CurvyBytes`. Free output with `curvy_bytes_free`.
+ */
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_nullifier_key_to_bytes")
+enum CurvyStatus curvy_nullifier_key_to_bytes(uint64_t handle,
+                                              struct CurvyBytes *out);
+
+/**
+ * Writes `nullifier = Poseidon(NULLIFIER_DOMAIN, nk, noteId)` as a decimal
+ * string, from a canonical decimal note id.
+ * # Safety
+ * `note_id` is a NUL-terminated UTF-8 decimal string; `out` points to writable
+ * string-pointer storage. Free output with `curvy_string_free`.
+ */
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_nullifier_key_nullifier")
+enum CurvyStatus curvy_nullifier_key_nullifier(uint64_t handle,
+                                               const char *note_id,
+                                               char **out);
+
+/**
+ * Writes the five BN254 domain tags as a JSON array of decimal strings:
+ * `[spendSecret, nullifierKey, owner, noteId, nullifier]`.
+ * # Safety
+ * `out` points to writable string-pointer storage. Free output with
+ * `curvy_string_free`.
+ */
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_hash_ownership_domain_tags")
+enum CurvyStatus curvy_hash_ownership_domain_tags(char **out);
+
+/**
+ * Writes `ownerHash = Poseidon(OWNER_DOMAIN, pkHash, sharedSecret)` from
+ * canonical decimal field elements.
+ * # Safety
+ * The inputs are NUL-terminated UTF-8 decimal strings; `out` points to
+ * writable string-pointer storage. Free output with `curvy_string_free`.
+ */
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_hash_ownership_owner_hash")
+enum CurvyStatus curvy_hash_ownership_owner_hash(const char *pk_hash,
+                                                 const char *shared_secret,
+                                                 char **out);
+
+/**
+ * Writes `noteId = Poseidon(NOTE_ID_DOMAIN, ownerHash, amount, token)` from
+ * canonical decimal field elements.
+ * # Safety
+ * The inputs are NUL-terminated UTF-8 decimal strings; `out` points to
+ * writable string-pointer storage. Free output with `curvy_string_free`.
+ */
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_hash_ownership_note_id")
+enum CurvyStatus curvy_hash_ownership_note_id(const char *owner_hash,
+                                              const char *amount,
+                                              const char *token,
+                                              char **out);
+
+/**
+ * Writes `[sharedSecret, ownerHash, noteId]` as decimal strings for an output
+ * delivered to the holder of `pk_hash`: `note_secret` is the 32-byte note
+ * secret of a delivery (first two bytes zero), `amount` its decimal amount
+ * below 2^128 and `token` the token's canonical decimal field element. A
+ * received output is a note only when `noteId` equals the note id on chain.
+ * # Safety
+ * `pk_hash`, `amount` and `token` are NUL-terminated UTF-8 decimal strings;
+ * `note_secret` is readable for `len` bytes; `out` points to writable
+ * string-pointer storage. Free output with `curvy_string_free`.
+ */
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_hash_ownership_delivered_note")
+enum CurvyStatus curvy_hash_ownership_delivered_note(const char *pk_hash,
+                                                     const uint8_t *note_secret,
+                                                     uintptr_t len,
+                                                     const char *amount,
+                                                     const char *token,
+                                                     char **out);
+
+/**
+ * Imports a 32-byte seed. The caller owns the input and may wipe it after return.
+ * # Safety
+ * `seed` is readable for `len` bytes; `out` points to writable handle storage.
+ */
+CURVY_DEPRECATED("BN254 is removed in a future release")
+enum CurvyStatus curvy_seed_signer_new(const uint8_t *seed,
+                                       uintptr_t len,
+                                       uint64_t *out);
+
+/**
+ * Imports a canonical nonzero 32-byte little-endian scalar.
+ * The caller owns the input and may wipe it after return.
+ * # Safety
+ * `scalar` is readable for `len` bytes; `out` points to writable handle storage.
+ */
+CURVY_DEPRECATED("BN254 is removed in a future release")
+enum CurvyStatus curvy_scalar_signer_new(const uint8_t *scalar,
+                                         uintptr_t len,
+                                         uint64_t *out);
+
+/**
+ * Erases and frees an owned seed signer after its active operation completes.
+ */
+CURVY_DEPRECATED("BN254 is removed in a future release")
+enum CurvyStatus curvy_seed_signer_free(uint64_t handle);
+
+/**
+ * Erases and frees an owned scalar signer after its active operation completes.
+ */
+CURVY_DEPRECATED("BN254 is removed in a future release")
+enum CurvyStatus curvy_scalar_signer_free(uint64_t handle);
+
+/**
+ * Returns `[x, y]` as a JSON array of decimal strings.
+ * # Safety
+ * `out` points to writable string-pointer storage. Free output with `curvy_string_free`.
+ */
+CURVY_DEPRECATED("BN254 is removed in a future release")
+enum CurvyStatus curvy_seed_signer_public_key(uint64_t handle,
+                                              char **out);
+
+/**
+ * Returns `[x, y]` as a JSON array of decimal strings.
+ * # Safety
+ * `out` points to writable string-pointer storage. Free output with `curvy_string_free`.
+ */
+CURVY_DEPRECATED("BN254 is removed in a future release")
+enum CurvyStatus curvy_scalar_signer_public_key(uint64_t handle,
+                                                char **out);
+
+/**
+ * Signs an unsigned decimal message below `2^256`, returning `[R8.x, R8.y, S]` as JSON.
+ * # Safety
+ * `message` is NUL-terminated UTF-8; `out` is writable string-pointer storage.
+ * Free output with `curvy_string_free`.
+ */
+CURVY_DEPRECATED("BN254 is removed in a future release")
+enum CurvyStatus curvy_seed_signer_sign(uint64_t handle,
+                                        const char *message,
+                                        char **out);
+
+/**
+ * Signs a canonical decimal BN254 field message, returning `[R8.x, R8.y, S]` as JSON.
+ * # Safety
+ * `message` is NUL-terminated UTF-8; `out` is writable string-pointer storage.
+ * Free output with `curvy_string_free`.
+ */
+CURVY_DEPRECATED("BN254 is removed in a future release")
+enum CurvyStatus curvy_scalar_signer_sign(uint64_t handle,
+                                          const char *message,
+                                          char **out);
+
+/**
+ * Returns `[x, y]` for a raw 32-byte little-endian scalar, including zero.
+ * # Safety
+ * `scalar` is readable for `len` bytes; `out` is writable string-pointer storage.
+ * Free output with `curvy_string_free`.
+ */
+CURVY_DEPRECATED("BN254 is removed in a future release")
+enum CurvyStatus curvy_ephemeral_pub_key_bytes(const uint8_t *scalar,
+                                               uintptr_t len,
+                                               char **out);
+
+/**
+ * Selects client limits when false and batch-prover limits when true.
+ *
+ * # Safety
+ * `graph`/`len` must describe a readable region; `expected_sha256` must be a
+ * NUL-terminated 64-character hex string.
+ */
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_witness_graph_new")
+enum CurvyStatus curvy_witness_graph_new(const uint8_t *graph,
+                                         uintptr_t len,
+                                         const char *expected_sha256,
+                                         bool batch_profile,
+                                         uint64_t *out);
+
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_witness_graph_free")
+enum CurvyStatus curvy_witness_graph_free(uint64_t handle);
+
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_witness_graph_assignment_size")
+enum CurvyStatus curvy_witness_graph_assignment_size(uint64_t handle,
+                                                     uint32_t *out);
+
+/**
+ * Evaluate the graph and return the assignment as a JSON array of decimal
+ * strings.
+ *
+ * # Safety
+ * `input_json` must be a NUL-terminated UTF-8 JSON string.
+ */
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_witness_graph_calculate")
+enum CurvyStatus curvy_witness_graph_calculate(uint64_t handle,
+                                               const char *input_json,
+                                               char **out);
+
+/**
+ * Evaluate the graph and return concatenated canonical 32-byte big-endian
+ * assignment field elements.
+ *
+ * # Safety
+ * `input_json` must be a NUL-terminated UTF-8 JSON string.
+ */
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_witness_graph_calculate_packed")
+enum CurvyStatus curvy_witness_graph_calculate_packed(uint64_t handle,
+                                                      const char *input_json,
+                                                      struct CurvyBytes *out);
+
+/**
+ * # Safety
+ * `zkey`/`len` must describe a readable region; `expected_sha256` must be a
+ * NUL-terminated 64-character hex string.
+ */
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_prover_new")
+enum CurvyStatus curvy_prover_new(const uint8_t *zkey,
+                                  uintptr_t len,
+                                  const char *expected_sha256,
+                                  uint64_t *out);
+
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_prover_free")
+enum CurvyStatus curvy_prover_free(uint64_t handle);
+
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_prover_num_constraints")
+enum CurvyStatus curvy_prover_num_constraints(uint64_t handle,
+                                              uint32_t *out);
+
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_prover_num_public")
+enum CurvyStatus curvy_prover_num_public(uint64_t handle,
+                                         uint32_t *out);
+
+/**
+ * Prove from a serialised `.wtns` witness.
+ *
+ * # Safety
+ * `wtns`/`len` must describe a readable region.
+ */
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_prover_prove")
+enum CurvyStatus curvy_prover_prove(uint64_t handle,
+                                    const uint8_t *wtns,
+                                    uintptr_t len,
+                                    char **out);
+
+/**
+ * # Safety
+ * Both buffer pointers must describe readable regions; both sha256 pointers
+ * must be NUL-terminated 64-character hex strings.
+ */
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_resident_prover_new")
+enum CurvyStatus curvy_resident_prover_new(const uint8_t *zkey,
+                                           uintptr_t zkey_len,
+                                           const char *expected_zkey_sha256,
+                                           const uint8_t *graph,
+                                           uintptr_t graph_len,
+                                           const char *expected_graph_sha256,
+                                           uint64_t *out);
+
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_resident_prover_free")
+enum CurvyStatus curvy_resident_prover_free(uint64_t handle);
+
+/**
+ * Compile an authenticated witness graph to SAGE for resident proving.
+ *
+ * # Safety
+ * Buffer pointers must describe readable regions; hashes must be NUL-terminated
+ * hex strings. `out` must be writable. Client artifact limits apply.
+ */
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_resident_prover_new_sage")
+enum CurvyStatus curvy_resident_prover_new_sage(const uint8_t *zkey,
+                                                uintptr_t zkey_len,
+                                                const char *expected_zkey_sha256,
+                                                const uint8_t *graph,
+                                                uintptr_t graph_len,
+                                                const char *expected_graph_sha256,
+                                                uint64_t *out);
+
+/**
+ * Load a compiled SAGE cache pinned independently from its source graph.
+ * The original graph file is unnecessary, but its trusted digest is required.
+ *
+ * # Safety
+ * Buffer pointers must describe readable regions; all three hashes must be
+ * NUL-terminated hex strings. `out` must be writable. Client limits apply.
+ */
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_resident_prover_new_compiled_sage")
+enum CurvyStatus curvy_resident_prover_new_compiled_sage(const uint8_t *zkey,
+                                                         uintptr_t zkey_len,
+                                                         const char *expected_zkey_sha256,
+                                                         const uint8_t *program,
+                                                         uintptr_t program_len,
+                                                         const char *expected_program_sha256,
+                                                         const char *expected_graph_sha256,
+                                                         uint64_t *out);
+
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_resident_prover_num_constraints")
+enum CurvyStatus curvy_resident_prover_num_constraints(uint64_t handle,
+                                                       uint32_t *out);
+
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_resident_prover_num_public")
+enum CurvyStatus curvy_resident_prover_num_public(uint64_t handle,
+                                                  uint32_t *out);
+
+/**
+ * Returns the stable developer-facing mode string (`resident`).
+ *
+ * # Safety
+ * `out` must be writable and the returned string must be released with
+ * `curvy_string_free`.
+ */
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_resident_prover_mode")
+enum CurvyStatus curvy_resident_prover_mode(uint64_t handle,
+                                            char **out);
+
+/**
+ * Returns the architecture profile string (`HAWK`).
+ *
+ * # Safety
+ * `out` must be writable and the returned string must be released with
+ * `curvy_string_free`.
+ */
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_resident_prover_profile")
+enum CurvyStatus curvy_resident_prover_profile(uint64_t handle,
+                                               char **out);
+
+/**
+ * Returns the SHA-256 of the loaded key's verifying key as 64 lowercase hex
+ * characters. Compare it against the deployed verifier before submitting
+ * proofs; the zkey digest pins the artifact, this pins the verifier.
+ *
+ * # Safety
+ * `out` must be writable and the returned string must be released with
+ * `curvy_string_free`.
+ */
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_resident_prover_verifying_key_digest")
+enum CurvyStatus curvy_resident_prover_verifying_key_digest(uint64_t handle,
+                                                            char **out);
+
+/**
+ * Calculates, proves, and self-verifies without exporting the witness.
+ *
+ * # Safety
+ * `input_json` must be a NUL-terminated UTF-8 JSON string.
+ */
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_resident_prover_prove")
+enum CurvyStatus curvy_resident_prover_prove(uint64_t handle,
+                                             const char *input_json,
+                                             char **out);
+
+/**
+ * Verifies a packed inclusion proof against a tree of the expected `depth`.
+ *
+ * Writes `1` only when `siblings` holds exactly `depth` packed fields and the
+ * path from `leaf` at `index` reaches `root`. A proof for another depth,
+ * including a truncated proof whose `leaf` is an internal node, writes `0`.
+ *
+ * # Safety
+ * All buffer pointers must describe readable regions of the given lengths.
+ */
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_verify_merkle_proof")
+enum CurvyStatus curvy_verify_merkle_proof(uint32_t depth,
+                                           const uint8_t *leaf,
+                                           uintptr_t leaf_len,
+                                           uint32_t index,
+                                           const uint8_t *siblings,
+                                           uintptr_t siblings_len,
+                                           const uint8_t *root,
+                                           uintptr_t root_len,
+                                           int *out);
+
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_proof_free")
+enum CurvyStatus curvy_proof_free(uint64_t handle);
+
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_proof_index")
+enum CurvyStatus curvy_proof_index(uint64_t handle,
+                                   uint32_t *out);
+
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_proof_leaf")
+enum CurvyStatus curvy_proof_leaf(uint64_t handle,
+                                  struct CurvyBytes *out);
+
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_proof_root")
+enum CurvyStatus curvy_proof_root(uint64_t handle,
+                                  struct CurvyBytes *out);
+
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_proof_siblings")
+enum CurvyStatus curvy_proof_siblings(uint64_t handle,
+                                      struct CurvyBytes *out);
+
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_merkle_new")
+enum CurvyStatus curvy_merkle_new(uint32_t depth,
+                                  uint64_t *out);
+
+/**
+ * # Safety
+ * `packed_leaves`/`len` must describe a readable region.
+ */
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_merkle_from_leaves")
+enum CurvyStatus curvy_merkle_from_leaves(uint32_t depth,
+                                          const uint8_t *packed_leaves,
+                                          uintptr_t len,
+                                          uint64_t *out);
+
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_merkle_free")
+enum CurvyStatus curvy_merkle_free(uint64_t handle);
+
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_merkle_depth")
+enum CurvyStatus curvy_merkle_depth(uint64_t handle,
+                                    uint32_t *out);
+
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_merkle_leaf_count")
+enum CurvyStatus curvy_merkle_leaf_count(uint64_t handle,
+                                         uint32_t *out);
+
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_merkle_root")
+enum CurvyStatus curvy_merkle_root(uint64_t handle,
+                                   struct CurvyBytes *out);
+
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_merkle_leaves")
+enum CurvyStatus curvy_merkle_leaves(uint64_t handle,
+                                     struct CurvyBytes *out);
+
+/**
+ * # Safety
+ * `leaf`/`len` must describe a readable region.
+ */
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_merkle_insert")
+enum CurvyStatus curvy_merkle_insert(uint64_t handle,
+                                     const uint8_t *leaf,
+                                     uintptr_t len,
+                                     uint32_t *out);
+
+/**
+ * # Safety
+ * `packed_leaves`/`len` must describe a readable region.
+ */
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_merkle_insert_many")
+enum CurvyStatus curvy_merkle_insert_many(uint64_t handle,
+                                          const uint8_t *packed_leaves,
+                                          uintptr_t len);
+
+/**
+ * Writes `-1` when the leaf is absent.
+ *
+ * # Safety
+ * `leaf`/`len` must describe a readable region.
+ */
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_merkle_get_index")
+enum CurvyStatus curvy_merkle_get_index(uint64_t handle,
+                                        const uint8_t *leaf,
+                                        uintptr_t len,
+                                        int64_t *out);
+
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_merkle_truncate")
+enum CurvyStatus curvy_merkle_truncate(uint64_t handle,
+                                       uint32_t leaf_count);
+
+/**
+ * Appends a pending batch and builds the calldata-bound pending-notes
+ * circuit's input for it, as a JSON string array
+ * `[circuitInputJson, newNotesRoot, newNoteIndex, commitment, y, x]`.
+ * `circuitInputJson` is the witness input, `x` included; the other values are
+ * decimal, and the last three are the proof's public signals in their order.
+ * `commitPendingNotes` is sent the ids as passed here, without padding.
+ *
+ * Nothing changes unless every id is accepted: `batch_size` between 1 and
+ * 4,096, at least one id, at most `batch_size`, none zero, none repeated, none
+ * already in the tree. Those refusals return `InvalidArgument`; a full tree
+ * returns `Error`.
+ *
+ * # Safety
+ * `packed_note_ids`/`len` must describe a readable region of 32-byte fields.
+ */
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_merkle_build_bound_pending_commitment")
+enum CurvyStatus curvy_merkle_build_bound_pending_commitment(uint64_t handle,
+                                                             uint32_t batch_size,
+                                                             const uint8_t *packed_note_ids,
+                                                             uintptr_t len,
+                                                             char **out);
+
+/**
+ * The calldata-bound circuit's `frontier` input for the next batch, packed
+ * bottom to top: the left-hand node where the next free leaf's path turns
+ * right, zero where it turns left. Fails when the tree is full.
+ */
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_merkle_next_leaf_frontier")
+enum CurvyStatus curvy_merkle_next_leaf_frontier(uint64_t handle,
+                                                 struct CurvyBytes *out);
+
+/**
+ * # Safety
+ * `leaf`/`len` must describe a readable region.
+ */
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_merkle_proof")
+enum CurvyStatus curvy_merkle_proof(uint64_t handle,
+                                    const uint8_t *leaf,
+                                    uintptr_t len,
+                                    uint64_t *out);
+
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_merkle_proof_at")
+enum CurvyStatus curvy_merkle_proof_at(uint64_t handle,
+                                       uint32_t index,
+                                       uint64_t *out);
+
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_ordered_new")
+enum CurvyStatus curvy_ordered_new(uint32_t depth,
+                                   uint64_t *out);
+
+/**
+ * # Safety
+ * `packed_leaves`/`len` must describe a readable region.
+ */
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_ordered_from_leaves")
+enum CurvyStatus curvy_ordered_from_leaves(uint32_t depth,
+                                           const uint8_t *packed_leaves,
+                                           uintptr_t len,
+                                           uint64_t *out);
+
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_ordered_free")
+enum CurvyStatus curvy_ordered_free(uint64_t handle);
+
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_ordered_depth")
+enum CurvyStatus curvy_ordered_depth(uint64_t handle,
+                                     uint32_t *out);
+
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_ordered_leaf_count")
+enum CurvyStatus curvy_ordered_leaf_count(uint64_t handle,
+                                          uint32_t *out);
+
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_ordered_root")
+enum CurvyStatus curvy_ordered_root(uint64_t handle,
+                                    struct CurvyBytes *out);
+
+/**
+ * # Safety
+ * `leaf`/`len` must describe a readable region.
+ */
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_ordered_insert")
+enum CurvyStatus curvy_ordered_insert(uint64_t handle,
+                                      const uint8_t *leaf,
+                                      uintptr_t len,
+                                      uint32_t *out);
+
+/**
+ * # Safety
+ * `packed_leaves`/`len` must describe a readable region.
+ */
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_ordered_insert_many")
+enum CurvyStatus curvy_ordered_insert_many(uint64_t handle,
+                                           const uint8_t *packed_leaves,
+                                           uintptr_t len);
+
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_ordered_proof_at")
+enum CurvyStatus curvy_ordered_proof_at(uint64_t handle,
+                                        uint32_t index,
+                                        uint64_t *out);
+
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_sharded_new")
+enum CurvyStatus curvy_sharded_new(uint32_t depth,
+                                   uint32_t shard_height,
+                                   uint64_t *out);
+
+/**
+ * # Safety
+ * `snapshot`/`len` must describe a readable region.
+ */
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_sharded_restore")
+enum CurvyStatus curvy_sharded_restore(const uint8_t *snapshot,
+                                       uintptr_t len,
+                                       uint64_t *out);
+
+/**
+ * # Safety
+ * Both buffer pointers must describe readable regions of the given lengths.
+ */
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_sharded_restore_parts")
+enum CurvyStatus curvy_sharded_restore_parts(uint32_t depth,
+                                             uint32_t shard_height,
+                                             const uint8_t *completed_roots,
+                                             uintptr_t completed_roots_len,
+                                             const uint8_t *live_leaves,
+                                             uintptr_t live_leaves_len,
+                                             uint64_t *out);
+
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_sharded_free")
+enum CurvyStatus curvy_sharded_free(uint64_t handle);
+
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_sharded_depth")
+enum CurvyStatus curvy_sharded_depth(uint64_t handle,
+                                     uint32_t *out);
+
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_sharded_leaf_count")
+enum CurvyStatus curvy_sharded_leaf_count(uint64_t handle,
+                                          uint32_t *out);
+
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_sharded_shard_height")
+enum CurvyStatus curvy_sharded_shard_height(uint64_t handle,
+                                            uint32_t *out);
+
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_sharded_shard_size")
+enum CurvyStatus curvy_sharded_shard_size(uint64_t handle,
+                                          uint32_t *out);
+
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_sharded_completed_shard_count")
+enum CurvyStatus curvy_sharded_completed_shard_count(uint64_t handle,
+                                                     uint32_t *out);
+
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_sharded_owned_note_count")
+enum CurvyStatus curvy_sharded_owned_note_count(uint64_t handle,
+                                                uint32_t *out);
+
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_sharded_root")
+enum CurvyStatus curvy_sharded_root(uint64_t handle,
+                                    struct CurvyBytes *out);
+
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_sharded_snapshot")
+enum CurvyStatus curvy_sharded_snapshot(uint64_t handle,
+                                        struct CurvyBytes *out);
+
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_sharded_completed_shard_roots")
+enum CurvyStatus curvy_sharded_completed_shard_roots(uint64_t handle,
+                                                     struct CurvyBytes *out);
+
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_sharded_completed_shard_root")
+enum CurvyStatus curvy_sharded_completed_shard_root(uint64_t handle,
+                                                    uint32_t shard_index,
+                                                    struct CurvyBytes *out);
+
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_sharded_live_leaves")
+enum CurvyStatus curvy_sharded_live_leaves(uint64_t handle,
+                                           struct CurvyBytes *out);
+
+/**
+ * # Safety
+ * `note_id`/`len` must describe a readable region.
+ */
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_sharded_append")
+enum CurvyStatus curvy_sharded_append(uint64_t handle,
+                                      const uint8_t *note_id,
+                                      uintptr_t len);
+
+/**
+ * # Safety
+ * `packed_note_ids`/`len` must describe a readable region.
+ */
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_sharded_append_many")
+enum CurvyStatus curvy_sharded_append_many(uint64_t handle,
+                                           const uint8_t *packed_note_ids,
+                                           uintptr_t len);
+
+/**
+ * # Safety
+ * `note_id`/`len` must describe a readable region.
+ */
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_sharded_mark_owned")
+enum CurvyStatus curvy_sharded_mark_owned(uint64_t handle,
+                                          const uint8_t *note_id,
+                                          uintptr_t len,
+                                          uint32_t leaf_index);
+
+/**
+ * # Safety
+ * `note_id`/`len` must describe a readable region.
+ */
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_sharded_unmark_owned")
+enum CurvyStatus curvy_sharded_unmark_owned(uint64_t handle,
+                                            const uint8_t *note_id,
+                                            uintptr_t len,
+                                            int *out);
+
+/**
+ * # Safety
+ * Both buffer pointers must describe readable regions of the given lengths.
+ */
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_sharded_adopt_frozen_witness")
+enum CurvyStatus curvy_sharded_adopt_frozen_witness(uint64_t handle,
+                                                    const uint8_t *note_id,
+                                                    uintptr_t note_id_len,
+                                                    uint32_t leaf_index,
+                                                    const uint8_t *siblings,
+                                                    uintptr_t siblings_len);
+
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_sharded_rewind_live_to")
+enum CurvyStatus curvy_sharded_rewind_live_to(uint64_t handle,
+                                              uint32_t leaf_count,
+                                              struct CurvyBytes *out);
+
+/**
+ * # Safety
+ * `note_id`/`len` must describe a readable region.
+ */
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_sharded_witness")
+enum CurvyStatus curvy_sharded_witness(uint64_t handle,
+                                       const uint8_t *note_id,
+                                       uintptr_t len,
+                                       uint64_t *out);
+
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_sharded_owned_notes")
+enum CurvyStatus curvy_sharded_owned_notes(uint64_t handle,
+                                           struct CurvyBytes *out);
+
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_sharded_drain_dirty_owned_notes")
+enum CurvyStatus curvy_sharded_drain_dirty_owned_notes(uint64_t handle,
+                                                       struct CurvyBytes *out);
+
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_frontier_new")
+enum CurvyStatus curvy_frontier_new(uint32_t depth,
+                                    uint32_t shard_height,
+                                    uint64_t *out);
+
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_frontier_production")
+enum CurvyStatus curvy_frontier_production(uint64_t *out);
+
+/**
+ * # Safety
+ * `snapshot`/`len` must describe a readable region.
+ */
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_frontier_restore")
+enum CurvyStatus curvy_frontier_restore(const uint8_t *snapshot,
+                                        uintptr_t len,
+                                        uint64_t *out);
+
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_frontier_free")
+enum CurvyStatus curvy_frontier_free(uint64_t handle);
+
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_frontier_depth")
+enum CurvyStatus curvy_frontier_depth(uint64_t handle,
+                                      uint32_t *out);
+
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_frontier_leaf_count")
+enum CurvyStatus curvy_frontier_leaf_count(uint64_t handle,
+                                           uint32_t *out);
+
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_frontier_shard_count")
+enum CurvyStatus curvy_frontier_shard_count(uint64_t handle,
+                                            uint32_t *out);
+
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_frontier_shard_height")
+enum CurvyStatus curvy_frontier_shard_height(uint64_t handle,
+                                             uint32_t *out);
+
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_frontier_shard_size")
+enum CurvyStatus curvy_frontier_shard_size(uint64_t handle,
+                                           uint32_t *out);
+
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_frontier_root")
+enum CurvyStatus curvy_frontier_root(uint64_t handle,
+                                     struct CurvyBytes *out);
+
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_frontier_snapshot")
+enum CurvyStatus curvy_frontier_snapshot(uint64_t handle,
+                                         struct CurvyBytes *out);
+
+/**
+ * One append, packed as
+ * `[u32 leafIndex][u8 hasCompletedShard][u32 shardIndex][32B shardRoot]`.
+ *
+ * # Safety
+ * `leaf`/`len` must describe a readable region.
+ */
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_frontier_append")
+enum CurvyStatus curvy_frontier_append(uint64_t handle,
+                                       const uint8_t *leaf,
+                                       uintptr_t len,
+                                       struct CurvyBytes *out);
+
+/**
+ * Bulk append; returns the completed shards as
+ * `[u32 count]` then per shard `[u32 shardIndex][32B root]`.
+ *
+ * # Safety
+ * `packed_leaves`/`len` must describe a readable region.
+ */
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_frontier_append_many")
+enum CurvyStatus curvy_frontier_append_many(uint64_t handle,
+                                            const uint8_t *packed_leaves,
+                                            uintptr_t len,
+                                            struct CurvyBytes *out);
+
+/**
+ * See [`curvy_merkle_build_bound_pending_commitment`]. A frontier keeps no
+ * leaves, so it cannot refuse an id that is already in the tree.
+ *
+ * # Safety
+ * `packed_note_ids`/`len` must describe a readable region of 32-byte fields.
+ */
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_frontier_build_bound_pending_commitment")
+enum CurvyStatus curvy_frontier_build_bound_pending_commitment(uint64_t handle,
+                                                               uint32_t batch_size,
+                                                               const uint8_t *packed_note_ids,
+                                                               uintptr_t len,
+                                                               char **out);
+
+/**
+ * See [`curvy_merkle_next_leaf_frontier`].
+ */
+CURVY_DEPRECATED("BN254 is removed in a future release; use curvy_bls12_381_frontier_next_leaf_frontier")
+enum CurvyStatus curvy_frontier_next_leaf_frontier(uint64_t handle,
+                                                   struct CurvyBytes *out);
 
 /**
  * Builds a view key from a 64-byte ML-KEM seed `d ‖ z`. The caller owns
@@ -519,6 +2409,14 @@ enum CurvyStatus curvy_mlkem1024_view_key_scan_mode(uint64_t handle,
 enum CurvyStatus curvy_mlkem1024_view_key_view_public_key(uint64_t handle, struct CurvyBytes *out);
 
 /**
+ * Writes the 32-byte key of the view key's self channel, for the account's
+ * own outputs. `curvy_bytes_free` erases the output.
+ * # Safety
+ * `out` points to writable `CurvyBytes`. Free output with `curvy_bytes_free`.
+ */
+enum CurvyStatus curvy_mlkem1024_view_key_self_channel_key(uint64_t handle, struct CurvyBytes *out);
+
+/**
  * Writes SHA3-256 of the view public key (FIPS 203 `H(ek)`), 32 bytes.
  * # Safety
  * `out` points to writable `CurvyBytes`. Free output with `curvy_bytes_free`.
@@ -528,8 +2426,9 @@ enum CurvyStatus curvy_mlkem1024_view_key_view_public_key_hash(uint64_t handle,
 
 /**
  * Scans one announcement. Writes `[]` when it is not addressed to this view
- * key, else `[amount, tokenId, noteSecret, …]` with three strings per output.
- * Returns `InvalidArgument` when its length is not `1576 + 16·n`, n ≥ 1.
+ * key, else `[channelKey, amount, tokenId, noteSecret, …]`: the key of the
+ * channel it opens, then three strings per output. Returns `InvalidArgument`
+ * when its length is not `1576 + 16·n`, n ≥ 1.
  * # Safety
  * `announcement` is readable for `len` bytes; `out` points to writable
  * string-pointer storage. Free output with `curvy_string_free`.
@@ -541,8 +2440,8 @@ enum CurvyStatus curvy_mlkem1024_view_key_scan_announcement(uint64_t handle,
 
 /**
  * Scans a page of `count` announcements laid end to end in `data`, the
- * length of each given in `lengths`. Writes `[index, outputCount, amount,
- * tokenId, noteSecret, …]` for each match, in page order. Announcements with
+ * length of each given in `lengths`. Writes `[index, channelKey, outputCount,
+ * amount, tokenId, noteSecret, …]` for each match, in page order. Announcements with
  * an invalid length are skipped; `lengths` must sum to `data_len`.
  * # Safety
  * `data` is readable for `data_len` bytes and `lengths` for `count` values;
@@ -583,8 +2482,9 @@ enum CurvyStatus curvy_mlkem1024_view_key_scan_portal_records(uint64_t handle,
 /**
  * Encapsulates to a recipient's 1568-byte view public key and builds an
  * announcement. `amounts` is a JSON array of decimal strings and `token_ids`
- * holds one id per amount. Writes the announcement to `out_announcement` and
- * the 32-byte note secret of each output, concatenated, to `out_note_secrets`.
+ * holds one id per amount. Writes the announcement to `out_announcement`, the
+ * 32-byte note secret of each output, concatenated, to `out_note_secrets`, and
+ * the 32-byte key of the channel it opens to `out_channel_key`.
  * # Safety
  * `view_public_key` is readable for `view_public_key_len` bytes; `amounts` is
  * NUL-terminated UTF-8; `token_ids` is readable for `token_ids_len` values;
@@ -597,7 +2497,8 @@ enum CurvyStatus curvy_mlkem1024_send_payment(const uint8_t *view_public_key,
                                               const uint32_t *token_ids,
                                               uintptr_t token_ids_len,
                                               struct CurvyBytes *out_announcement,
-                                              struct CurvyBytes *out_note_secrets);
+                                              struct CurvyBytes *out_note_secrets,
+                                              struct CurvyBytes *out_channel_key);
 
 /**
  * Encapsulates to a recipient's 1568-byte view public key and builds a
@@ -624,560 +2525,117 @@ enum CurvyStatus curvy_mlkem1024_view_public_key_hash(const uint8_t *view_public
                                                       struct CurvyBytes *out);
 
 /**
- * Imports a 32-byte seed. The caller owns the input and may wipe it after return.
+ * Imports a 32-byte channel key. The caller owns `bytes` and should erase
+ * them after return.
  * # Safety
- * `seed` is readable for `len` bytes; `out` points to writable handle storage.
+ * `bytes` is readable for `len` bytes; `out` points to writable handle storage.
  */
-enum CurvyStatus curvy_seed_signer_new(const uint8_t *seed, uintptr_t len, uint64_t *out);
+enum CurvyStatus curvy_mlkem1024_channel_key_from_bytes(const uint8_t *bytes,
+                                                        uintptr_t len,
+                                                        uint64_t *out);
 
 /**
- * Imports a canonical nonzero 32-byte little-endian scalar.
- * The caller owns the input and may wipe it after return.
+ * Erases and frees a channel key after its active operation completes.
+ */
+enum CurvyStatus curvy_mlkem1024_channel_key_free(uint64_t handle);
+
+/**
+ * Writes the 32 key bytes, for storage. `curvy_bytes_free` erases the output.
  * # Safety
- * `scalar` is readable for `len` bytes; `out` points to writable handle storage.
+ * `out` points to writable `CurvyBytes`. Free output with `curvy_bytes_free`.
  */
-enum CurvyStatus curvy_scalar_signer_new(const uint8_t *scalar, uintptr_t len, uint64_t *out);
+enum CurvyStatus curvy_mlkem1024_channel_key_to_bytes(uint64_t handle, struct CurvyBytes *out);
 
 /**
- * Erases and frees an owned seed signer after its active operation completes.
- */
-enum CurvyStatus curvy_seed_signer_free(uint64_t handle);
-
-/**
- * Erases and frees an owned scalar signer after its active operation completes.
- */
-enum CurvyStatus curvy_scalar_signer_free(uint64_t handle);
-
-/**
- * Returns `[x, y]` as a JSON array of decimal strings.
+ * Writes the 8-byte lookup tag of `payment_index`.
  * # Safety
- * `out` points to writable string-pointer storage. Free output with `curvy_string_free`.
+ * `out` points to writable `CurvyBytes`. Free output with `curvy_bytes_free`.
  */
-enum CurvyStatus curvy_seed_signer_public_key(uint64_t handle, char **out);
+enum CurvyStatus curvy_mlkem1024_channel_key_lookup_tag(uint64_t handle,
+                                                        uint32_t payment_index,
+                                                        struct CurvyBytes *out);
 
 /**
- * Returns `[x, y]` as a JSON array of decimal strings.
+ * Writes the 8-byte lookup tags of up to `count` payment indexes from
+ * `first_index`, concatenated in index order; the window stops at index
+ * `UINT32_MAX`. Returns `InvalidArgument` when `count` is above 65536.
  * # Safety
- * `out` points to writable string-pointer storage. Free output with `curvy_string_free`.
+ * `out` points to writable `CurvyBytes`. Free output with `curvy_bytes_free`.
  */
-enum CurvyStatus curvy_scalar_signer_public_key(uint64_t handle, char **out);
+enum CurvyStatus curvy_mlkem1024_channel_key_lookup_tags(uint64_t handle,
+                                                         uint32_t first_index,
+                                                         uint32_t count,
+                                                         struct CurvyBytes *out);
 
 /**
- * Signs an unsigned decimal message below `2^256`, returning `[R8.x, R8.y, S]` as JSON.
+ * Builds the 24-byte tagged output at `payment_index` for a decimal `amount`
+ * below 2^96 and `token_id`. Writes it to `out_tagged_output` and its 32-byte
+ * note secret to `out_note_secret`.
  * # Safety
- * `message` is NUL-terminated UTF-8; `out` is writable string-pointer storage.
- * Free output with `curvy_string_free`.
+ * `amount` is NUL-terminated UTF-8; the outputs point to writable
+ * `CurvyBytes`. Free outputs with `curvy_bytes_free`.
  */
-enum CurvyStatus curvy_seed_signer_sign(uint64_t handle, const char *message, char **out);
+enum CurvyStatus curvy_mlkem1024_channel_key_send_tagged_output(uint64_t handle,
+                                                                uint32_t payment_index,
+                                                                const char *amount,
+                                                                uint32_t token_id,
+                                                                struct CurvyBytes *out_tagged_output,
+                                                                struct CurvyBytes *out_note_secret);
 
 /**
- * Signs a canonical decimal BN254 field message, returning `[R8.x, R8.y, S]` as JSON.
+ * Opens a 24-byte tagged output as the one at `payment_index`. Writes `[]`
+ * when its lookup tag is not that index's tag, else `[amount, tokenId,
+ * noteSecret]`.
  * # Safety
- * `message` is NUL-terminated UTF-8; `out` is writable string-pointer storage.
- * Free output with `curvy_string_free`.
+ * `tagged_output` is readable for `len` bytes; `out` points to writable
+ * string-pointer storage. Free output with `curvy_string_free`.
  */
-enum CurvyStatus curvy_scalar_signer_sign(uint64_t handle, const char *message, char **out);
+enum CurvyStatus curvy_mlkem1024_channel_key_open_tagged_output(uint64_t handle,
+                                                                uint32_t payment_index,
+                                                                const uint8_t *tagged_output,
+                                                                uintptr_t len,
+                                                                char **out);
 
 /**
- * Returns `[x, y]` for a raw 32-byte little-endian scalar, including zero.
+ * Builds a re-key at `payment_index`: that index's lookup tag, then an
+ * announcement to the recipient's 1568-byte view public key. `amounts` is a
+ * JSON array of decimal strings and `token_ids` holds one id per amount.
+ * Writes the re-key to `out_rekey`, the 32-byte note secret of each output,
+ * concatenated, to `out_note_secrets`, and the 32-byte channel key that
+ * replaces this one to `out_channel_key`.
  * # Safety
- * `scalar` is readable for `len` bytes; `out` is writable string-pointer storage.
- * Free output with `curvy_string_free`.
+ * `view_public_key` is readable for `view_public_key_len` bytes; `amounts` is
+ * NUL-terminated UTF-8; `token_ids` is readable for `token_ids_len` values;
+ * the outputs point to writable `CurvyBytes`. Free outputs with
+ * `curvy_bytes_free`.
  */
-enum CurvyStatus curvy_ephemeral_pub_key_bytes(const uint8_t *scalar, uintptr_t len, char **out);
+enum CurvyStatus curvy_mlkem1024_channel_key_send_rekey(uint64_t handle,
+                                                        uint32_t payment_index,
+                                                        const uint8_t *view_public_key,
+                                                        uintptr_t view_public_key_len,
+                                                        const char *amounts,
+                                                        const uint32_t *token_ids,
+                                                        uintptr_t token_ids_len,
+                                                        struct CurvyBytes *out_rekey,
+                                                        struct CurvyBytes *out_note_secrets,
+                                                        struct CurvyBytes *out_channel_key);
 
 /**
- * Selects client limits when false and batch-prover limits when true.
- *
+ * Opens a re-key as the one at `payment_index` with the recipient's view key
+ * handle. Writes `[]` when its lookup tag is not that index's tag or it is not
+ * addressed to the view key, else `[channelKey, amount, tokenId, noteSecret,
+ * …]`: the channel key that replaces this one, then three strings per output.
+ * Returns `InvalidArgument` when its length is not `1584 + 16·n`, n ≥ 1.
  * # Safety
- * `graph`/`len` must describe a readable region; `expected_sha256` must be a
- * NUL-terminated 64-character hex string.
+ * `rekey` is readable for `len` bytes; `out` points to writable string-pointer
+ * storage. Free output with `curvy_string_free`.
  */
-enum CurvyStatus curvy_witness_graph_new(const uint8_t *graph,
-                                         uintptr_t len,
-                                         const char *expected_sha256,
-                                         bool batch_profile,
-                                         uint64_t *out);
-
-enum CurvyStatus curvy_witness_graph_free(uint64_t handle);
-
-enum CurvyStatus curvy_witness_graph_assignment_size(uint64_t handle, uint32_t *out);
-
-/**
- * Evaluate the graph and return the assignment as a JSON array of decimal
- * strings.
- *
- * # Safety
- * `input_json` must be a NUL-terminated UTF-8 JSON string.
- */
-enum CurvyStatus curvy_witness_graph_calculate(uint64_t handle, const char *input_json, char **out);
-
-/**
- * Evaluate the graph and return concatenated canonical 32-byte big-endian
- * assignment field elements.
- *
- * # Safety
- * `input_json` must be a NUL-terminated UTF-8 JSON string.
- */
-enum CurvyStatus curvy_witness_graph_calculate_packed(uint64_t handle,
-                                                      const char *input_json,
-                                                      struct CurvyBytes *out);
-
-/**
- * # Safety
- * `zkey`/`len` must describe a readable region; `expected_sha256` must be a
- * NUL-terminated 64-character hex string.
- */
-enum CurvyStatus curvy_prover_new(const uint8_t *zkey,
-                                  uintptr_t len,
-                                  const char *expected_sha256,
-                                  uint64_t *out);
-
-enum CurvyStatus curvy_prover_free(uint64_t handle);
-
-enum CurvyStatus curvy_prover_num_constraints(uint64_t handle, uint32_t *out);
-
-enum CurvyStatus curvy_prover_num_public(uint64_t handle, uint32_t *out);
-
-/**
- * Prove from a serialised `.wtns` witness.
- *
- * # Safety
- * `wtns`/`len` must describe a readable region.
- */
-enum CurvyStatus curvy_prover_prove(uint64_t handle,
-                                    const uint8_t *wtns,
-                                    uintptr_t len,
-                                    char **out);
-
-/**
- * # Safety
- * Both buffer pointers must describe readable regions; both sha256 pointers
- * must be NUL-terminated 64-character hex strings.
- */
-enum CurvyStatus curvy_resident_prover_new(const uint8_t *zkey,
-                                           uintptr_t zkey_len,
-                                           const char *expected_zkey_sha256,
-                                           const uint8_t *graph,
-                                           uintptr_t graph_len,
-                                           const char *expected_graph_sha256,
-                                           uint64_t *out);
-
-enum CurvyStatus curvy_resident_prover_free(uint64_t handle);
-
-/**
- * Compile an authenticated witness graph to SAGE for resident proving.
- *
- * # Safety
- * Buffer pointers must describe readable regions; hashes must be NUL-terminated
- * hex strings. `out` must be writable. Client artifact limits apply.
- */
-enum CurvyStatus curvy_resident_prover_new_sage(const uint8_t *zkey,
-                                                uintptr_t zkey_len,
-                                                const char *expected_zkey_sha256,
-                                                const uint8_t *graph,
-                                                uintptr_t graph_len,
-                                                const char *expected_graph_sha256,
-                                                uint64_t *out);
-
-/**
- * Load a compiled SAGE cache pinned independently from its source graph.
- * The original graph file is unnecessary, but its trusted digest is required.
- *
- * # Safety
- * Buffer pointers must describe readable regions; all three hashes must be
- * NUL-terminated hex strings. `out` must be writable. Client limits apply.
- */
-enum CurvyStatus curvy_resident_prover_new_compiled_sage(const uint8_t *zkey,
-                                                         uintptr_t zkey_len,
-                                                         const char *expected_zkey_sha256,
-                                                         const uint8_t *program,
-                                                         uintptr_t program_len,
-                                                         const char *expected_program_sha256,
-                                                         const char *expected_graph_sha256,
-                                                         uint64_t *out);
-
-enum CurvyStatus curvy_resident_prover_num_constraints(uint64_t handle, uint32_t *out);
-
-enum CurvyStatus curvy_resident_prover_num_public(uint64_t handle, uint32_t *out);
-
-/**
- * Returns the stable developer-facing mode string (`resident`).
- *
- * # Safety
- * `out` must be writable and the returned string must be released with
- * `curvy_string_free`.
- */
-enum CurvyStatus curvy_resident_prover_mode(uint64_t handle, char **out);
-
-/**
- * Returns the architecture profile string (`HAWK`).
- *
- * # Safety
- * `out` must be writable and the returned string must be released with
- * `curvy_string_free`.
- */
-enum CurvyStatus curvy_resident_prover_profile(uint64_t handle, char **out);
-
-/**
- * Returns the SHA-256 of the loaded key's verifying key as 64 lowercase hex
- * characters. Compare it against the deployed verifier before submitting
- * proofs; the zkey digest pins the artifact, this pins the verifier.
- *
- * # Safety
- * `out` must be writable and the returned string must be released with
- * `curvy_string_free`.
- */
-enum CurvyStatus curvy_resident_prover_verifying_key_digest(uint64_t handle, char **out);
-
-/**
- * Calculates, proves, and self-verifies without exporting the witness.
- *
- * # Safety
- * `input_json` must be a NUL-terminated UTF-8 JSON string.
- */
-enum CurvyStatus curvy_resident_prover_prove(uint64_t handle, const char *input_json, char **out);
-
-uint32_t curvy_notes_tree_depth(void);
-
-uint32_t curvy_notes_tree_version(void);
-
-uint32_t curvy_notes_shard_height(void);
-
-uint32_t curvy_notes_shard_size(void);
-
-/**
- * Verifies a packed inclusion proof against a tree of the expected `depth`.
- *
- * Writes `1` only when `siblings` holds exactly `depth` packed fields and the
- * path from `leaf` at `index` reaches `root`. A proof for another depth,
- * including a truncated proof whose `leaf` is an internal node, writes `0`.
- *
- * # Safety
- * All buffer pointers must describe readable regions of the given lengths.
- */
-enum CurvyStatus curvy_verify_merkle_proof(uint32_t depth,
-                                           const uint8_t *leaf,
-                                           uintptr_t leaf_len,
-                                           uint32_t index,
-                                           const uint8_t *siblings,
-                                           uintptr_t siblings_len,
-                                           const uint8_t *root,
-                                           uintptr_t root_len,
-                                           int *out);
-
-enum CurvyStatus curvy_proof_free(uint64_t handle);
-
-enum CurvyStatus curvy_proof_index(uint64_t handle, uint32_t *out);
-
-enum CurvyStatus curvy_proof_leaf(uint64_t handle, struct CurvyBytes *out);
-
-enum CurvyStatus curvy_proof_root(uint64_t handle, struct CurvyBytes *out);
-
-enum CurvyStatus curvy_proof_siblings(uint64_t handle, struct CurvyBytes *out);
-
-enum CurvyStatus curvy_merkle_new(uint32_t depth, uint64_t *out);
-
-/**
- * # Safety
- * `packed_leaves`/`len` must describe a readable region.
- */
-enum CurvyStatus curvy_merkle_from_leaves(uint32_t depth,
-                                          const uint8_t *packed_leaves,
-                                          uintptr_t len,
-                                          uint64_t *out);
-
-enum CurvyStatus curvy_merkle_free(uint64_t handle);
-
-enum CurvyStatus curvy_merkle_depth(uint64_t handle, uint32_t *out);
-
-enum CurvyStatus curvy_merkle_leaf_count(uint64_t handle, uint32_t *out);
-
-enum CurvyStatus curvy_merkle_root(uint64_t handle, struct CurvyBytes *out);
-
-enum CurvyStatus curvy_merkle_leaves(uint64_t handle, struct CurvyBytes *out);
-
-/**
- * # Safety
- * `leaf`/`len` must describe a readable region.
- */
-enum CurvyStatus curvy_merkle_insert(uint64_t handle,
-                                     const uint8_t *leaf,
-                                     uintptr_t len,
-                                     uint32_t *out);
-
-/**
- * # Safety
- * `packed_leaves`/`len` must describe a readable region.
- */
-enum CurvyStatus curvy_merkle_insert_many(uint64_t handle,
-                                          const uint8_t *packed_leaves,
-                                          uintptr_t len);
-
-/**
- * Writes `-1` when the leaf is absent.
- *
- * # Safety
- * `leaf`/`len` must describe a readable region.
- */
-enum CurvyStatus curvy_merkle_get_index(uint64_t handle,
-                                        const uint8_t *leaf,
-                                        uintptr_t len,
-                                        int64_t *out);
-
-enum CurvyStatus curvy_merkle_truncate(uint64_t handle, uint32_t leaf_count);
-
-/**
- * Appends a pending batch and builds the calldata-bound pending-notes
- * circuit's input for it, as a JSON string array
- * `[circuitInputJson, newNotesRoot, newNoteIndex, commitment, y, x]`.
- * `circuitInputJson` is the witness input, `x` included; the other values are
- * decimal, and the last three are the proof's public signals in their order.
- * `commitPendingNotes` is sent the ids as passed here, without padding.
- *
- * Nothing changes unless every id is accepted: `batch_size` between 1 and
- * 4,096, at least one id, at most `batch_size`, none zero, none repeated, none
- * already in the tree. Those refusals return `InvalidArgument`; a full tree
- * returns `Error`.
- *
- * # Safety
- * `packed_note_ids`/`len` must describe a readable region of 32-byte fields.
- */
-enum CurvyStatus curvy_merkle_build_bound_pending_commitment(uint64_t handle,
-                                                             uint32_t batch_size,
-                                                             const uint8_t *packed_note_ids,
-                                                             uintptr_t len,
-                                                             char **out);
-
-/**
- * The calldata-bound circuit's `frontier` input for the next batch, packed
- * bottom to top: the left-hand node where the next free leaf's path turns
- * right, zero where it turns left. Fails when the tree is full.
- */
-enum CurvyStatus curvy_merkle_next_leaf_frontier(uint64_t handle, struct CurvyBytes *out);
-
-/**
- * # Safety
- * `leaf`/`len` must describe a readable region.
- */
-enum CurvyStatus curvy_merkle_proof(uint64_t handle,
-                                    const uint8_t *leaf,
-                                    uintptr_t len,
-                                    uint64_t *out);
-
-enum CurvyStatus curvy_merkle_proof_at(uint64_t handle, uint32_t index, uint64_t *out);
-
-enum CurvyStatus curvy_ordered_new(uint32_t depth, uint64_t *out);
-
-/**
- * # Safety
- * `packed_leaves`/`len` must describe a readable region.
- */
-enum CurvyStatus curvy_ordered_from_leaves(uint32_t depth,
-                                           const uint8_t *packed_leaves,
-                                           uintptr_t len,
-                                           uint64_t *out);
-
-enum CurvyStatus curvy_ordered_free(uint64_t handle);
-
-enum CurvyStatus curvy_ordered_depth(uint64_t handle, uint32_t *out);
-
-enum CurvyStatus curvy_ordered_leaf_count(uint64_t handle, uint32_t *out);
-
-enum CurvyStatus curvy_ordered_root(uint64_t handle, struct CurvyBytes *out);
-
-/**
- * # Safety
- * `leaf`/`len` must describe a readable region.
- */
-enum CurvyStatus curvy_ordered_insert(uint64_t handle,
-                                      const uint8_t *leaf,
-                                      uintptr_t len,
-                                      uint32_t *out);
-
-/**
- * # Safety
- * `packed_leaves`/`len` must describe a readable region.
- */
-enum CurvyStatus curvy_ordered_insert_many(uint64_t handle,
-                                           const uint8_t *packed_leaves,
-                                           uintptr_t len);
-
-enum CurvyStatus curvy_ordered_proof_at(uint64_t handle, uint32_t index, uint64_t *out);
-
-enum CurvyStatus curvy_sharded_new(uint32_t depth, uint32_t shard_height, uint64_t *out);
-
-/**
- * # Safety
- * `snapshot`/`len` must describe a readable region.
- */
-enum CurvyStatus curvy_sharded_restore(const uint8_t *snapshot, uintptr_t len, uint64_t *out);
-
-/**
- * # Safety
- * Both buffer pointers must describe readable regions of the given lengths.
- */
-enum CurvyStatus curvy_sharded_restore_parts(uint32_t depth,
-                                             uint32_t shard_height,
-                                             const uint8_t *completed_roots,
-                                             uintptr_t completed_roots_len,
-                                             const uint8_t *live_leaves,
-                                             uintptr_t live_leaves_len,
-                                             uint64_t *out);
-
-enum CurvyStatus curvy_sharded_free(uint64_t handle);
-
-enum CurvyStatus curvy_sharded_depth(uint64_t handle, uint32_t *out);
-
-enum CurvyStatus curvy_sharded_leaf_count(uint64_t handle, uint32_t *out);
-
-enum CurvyStatus curvy_sharded_shard_height(uint64_t handle, uint32_t *out);
-
-enum CurvyStatus curvy_sharded_shard_size(uint64_t handle, uint32_t *out);
-
-enum CurvyStatus curvy_sharded_completed_shard_count(uint64_t handle, uint32_t *out);
-
-enum CurvyStatus curvy_sharded_owned_note_count(uint64_t handle, uint32_t *out);
-
-enum CurvyStatus curvy_sharded_root(uint64_t handle, struct CurvyBytes *out);
-
-enum CurvyStatus curvy_sharded_snapshot(uint64_t handle, struct CurvyBytes *out);
-
-enum CurvyStatus curvy_sharded_completed_shard_roots(uint64_t handle, struct CurvyBytes *out);
-
-enum CurvyStatus curvy_sharded_completed_shard_root(uint64_t handle,
-                                                    uint32_t shard_index,
-                                                    struct CurvyBytes *out);
-
-enum CurvyStatus curvy_sharded_live_leaves(uint64_t handle, struct CurvyBytes *out);
-
-/**
- * # Safety
- * `note_id`/`len` must describe a readable region.
- */
-enum CurvyStatus curvy_sharded_append(uint64_t handle, const uint8_t *note_id, uintptr_t len);
-
-/**
- * # Safety
- * `packed_note_ids`/`len` must describe a readable region.
- */
-enum CurvyStatus curvy_sharded_append_many(uint64_t handle,
-                                           const uint8_t *packed_note_ids,
-                                           uintptr_t len);
-
-/**
- * # Safety
- * `note_id`/`len` must describe a readable region.
- */
-enum CurvyStatus curvy_sharded_mark_owned(uint64_t handle,
-                                          const uint8_t *note_id,
-                                          uintptr_t len,
-                                          uint32_t leaf_index);
-
-/**
- * # Safety
- * `note_id`/`len` must describe a readable region.
- */
-enum CurvyStatus curvy_sharded_unmark_owned(uint64_t handle,
-                                            const uint8_t *note_id,
-                                            uintptr_t len,
-                                            int *out);
-
-/**
- * # Safety
- * Both buffer pointers must describe readable regions of the given lengths.
- */
-enum CurvyStatus curvy_sharded_adopt_frozen_witness(uint64_t handle,
-                                                    const uint8_t *note_id,
-                                                    uintptr_t note_id_len,
-                                                    uint32_t leaf_index,
-                                                    const uint8_t *siblings,
-                                                    uintptr_t siblings_len);
-
-enum CurvyStatus curvy_sharded_rewind_live_to(uint64_t handle,
-                                              uint32_t leaf_count,
-                                              struct CurvyBytes *out);
-
-/**
- * # Safety
- * `note_id`/`len` must describe a readable region.
- */
-enum CurvyStatus curvy_sharded_witness(uint64_t handle,
-                                       const uint8_t *note_id,
-                                       uintptr_t len,
-                                       uint64_t *out);
-
-enum CurvyStatus curvy_sharded_owned_notes(uint64_t handle, struct CurvyBytes *out);
-
-enum CurvyStatus curvy_sharded_drain_dirty_owned_notes(uint64_t handle, struct CurvyBytes *out);
-
-enum CurvyStatus curvy_frontier_new(uint32_t depth, uint32_t shard_height, uint64_t *out);
-
-enum CurvyStatus curvy_frontier_production(uint64_t *out);
-
-/**
- * # Safety
- * `snapshot`/`len` must describe a readable region.
- */
-enum CurvyStatus curvy_frontier_restore(const uint8_t *snapshot, uintptr_t len, uint64_t *out);
-
-enum CurvyStatus curvy_frontier_free(uint64_t handle);
-
-enum CurvyStatus curvy_frontier_depth(uint64_t handle, uint32_t *out);
-
-enum CurvyStatus curvy_frontier_leaf_count(uint64_t handle, uint32_t *out);
-
-enum CurvyStatus curvy_frontier_shard_count(uint64_t handle, uint32_t *out);
-
-enum CurvyStatus curvy_frontier_shard_height(uint64_t handle, uint32_t *out);
-
-enum CurvyStatus curvy_frontier_shard_size(uint64_t handle, uint32_t *out);
-
-enum CurvyStatus curvy_frontier_root(uint64_t handle, struct CurvyBytes *out);
-
-enum CurvyStatus curvy_frontier_snapshot(uint64_t handle, struct CurvyBytes *out);
-
-/**
- * One append, packed as
- * `[u32 leafIndex][u8 hasCompletedShard][u32 shardIndex][32B shardRoot]`.
- *
- * # Safety
- * `leaf`/`len` must describe a readable region.
- */
-enum CurvyStatus curvy_frontier_append(uint64_t handle,
-                                       const uint8_t *leaf,
-                                       uintptr_t len,
-                                       struct CurvyBytes *out);
-
-/**
- * Bulk append; returns the completed shards as
- * `[u32 count]` then per shard `[u32 shardIndex][32B root]`.
- *
- * # Safety
- * `packed_leaves`/`len` must describe a readable region.
- */
-enum CurvyStatus curvy_frontier_append_many(uint64_t handle,
-                                            const uint8_t *packed_leaves,
-                                            uintptr_t len,
-                                            struct CurvyBytes *out);
-
-/**
- * See [`curvy_merkle_build_bound_pending_commitment`]. A frontier keeps no
- * leaves, so it cannot refuse an id that is already in the tree.
- *
- * # Safety
- * `packed_note_ids`/`len` must describe a readable region of 32-byte fields.
- */
-enum CurvyStatus curvy_frontier_build_bound_pending_commitment(uint64_t handle,
-                                                               uint32_t batch_size,
-                                                               const uint8_t *packed_note_ids,
-                                                               uintptr_t len,
-                                                               char **out);
-
-/**
- * See [`curvy_merkle_next_leaf_frontier`].
- */
-enum CurvyStatus curvy_frontier_next_leaf_frontier(uint64_t handle, struct CurvyBytes *out);
+enum CurvyStatus curvy_mlkem1024_channel_key_open_rekey(uint64_t handle,
+                                                        uint64_t view_key,
+                                                        uint32_t payment_index,
+                                                        const uint8_t *rekey,
+                                                        uintptr_t len,
+                                                        char **out);
 
 #ifdef __cplusplus
 }  // extern "C"

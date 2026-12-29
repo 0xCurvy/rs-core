@@ -33,6 +33,17 @@ leakage = ["mlkem-fast-scan"]
 # filter and full decapsulation only when an announcement's scan tag matches.
 # Not a FIPS 203 algorithm; view keys start in `ScanMode::Conformant`.
 mlkem-fast-scan = ["dep:module-lattice", "dep:hybrid-array"]
+# Jubjub, the twisted Edwards curve over the BLS12-381 scalar field
+# (`curvy_core::jubjub`).
+jubjub = ["dep:ark-ed-on-bls12-381", "dep:blake2"]
+# Poseidon over the BLS12-381 scalar field (`curvy_core::poseidon_bls12_381`),
+# and `curvy_core::bls12_381` with its field, note, tree, calldata, pending-notes,
+# stealth and cipher items.
+poseidon-bls12-381 = ["dep:ark-bls12-381", "dep:ark-ed-on-bls12-381", "dep:blake2"]
+# The whole BLS12-381 protocol: `poseidon-bls12-381` and `jubjub`, which add
+# `curvy_core::bls12_381::eddsa` and the aggregation and withdrawal builders of
+# `curvy_core::bls12_381::witness`.
+bls12-381 = ["jubjub", "poseidon-bls12-381"]
 
 [dependencies]
 crypto-bigint.workspace = true
@@ -40,10 +51,13 @@ aes.workspace = true
 aes-kw.workspace = true
 bip39.workspace = true
 rayon = { workspace = true, optional = true }
+ark-bls12-381 = { workspace = true, optional = true, features = ["curve"] }
 ark-bn254 = { workspace = true, features = ["curve"] }
 ark-ec.workspace = true
+ark-ed-on-bls12-381 = { workspace = true, optional = true }
 ark-ff.workspace = true
 ark-secp256k1.workspace = true
+blake2 = { workspace = true, optional = true }
 getrandom.workspace = true
 ctr.workspace = true
 hkdf.workspace = true

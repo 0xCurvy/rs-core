@@ -4,5 +4,5 @@
 # the SHA-256 of ir-builder/Cargo.lock at that commit. Together they fix the builder
 # and every dependency it compiles, circom's crates included. Bump both together.
 git=https://github.com/0xCurvy/circom-witness-rs
-rev=9fe1e5fa84f76e4d1ea2a97e0f49ce1152db162f
-lock_sha256=646f5dc0ce3c860e72e557baa71b238a6cfcc7fab4134126462901102fe5434a
+rev=0b19bb8fccc3a2b13aa65f3bd8c84c09b9792b70
+lock_sha256=b57cf7ce57dd7b58adf504f76020c40e732fb8c5278d1ac48dbec8ecc6c49d75

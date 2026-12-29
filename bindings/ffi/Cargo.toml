@@ -20,11 +20,15 @@ poseidon-optimized = ["curvy-core/poseidon-optimized"]
 
 [dependencies]
 zeroize.workspace = true
-curvy-core = { version = "=0.1.5", path = "../../crates/core", features = ["mlkem-fast-scan"] }
-curvy-witness = { version = "=0.1.5", path = "../../crates/witness", features = ["sage"] }
-curvy-prover = { version = "=0.1.5", path = "../../crates/prover", default-features = false, features = ["std", "sage"] }
+ark-bn254 = { workspace = true, features = ["curve"] }
+curvy-core = { version = "=0.1.5", path = "../../crates/core", features = ["mlkem-fast-scan", "bls12-381"] }
+curvy-witness = { version = "=0.1.5", path = "../../crates/witness", features = ["sage", "bls12-381"] }
+curvy-prover = { version = "=0.1.5", path = "../../crates/prover", default-features = false, features = ["std", "sage", "bls12-381"] }
 serde_json.workspace = true
 
 [dev-dependencies]
+# The proof tests verify proofs against the snarkjs verification key.
+ark-bls12-381 = { workspace = true, features = ["curve"] }
+ark-groth16.workspace = true
 # Boundary tests author witness-graph headers, which are self-authenticating.
 sha2.workspace = true

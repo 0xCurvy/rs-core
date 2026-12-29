@@ -1,4 +1,5 @@
 #![cfg(any(feature = "zkey-manifest", feature = "sage", feature = "scratch"))]
+#![allow(deprecated)]
 
 mod common;
 use common::{digest, multiplier_graph};

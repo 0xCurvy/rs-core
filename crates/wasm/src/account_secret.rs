@@ -221,6 +221,15 @@ impl WasmAccountSecret {
         ))
     }
 
+    /// The account's 32-byte spend secret, big-endian with the first two
+    /// bytes zero. It spends every note the account owns: erase the returned
+    /// array (`fill(0)`) after use. `SpendSecret.fromAccountSecret` keeps it
+    /// in WebAssembly memory instead.
+    #[wasm_bindgen(js_name = spendSecret)]
+    pub fn spend_secret(&self) -> js_sys::Uint8Array {
+        js_sys::Uint8Array::from(&self.secret.spend_secret()[..])
+    }
+
     /// Returns the secret bytes for a device copy. Erase the returned
     /// array (`fill(0)`) once it is stored.
     #[wasm_bindgen(js_name = exportForDeviceCopy)]

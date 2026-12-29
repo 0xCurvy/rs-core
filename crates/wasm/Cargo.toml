@@ -14,6 +14,7 @@ readme = "README.md"
 documentation = "https://docs.rs/curvy-wasm"
 
 [package.metadata.docs.rs]
+all-features = true
 targets = []
 rustdoc-args = ["-D", "warnings"]
 
@@ -26,6 +27,9 @@ poseidon-optimized = ["curvy-core/poseidon-optimized"]
 # Rayon-threaded scan and bulk Merkle construction for cross-origin-isolated
 # pages. Needs `scripts/build.sh wasm-web-threads`; plain builds ignore it.
 wasm-threads = ["curvy-core/parallel", "dep:wasm-bindgen-rayon"]
+# The BLS12-381 exports (`bls12381*` functions and `Bls12381*` classes). Off by
+# default: it adds the BLS12-381 Poseidon tables to the module.
+bls12-381 = ["curvy-core/bls12-381"]
 
 [dependencies]
 js-sys = "=0.3.103"

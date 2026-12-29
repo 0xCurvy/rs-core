@@ -6,6 +6,7 @@
 //! ```
 //!
 //! Inputs come from the committed corpus; outputs are recomputed by Rust.
+#![allow(deprecated)]
 
 use std::collections::BTreeMap;
 use std::str::FromStr;

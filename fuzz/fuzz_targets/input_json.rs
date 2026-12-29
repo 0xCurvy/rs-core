@@ -1,4 +1,5 @@
 #![no_main]
+#![allow(deprecated)]
 use std::sync::LazyLock;
 use curvy_witness::{WitnessError, WitnessGraph, wire};
 use libfuzzer_sys::fuzz_target;

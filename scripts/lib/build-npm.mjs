@@ -6,7 +6,12 @@
 // (`scripts/build.sh wasm-web` + `wasm-web-threads`) so the TypeScript SDK can
 // depend on a version, not a working copy.
 //
-// Usage: node scripts/lib/build-npm.mjs [--out <dir>] [--pack]
+// Usage: node scripts/lib/build-npm.mjs [--out <dir>] [--pack] [--pack-dir <dir>]
+//
+// `--out` is where the package is assembled (default dist/npm) and `--pack-dir`
+// where `--pack` writes the tarball (default the repository root). The wasm-bindgen
+// output is read from CURVY_WASM_OUT_DIR (default crates), the package root
+// scripts/lib/build-wasm.sh writes to.
 //
 // The generated package ships the wasm-bindgen output UNMODIFIED. Its
 // `new URL('curvy_wasm_bg.wasm', import.meta.url)` and the Rayon helper's
@@ -31,6 +36,12 @@ if (outIndex !== -1 && (!args[outIndex + 1] || args[outIndex + 1].startsWith("--
 const destination = resolve(repoRoot, outIndex === -1 ? "dist/npm" : args[outIndex + 1]);
 validateOutput(destination, repoRoot);
 const shouldPack = args.includes("--pack");
+const packIndex = args.indexOf("--pack-dir");
+if (packIndex !== -1 && (!args[packIndex + 1] || args[packIndex + 1].startsWith("--"))) {
+  throw new Error("--pack-dir requires a directory");
+}
+const packDestination = resolve(repoRoot, packIndex === -1 ? "." : args[packIndex + 1]);
+const packageRoot = process.env.CURVY_WASM_OUT_DIR || "crates";
 
 const PACKAGE_NAME = "@0xcurvy/rs-core-wasm";
 
@@ -38,12 +49,12 @@ const PACKAGE_NAME = "@0xcurvy/rs-core-wasm";
 // same commit - a single tarball makes version skew structurally impossible
 // instead of something a manifest has to assert.
 const ENTRIES = [
-  { subpath: "core", source: "crates/wasm/pkg-web", module: "curvy_wasm", threaded: false },
-  { subpath: "core-threads", source: "crates/wasm/pkg-web-threads", module: "curvy_wasm", threaded: true },
-  { subpath: "prover", source: "crates/prover/pkg-web", module: "curvy_prover", threaded: false },
+  { subpath: "core", source: `${packageRoot}/wasm/pkg-web`, module: "curvy_wasm", threaded: false },
+  { subpath: "core-threads", source: `${packageRoot}/wasm/pkg-web-threads`, module: "curvy_wasm", threaded: true },
+  { subpath: "prover", source: `${packageRoot}/prover/pkg-web`, module: "curvy_prover", threaded: false },
   {
     subpath: "prover-threads",
-    source: "crates/prover/pkg-web-threads",
+    source: `${packageRoot}/prover/pkg-web-threads`,
     module: "curvy_prover",
     threaded: true,
   },
@@ -57,16 +68,49 @@ function workspaceVersion() {
   return version;
 }
 
+// The prover classes every shipped prover entry declares: the BN254 classes
+// and the BLS12-381 classes (scripts/build.sh npm-web and npm-web-threads pass
+// --sparrow and --bls12-381).
+const PROVER_CLASSES = [
+  "WasmWitnessGraph", "WasmProver", "WasmResidentProver", "WasmStreamingProver",
+  "WasmBls12381WitnessGraph", "WasmBls12381Prover", "WasmBls12381ResidentProver", "WasmBls12381StreamingProver",
+];
+
+// The BLS12-381 exports every shipped core entry declares: the `bls12381*`
+// functions and `Bls12381*` classes of crates/wasm/bls12-381-exports.json
+// (scripts/build.sh npm-web and npm-web-threads pass --bls12-381).
+const CORE_BLS12_381_EXPORTS = (() => {
+  const list = JSON.parse(readFileSync(join(repoRoot, "crates/wasm/bls12-381-exports.json"), "utf8"));
+  return [...Object.values(list.counterparts), ...list.onlyBls12381];
+})();
+
 function assertBuilt({ subpath, source, module, threaded }) {
-  const sourceDir = join(repoRoot, source);
+  const sourceDir = resolve(repoRoot, source);
   let present;
   try {
     present = readdirSync(sourceDir);
   } catch {
-    throw new Error(`${source} is missing - run scripts/build.sh wasm-web and wasm-web-threads first`);
+    throw new Error(`${source} is missing - run scripts/build.sh npm-web and npm-web-threads first`);
   }
   for (const required of [`${module}.js`, `${module}.d.ts`, `${module}_bg.wasm`]) {
     if (!present.includes(required)) throw new Error(`${source}/${required} is missing`);
+  }
+  if (module === "curvy_prover") {
+    const declarations = readFileSync(join(sourceDir, `${module}.d.ts`), "utf8");
+    for (const name of PROVER_CLASSES) {
+      if (!declarations.includes(`export class ${name} `)) {
+        throw new Error(`${source}/${module}.d.ts does not declare ${name} - build it with scripts/build.sh npm-web and npm-web-threads`);
+      }
+    }
+  }
+  if (module === "curvy_wasm") {
+    const declarations = readFileSync(join(sourceDir, `${module}.d.ts`), "utf8");
+    for (const name of CORE_BLS12_381_EXPORTS) {
+      const declaration = name.startsWith("Bls12381") ? `export class ${name} ` : `export function ${name}(`;
+      if (!declarations.includes(declaration)) {
+        throw new Error(`${source}/${module}.d.ts does not declare ${name} - build it with scripts/build.sh npm-web and npm-web-threads`);
+      }
+    }
   }
   // scripts/lib/build-wasm.sh remaps the build machine's paths out of the module.
   const wasm = readFileSync(join(sourceDir, `${module}_bg.wasm`));
@@ -159,7 +203,7 @@ writeFileSync(
       repository: { type: "git", url: "git+https://github.com/0xCurvy/rs-core.git" },
       homepage: "https://github.com/0xCurvy/rs-core",
       bugs: { url: "https://github.com/0xCurvy/rs-core/issues" },
-      keywords: ["curvy", "wasm", "webassembly", "zero-knowledge", "groth16", "babyjubjub", "poseidon"],
+      keywords: ["curvy", "wasm", "webassembly", "zero-knowledge", "groth16", "bls12-381", "babyjubjub", "poseidon"],
       type: "module",
       sideEffects: ["./*/snippets/**"],
       publishConfig: { access: "public", provenance: true },
@@ -183,6 +227,7 @@ publishOutput(outDir, destination, repoRoot);
   rmSync(outDir, { recursive: true, force: true });
 }
 if (shouldPack) {
-  execFileSync("npm", ["pack", "--ignore-scripts", "--pack-destination", repoRoot], { cwd: destination, stdio: "inherit" });
+  mkdirSync(packDestination, { recursive: true });
+  execFileSync("npm", ["pack", "--ignore-scripts", "--pack-destination", packDestination], { cwd: destination, stdio: "inherit" });
 }
 console.log(`assembled ${PACKAGE_NAME}@${version} in ${destination}`);

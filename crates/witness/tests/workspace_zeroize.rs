@@ -9,6 +9,7 @@
 //! the workspace's retained buffers, and every byte of them must be zero.
 //!
 //! Keep this binary to one `#[test]`: it briefly replaces the global panic hook.
+#![allow(deprecated)]
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;

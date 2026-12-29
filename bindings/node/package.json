@@ -18,6 +18,7 @@
     "napi-rs",
     "groth16",
     "zero-knowledge",
+    "bls12-381",
     "bn254"
   ],
   "main": "index.js",

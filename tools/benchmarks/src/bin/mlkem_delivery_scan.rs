@@ -4,7 +4,7 @@
 //! Prints one line per operation (median of the runs, in microseconds per
 //! operation) and a JSON summary on the last line.
 //!
-//! Run: cargo run --release -p curvy-benchmarks --bin mlkem_delivery_scan [runs] [page]
+//! Run: `cargo run --release -p curvy-benchmarks --bin mlkem_delivery_scan [runs] [page]`
 
 use std::hint::black_box;
 use std::time::Instant;
