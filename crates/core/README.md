@@ -77,6 +77,37 @@ assert_eq!(*restored.mlkem1024_view_key_seed(0), *view_key_seed);
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
+## ML-KEM-1024 note delivery
+
+`mlkem_delivery` sends notes and portal records to a recipient's ML-KEM-1024
+view key. `MlKem1024ViewKey` holds the decapsulation key with its expanded
+matrix and is erased on drop; `MlKem1024ViewPublicKey` is the 1568-byte key
+payers send to.
+
+```rust
+use curvy_core::account_secret::AccountSecret;
+use curvy_core::mlkem_delivery::{MlKem1024ViewKey, PaymentOutput, send_payment};
+
+let (secret, _origin) = AccountSecret::generate()?;
+let view_key = MlKem1024ViewKey::from_account_secret(&secret, 0);
+
+let outputs = [PaymentOutput { amount: 1_000_000, token_id: 1 }];
+let sent = send_payment(view_key.view_public_key(), &outputs)?;
+
+let received = view_key
+    .scan_announcement(&sent.announcement)?
+    .expect("addressed to this view key");
+assert_eq!(received.outputs[0].amount, 1_000_000);
+assert_eq!(*received.outputs[0].note_secret, *sent.note_secrets[0]);
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+A scan result is a candidate: recompute the note id from note secret, amount
+and token id and compare it with the note id on chain. Scan on the user's own
+device, and let nothing observable outside the device depend on a single
+announcement before its note is confirmed. The module docs give the wire
+formats and every derivation.
+
 ## Features
 
 The optional `parallel` feature uses Rayon for stealth scans and bulk
@@ -96,6 +127,12 @@ sparse partial-round matrices; outputs and API are identical. Its tables are aut
 decoded per arity on first use, which takes tens of microseconds. Set
 `default-features = false` to use the reference schedule and a smaller
 browser artifact.
+
+The `mlkem-fast-scan` feature adds `ScanMode` and
+`MlKem1024ViewKey::set_scan_mode`. `ScanMode::Fast` runs a constant-time
+K-PKE.Decrypt and `G` on every announcement and full decapsulation only when the
+scan tag matches; both modes accept the same announcements. Fast mode is not a
+FIPS 203 algorithm.
 
 See the [workspace guide](https://github.com/0xCurvy/rs-core#readme) for native
 and WASM build targets.

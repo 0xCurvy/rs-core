@@ -11,6 +11,10 @@ ignore = [
   # `derivative` is an unmaintained proc-macro pulled by Arkworks 0.6 through
   # ark-crypto-primitives. It is build-time-only and has no fixed release yet.
   "RUSTSEC-2024-0388",
+  # `proc-macro-error2` is an unmaintained proc-macro pulled by libcrux's
+  # `hax-lib-macros`, a dependency only under `cfg(hax)` (libcrux's proof
+  # extraction). No curvy build compiles it.
+  "RUSTSEC-2026-0173",
 ]
 
 [bans]
