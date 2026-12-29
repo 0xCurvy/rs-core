@@ -156,18 +156,18 @@ ML-KEM-1024 view key and finds them again with the view key.
 | Build the view key from a seed | `MlKem1024ViewKey::from_view_key_seed` | `MlKem1024ViewKey.fromViewKeySeed` | `curvy_mlkem1024_view_key_from_view_key_seed` |
 | Build the view key from an account secret | `MlKem1024ViewKey::from_account_secret` | `MlKem1024ViewKey.fromAccountSecret` | `curvy_mlkem1024_view_key_from_account_secret` |
 | Publish the view public key | `view_public_key` | `viewPublicKey` | `curvy_mlkem1024_view_key_view_public_key` |
-| Pay notes to a view public key | `send_payment` | `mlkem1024SendPayment` | `curvy_mlkem1024_send_payment` |
+| Pay a note to a view public key | `send_payment` | `mlkem1024SendPayment` | `curvy_mlkem1024_send_payment` |
 | Create a portal record | `send_portal_record` | `mlkem1024SendPortalRecord` | `curvy_mlkem1024_send_portal_record` |
 | Scan announcements | `scan_announcement`, `scan_announcements` | `scanAnnouncement`, `scanAnnouncements` | `curvy_mlkem1024_view_key_scan_announcement(s)` |
 | Scan portal records | `scan_portal_record`, `scan_portal_records` | `scanPortalRecord`, `scanPortalRecords` | `curvy_mlkem1024_view_key_scan_portal_record(s)` |
 | Choose the scan mode | `set_scan_mode` | `setScanMode` | `curvy_mlkem1024_view_key_set_scan_mode` |
 
-- An announcement is `kem_ciphertext (1568 B) ‖ scan_tag (8 B) ‖ outputs`, one
-  16-byte output per note: amount (below 2^96) and a 4-byte token id,
-  encrypted. A portal record is the first 1576 bytes alone.
-- A scan returns the outputs with their note secrets, or the portal owner
-  blinding. Both are 32-byte big-endian values: a note secret is 240 bits (its
-  first two bytes are zero), a portal owner blinding 254 bits.
+- An announcement carries one note in 1592 bytes: `kem_ciphertext (1568) ‖
+  scan_tag (8) ‖ output (16)`. The output is the encrypted amount (1 to
+  2^96 - 1) and 4-byte token id. A portal record is the first 1576 bytes alone.
+- A scan returns the output with its note secret and the payment secret, or the
+  portal owner blinding. Note secrets and blindings are 32 big-endian bytes,
+  254-bit values. A record of any other length is passed over without an error.
 - A scan result is a candidate: recompute the note id from note secret, amount
   and token id and compare it with the note id on chain before using it.
 - Scan on the user's own device. Let nothing observable outside the device
@@ -182,25 +182,37 @@ ML-KEM-1024 view key and finds them again with the view key.
   except the payment secret, an SP 800-56C one-step SHA3-256 derivation. See the
   `mlkem_delivery` module docs for every construction.
 
-### Channels
+### Short records
 
-An announcement opens a channel; later payments to the same recipient are
-24-byte tagged outputs it finds by lookup tag instead of scanning.
+A note whose recipient already shares a key with the payer gets a 24-byte record,
+`tag (8) ‖ output (16)`, for its note slot 0 to 3.
+
+| Records of | Rust | JavaScript | C |
+|---|---|---|---|
+| the spender's own notes in a spend | `MlKem1024ViewKey::self_records` | `selfRecords` | `curvy_mlkem1024_view_key_self_records` |
+| notes for whoever opens the announcement in slot 3 | `PaymentSecret::linked_records` | `MlKem1024ShortRecords.linked` | `curvy_mlkem1024_short_records_linked` |
+| a session, from cycle 2 | `SessionKey::records` | `MlKem1024ShortRecords.session` | `curvy_mlkem1024_short_records_session` |
+
+- To make one: take the slot's `note_secret`, compute the note id, then `seal`.
+- To find the account's own: compare the start of each 24-byte record with
+  `self_record_tags` of the spend's chain id, pool and first nullifier, then
+  `open`. An opened output is a candidate: confirm its note id.
+- `PaymentSecret::session_key` gives a session's key, for storage.
+
+### Address records
+
+`bls12_381::delivery::AddressRecord` is what an account publishes to be paid, 1606
+bytes: `0x01 ‖ features (1) ‖ key version (4) ‖ pkHash (32) ‖ view public key`.
 
 | Step | Rust | JavaScript | C |
 |---|---|---|---|
-| Get the channel key | `SentPayment::channel_key`, `ReceivedPayment::channel_key` | `channelKey` of `mlkem1024SendPayment` and scans | `out_channel_key`, first entry of a scan match |
-| Hold a channel key | `ChannelKey::from_bytes` | `MlKem1024ChannelKey.fromBytes` | `curvy_mlkem1024_channel_key_from_bytes` |
-| Expected lookup tags | `lookup_tag`, `lookup_tags` | `lookupTag`, `lookupTags` | `curvy_mlkem1024_channel_key_lookup_tag(s)` |
-| Pay on a channel | `send_tagged_output` | `sendTaggedOutput` | `curvy_mlkem1024_channel_key_send_tagged_output` |
-| Open a tagged output | `open_tagged_output` | `openTaggedOutput` | `curvy_mlkem1024_channel_key_open_tagged_output` |
-| Re-key | `send_rekey`, `open_rekey` | `sendRekey`, `openRekey` | `curvy_mlkem1024_channel_key_send_rekey`, `_open_rekey` |
-| Self channel | `MlKem1024ViewKey::self_channel_key` | `selfChannelKey` | `curvy_mlkem1024_view_key_self_channel_key` |
+| Build | `AddressRecord::new`, `to_bytes` | `bls12381EncodeAddressRecord` | `curvy_bls12_381_encode_address_record` |
+| Read and check | `AddressRecord::from_bytes` | `bls12381DecodeAddressRecord` | `curvy_bls12_381_decode_address_record` |
+| The code two people compare | `code` | `code` of the read record | last entry of the read record |
+| The word a proof binds a record with | `delivery_word` | `bls12381DeliveryWord` | `curvy_bls12_381_delivery_word` |
 
-- Each tagged output takes one payment index, counted from 0, and the payer uses
-  each index once. A re-key replaces the channel key on both sides; the next
-  tagged output uses index 0 of the new key. The caller decides when to re-key.
-- Opened tagged outputs and re-keys are candidates: confirm the note id on chain.
+Another version or length, a `pkHash` that is 0 or not canonical, and an invalid
+view public key are refused. A payer ignores features it does not know.
 
 ## Hash note ownership
 

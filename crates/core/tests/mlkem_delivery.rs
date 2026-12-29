@@ -5,9 +5,10 @@
 
 use curvy_core::account_secret::AccountSecret;
 use curvy_core::mlkem_delivery::{
-    InvalidAnnouncementLength, InvalidViewPublicKey, KEM_CIPHERTEXT_LEN, MAX_AMOUNT,
-    MIN_ANNOUNCEMENT_LEN, MlKem1024ViewKey, MlKem1024ViewPublicKey, OUTPUT_LEN, PORTAL_RECORD_LEN,
-    PaymentOutput, ReceivedPayment, SendError, VIEW_PUBLIC_KEY_LEN, send_payment,
+    ANNOUNCEMENT_LEN, FIRST_SHORT_CYCLE, InvalidAmount, InvalidViewPublicKey, KEM_CIPHERTEXT_LEN,
+    MAX_AMOUNT, MlKem1024ViewKey, MlKem1024ViewPublicKey, NoteSlot, PORTAL_RECORD_LEN,
+    PaymentOutput, PaymentSecret, ReceivedOutput, SHORT_RECORD_LEN, SendError, SessionKey,
+    ShortRecords, SpendContext, VIEW_PUBLIC_KEY_LEN, amount_from_dec, send_payment,
     send_portal_record,
 };
 use serde_json::Value;
@@ -47,30 +48,17 @@ fn index(value: &Value) -> usize {
     value.as_u64().unwrap() as usize
 }
 
-fn expected_outputs(outputs: &Value) -> Vec<(u128, u32, Option<String>)> {
-    outputs
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|o| {
-            (
-                o["amount"].as_str().unwrap().parse().unwrap(),
-                o["tokenId"].as_u64().unwrap() as u32,
-                o["noteSecret"].as_str().map(str::to_owned),
-            )
-        })
-        .collect()
-}
-
-fn assert_opened(payment: &ReceivedPayment, expected: &[(u128, u32, Option<String>)]) {
-    assert_eq!(payment.outputs.len(), expected.len());
-    for (output, (amount, token_id, note_secret)) in payment.outputs.iter().zip(expected) {
-        assert_eq!(output.amount, *amount);
-        assert_eq!(output.token_id, *token_id);
-        assert_eq!(output.note_secret[..2], [0, 0]);
-        if let Some(note_secret) = note_secret {
-            assert_eq!(hex(&output.note_secret[..]), *note_secret);
-        }
+fn assert_opened(output: &ReceivedOutput, expected: &Value) {
+    assert_eq!(
+        output.amount.to_string(),
+        expected["amount"].as_str().unwrap()
+    );
+    assert_eq!(
+        u64::from(output.token_id),
+        expected["tokenId"].as_u64().unwrap()
+    );
+    if let Some(note_secret) = expected["noteSecret"].as_str() {
+        assert_eq!(hex(&output.note_secret[..]), note_secret);
     }
 }
 
@@ -122,11 +110,13 @@ fn payments_open_for_their_recipient_only() {
         let recipient = index(&payment["recipient"]);
         let announcement = unhex(payment["announcement"].as_str().unwrap());
         for (scanner, key) in keys.iter().enumerate() {
-            let scanned = key.scan_announcement(&announcement).unwrap();
+            let scanned = key.scan_announcement(&announcement);
             if scanner == recipient {
-                assert_opened(
-                    &scanned.expect("addressed to this key"),
-                    &expected_outputs(&payment["outputs"]),
+                let scanned = scanned.expect("addressed to this key");
+                assert_opened(&scanned.output, &payment["output"]);
+                assert_eq!(
+                    hex(&scanned.payment_secret.to_bytes()[..]),
+                    payment["paymentSecret"].as_str().unwrap()
                 );
             } else {
                 assert!(
@@ -168,7 +158,7 @@ fn rejected_vectors_scan_to_nothing() {
         let announcement = unhex(case["announcement"].as_str().unwrap());
         assert_eq!(
             keys[index(&case["scanner"])].scan_announcement(&announcement),
-            Ok(None),
+            None,
             "{}",
             case["case"]
         );
@@ -193,9 +183,8 @@ fn an_altered_output_opens_to_a_different_amount() {
         let announcement = unhex(case["announcement"].as_str().unwrap());
         let scanned = keys[index(&case["scanner"])]
             .scan_announcement(&announcement)
-            .unwrap()
             .expect("the scan tag still matches");
-        assert_opened(&scanned, &expected_outputs(&case["outputs"]));
+        assert_opened(&scanned.output, &case["output"]);
     }
 }
 
@@ -208,7 +197,7 @@ fn a_page_scan_returns_matches_in_input_order() {
         .iter()
         .map(|p| unhex(p["announcement"].as_str().unwrap()))
         .collect();
-    page.insert(2, vec![0_u8; MIN_ANNOUNCEMENT_LEN + 1]);
+    page.insert(2, vec![0_u8; ANNOUNCEMENT_LEN + 1]);
     page.push(Vec::new());
     let refs: Vec<&[u8]> = page.iter().map(Vec::as_slice).collect();
 
@@ -222,19 +211,20 @@ fn a_page_scan_returns_matches_in_input_order() {
     assert_eq!(found.iter().map(|(i, _)| *i).collect::<Vec<_>>(), expected);
     for (i, payment) in &found {
         let original = if *i > 2 { i - 1 } else { *i };
-        assert_opened(payment, &expected_outputs(&payments[original]["outputs"]));
+        assert_opened(&payment.output, &payments[original]["output"]);
     }
 
-    let records: Vec<[u8; PORTAL_RECORD_LEN]> = v["portalRecords"]
+    let mut records: Vec<Vec<u8>> = v["portalRecords"]
         .as_array()
         .unwrap()
         .iter()
-        .map(|r| array(r["portalRecord"].as_str().unwrap()))
+        .map(|r| unhex(r["portalRecord"].as_str().unwrap()))
         .collect();
-    let record_refs: Vec<&[u8; PORTAL_RECORD_LEN]> = records.iter().collect();
-    let found = keys[1].scan_portal_records(&record_refs);
+    records.insert(0, vec![0; PORTAL_RECORD_LEN - 1]);
+    let refs: Vec<&[u8]> = records.iter().map(Vec::as_slice).collect();
+    let found = keys[1].scan_portal_records(&refs);
     assert_eq!(found.len(), 1);
-    assert_eq!(found[0].0, 2);
+    assert_eq!(found[0].0, 3);
 }
 
 #[test]
@@ -247,36 +237,25 @@ fn sent_payments_and_portal_records_round_trip() {
         &AccountSecret::from_device_copy(&[7; 32]).unwrap(),
         4,
     );
-    for count in 1..=5_u32 {
-        let outputs: Vec<PaymentOutput> = (0..count)
-            .map(|i| PaymentOutput {
-                amount: MAX_AMOUNT - u128::from(i),
-                token_id: u32::MAX - i,
-            })
-            .collect();
-        let sent = send_payment(recipient.view_public_key(), &outputs).unwrap();
-        assert_eq!(
-            sent.announcement.len(),
-            KEM_CIPHERTEXT_LEN + 8 + OUTPUT_LEN * count as usize
-        );
+    for (amount, token_id) in [(1, 0), (MAX_AMOUNT, u32::MAX), (42, 7)] {
+        let output = PaymentOutput { amount, token_id };
+        let sent = send_payment(recipient.view_public_key(), &output).unwrap();
         let received = recipient
             .scan_announcement(&sent.announcement)
-            .unwrap()
             .expect("addressed to the recipient");
-        assert_eq!(received.outputs.len(), outputs.len());
-        for ((output, sent_output), note_secret) in received
-            .outputs
-            .iter()
-            .zip(&outputs)
-            .zip(&sent.note_secrets)
-        {
-            assert_eq!(
-                (output.amount, output.token_id),
-                (sent_output.amount, sent_output.token_id)
-            );
-            assert_eq!(output.note_secret, *note_secret);
-        }
-        assert_eq!(other.scan_announcement(&sent.announcement), Ok(None));
+        assert_eq!(
+            (received.output.amount, received.output.token_id),
+            (amount, token_id)
+        );
+        assert_eq!(received.output.note_secret, sent.note_secret);
+        assert_eq!(received.output.note_secret[0] & 0xc0, 0);
+        assert_eq!(received.payment_secret, sent.payment_secret);
+        assert_eq!(other.scan_announcement(&sent.announcement), None);
+        let again = send_payment(recipient.view_public_key(), &output).unwrap();
+        assert_ne!(
+            again.announcement[..KEM_CIPHERTEXT_LEN],
+            sent.announcement[..KEM_CIPHERTEXT_LEN]
+        );
     }
 
     let sent = send_portal_record(recipient.view_public_key()).unwrap();
@@ -291,43 +270,53 @@ fn sent_payments_and_portal_records_round_trip() {
 fn input_errors() {
     let key = MlKem1024ViewKey::from_view_key_seed(&[1; 64]);
     let recipient = key.view_public_key();
-    assert_eq!(
-        send_payment(recipient, &[]).unwrap_err(),
-        SendError::NoOutputs
-    );
-    let too_large = [
-        PaymentOutput {
-            amount: 1,
+    for amount in [0, MAX_AMOUNT + 1, u128::MAX] {
+        let output = PaymentOutput {
+            amount,
             token_id: 0,
-        },
-        PaymentOutput {
-            amount: MAX_AMOUNT + 1,
-            token_id: 0,
-        },
-    ];
-    assert_eq!(
-        send_payment(recipient, &too_large).unwrap_err(),
-        SendError::AmountTooLarge { output_index: 1 }
-    );
-
-    for len in [
-        0,
-        KEM_CIPHERTEXT_LEN,
-        PORTAL_RECORD_LEN,
-        MIN_ANNOUNCEMENT_LEN - 1,
-        MIN_ANNOUNCEMENT_LEN + 1,
-        MIN_ANNOUNCEMENT_LEN + OUTPUT_LEN - 1,
-    ] {
+        };
         assert_eq!(
-            key.scan_announcement(&vec![0; len]),
-            Err(InvalidAnnouncementLength(len)),
-            "{len}"
+            send_payment(recipient, &output).unwrap_err(),
+            SendError::Amount(InvalidAmount)
         );
+        for records in [
+            key.self_records(&spend(1)),
+            PaymentSecret::from_bytes(&[1; 32]).linked_records(),
+        ] {
+            assert_eq!(
+                records.seal(NoteSlot::ALL[0], &output, &[0; 32]),
+                Err(InvalidAmount)
+            );
+        }
+    }
+    for text in [
+        "",
+        "0",
+        "01",
+        "+1",
+        "-1",
+        " 1",
+        "1.5",
+        "79228162514264337593543950336",
+    ] {
+        assert_eq!(amount_from_dec(text), None, "{text}");
     }
     assert_eq!(
-        key.scan_announcement(&vec![0; MIN_ANNOUNCEMENT_LEN + OUTPUT_LEN]),
-        Ok(None)
+        amount_from_dec("79228162514264337593543950335"),
+        Some(MAX_AMOUNT)
     );
+
+    for len in [0, 23, 24, 1575, 1576, 1591, 1593, 1608] {
+        assert_eq!(key.scan_announcement(&vec![0; len]), None, "{len}");
+    }
+    for len in [0, 1575, 1577, 1592] {
+        assert_eq!(key.scan_portal_record(&vec![0; len]), None, "{len}");
+    }
+    assert_eq!(NoteSlot::new(3), Some(NoteSlot::ALL[3]));
+    assert_eq!(NoteSlot::new(4), None);
+    let session = SessionKey::from_bytes(&[4; 32]);
+    assert!(session.records(FIRST_SHORT_CYCLE - 1).is_none());
+    assert!(session.records(FIRST_SHORT_CYCLE).is_some());
 
     // The first coefficient of `t` set to 4095, above q = 3329.
     let mut bytes = *recipient.as_bytes();
@@ -353,16 +342,87 @@ fn debug_prints_no_key_material() {
         format!("{key:?}"),
         format!("MlKem1024ViewKey(MlKem1024ViewPublicKey(hash={hash}))")
     );
-    let sent = send_payment(
-        key.view_public_key(),
-        &[PaymentOutput {
-            amount: 5,
-            token_id: 1,
-        }],
-    )
-    .unwrap();
-    let received = key.scan_announcement(&sent.announcement).unwrap().unwrap();
+    let output = PaymentOutput {
+        amount: 5,
+        token_id: 1,
+    };
+    let sent = send_payment(key.view_public_key(), &output).unwrap();
+    let received = key.scan_announcement(&sent.announcement).unwrap();
     let printed = format!("{received:?}");
     assert!(!printed.contains("note_secret"), "{printed}");
-    assert!(!format!("{sent:?}").contains(&hex(&sent.note_secrets[0][..])));
+    assert!(printed.contains("PaymentSecret(..)"), "{printed}");
+    assert_eq!(
+        format!("{:?}", received.payment_secret.session_key()),
+        "SessionKey(..)"
+    );
+    assert_eq!(
+        format!("{:?}", key.self_records(&spend(1))),
+        "ShortRecords(..)"
+    );
+    assert!(!format!("{sent:?}").contains(&hex(&sent.note_secret[..])));
+}
+
+fn spend(byte: u8) -> SpendContext {
+    SpendContext {
+        chain_id: 100,
+        pool: [0x11; 20],
+        first_nullifier: [byte; 32],
+    }
+}
+
+#[test]
+fn short_records_open_in_their_own_spend_and_slot_only() {
+    let output = PaymentOutput {
+        amount: MAX_AMOUNT,
+        token_id: 9,
+    };
+    let note_id = [0x5a; 32];
+    let account = AccountSecret::from_device_copy(&[7; 32]).unwrap();
+    let key = MlKem1024ViewKey::from_account_secret(&account, 1);
+    let old_key = MlKem1024ViewKey::from_account_secret(&account, 0);
+    let secret = PaymentSecret::from_bytes(&[3; 32]);
+    let session = secret.session_key();
+    let mut spends = [spend(1); 4];
+    spends[1].first_nullifier[31] ^= 1;
+    spends[2].pool[0] ^= 1;
+    spends[3].chain_id += 1;
+    let mut kinds: Vec<ShortRecords> = spends.iter().map(|spend| key.self_records(spend)).collect();
+    kinds.push(old_key.self_records(&spends[0]));
+    kinds.push(secret.linked_records());
+    kinds.push(PaymentSecret::from_bytes(&[4; 32]).linked_records());
+    kinds.push(session.records(2).unwrap());
+    kinds.push(session.records(3).unwrap());
+
+    for (made_by, records) in kinds.iter().enumerate() {
+        for slot in NoteSlot::ALL {
+            let record = records.seal(slot, &output, &note_id).unwrap();
+            assert_eq!(record.len(), SHORT_RECORD_LEN);
+            for (reader, other) in kinds.iter().enumerate() {
+                for other_slot in NoteSlot::ALL {
+                    let opened = other.open(other_slot, &record, &note_id);
+                    assert_eq!(
+                        opened.is_some(),
+                        reader == made_by && other_slot == slot,
+                        "{made_by} {slot:?} read by {reader} {other_slot:?}"
+                    );
+                }
+            }
+            let opened = records.open(slot, &record, &note_id).unwrap();
+            assert_eq!(
+                (opened.amount, opened.token_id),
+                (output.amount, output.token_id)
+            );
+            assert_eq!(opened.note_secret, records.note_secret(slot));
+            assert_eq!(opened.note_secret[0] & 0xc0, 0);
+            // Beside another note the tag still matches and the output does not.
+            let beside_another = records.open(slot, &record, &[0x5b; 32]).unwrap();
+            assert_ne!(beside_another.amount, output.amount);
+        }
+    }
+
+    let tags = key.self_record_tags(&spends);
+    for (records, tags) in kinds.iter().zip(&tags) {
+        assert_eq!(records.tags(), *tags);
+    }
+    assert_eq!(tags.len(), spends.len());
 }

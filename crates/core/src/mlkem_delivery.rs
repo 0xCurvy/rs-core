@@ -1,84 +1,77 @@
 //! ML-KEM-1024 note delivery: view keys, announcements, portal records and
-//! channels.
+//! short records.
 //!
 //! A recipient's view key is an ML-KEM-1024 key pair built from the 64-byte
 //! seed `d ‖ z` that [`AccountSecret::mlkem1024_view_key_seed`] derives. A
 //! payer encapsulates to the recipient's [`MlKem1024ViewPublicKey`] with
 //! [`send_payment`] or [`send_portal_record`]; the recipient finds its
-//! announcements and portal records with [`MlKem1024ViewKey`]. An announcement
-//! opens a channel between payer and recipient ([`ChannelKey`]): later payments
-//! on it are tagged outputs the recipient finds by lookup tag.
+//! announcements and portal records with [`MlKem1024ViewKey`]. A note whose
+//! recipient already shares a key with the payer gets a [`ShortRecords`] record.
 //!
 //! ## Wire formats
 //!
 //! | Item | Layout | Size |
 //! |---|---|---|
-//! | announcement | `kem_ciphertext ‖ scan_tag ‖ output_0 ‖ … ‖ output_{n-1}`, n ≥ 1 | 1576 + 16·n B |
+//! | announcement | `kem_ciphertext ‖ scan_tag ‖ output` | 1592 B |
 //! | portal record | `kem_ciphertext ‖ scan_tag` | 1576 B |
-//! | output | `(amount ‖ token_id) XOR output_keystream`: amount 12 B big-endian (below 2^96), token id 4 B big-endian | 16 B |
-//! | tagged output | `lookup_tag ‖ output` | 24 B |
-//! | re-key | `lookup_tag ‖ kem_ciphertext ‖ scan_tag ‖ output_0 ‖ … ‖ output_{n-1}`, n ≥ 1 | 1584 + 16·n B |
+//! | short record | `tag ‖ output` | 24 B |
+//! | output | `(amount ‖ token_id) XOR keystream`: amount 12 B big-endian (1 to 2^96 - 1), token id 4 B big-endian | 16 B |
 //!
 //! ## Constructions
 //!
 //! `H` is SHA3-256. Every HKDF is HKDF-SHA-256 with salt [`DELIVERY_SALT`];
 //! its `info` is an ASCII label, followed by `0x00` and the parameters when the
-//! derivation has any.
+//! derivation has any. `low254` clears the top two bits of 32 bytes.
 //!
 //! | Value | Construction | Size |
 //! |---|---|---|
 //! | view public key hash | `H(view_public_key)` (FIPS 203 `H(ek)`) | 32 B |
 //! | payment secret | `H(be32(1) ‖ shared_secret ‖ PAYMENT_SECRET_LABEL ‖ view_public_key_hash ‖ H(kem_ciphertext))`, the SP 800-56C one-step KDF | 32 B |
 //! | scan tag | `HKDF(shared_secret, "scan-tag" ‖ 0x00 ‖ view_public_key_hash)` | 8 B |
-//! | output keys | `HKDF(payment_secret, "output-keys" ‖ 0x00 ‖ be32(output_index))`: output payload key, then note secret | 32 + 30 B |
-//! | output keystream | `HKDF(output_payload_key, "output-keystream")` | 16 B |
-//! | portal owner blinding | `HKDF(payment_secret, "portal-owner-blinding")`, the top two bits cleared | 32 B (254 bits) |
-//! | channel key | `HKDF(payment_secret, "channel-key")` | 32 B |
-//! | re-keyed channel key | `HKDF(payment_secret ‖ channel_key, "channel-rekey")`: the re-key's payment secret, then the key it replaces | 32 B |
-//! | self channel key | `HKDF(view_key_seed, "self-channel-key")` | 32 B |
-//! | lookup tag | `HKDF(channel_key, "channel-lookup-tag" ‖ 0x00 ‖ be32(payment_index))` | 8 B |
-//! | channel output keys | `HKDF(channel_key, "channel-output-keys" ‖ 0x00 ‖ be32(payment_index))`: output payload key, then note secret | 32 + 30 B |
+//! | output keys | `HKDF(payment_secret, "output-keys" ‖ 0x00 ‖ be32(0))`: output payload key, then the note secret before `low254` | 32 + 32 B |
+//! | announcement keystream | `HKDF(output_payload_key, "output-keystream")` | 16 B |
+//! | portal owner blinding | `low254(HKDF(payment_secret, "portal-owner-blinding"))` | 32 B |
+//! | short record tags | `HKDF(key, name-"tags" ‖ 0x00 ‖ context)`: 8 bytes for each slot | 32 B |
+//! | short record note secret | `low254(HKDF(key, name-"secret" ‖ 0x00 ‖ context ‖ be32(slot)))` | 32 B |
+//! | short record keystream | `HKDF(key, name-"stream" ‖ 0x00 ‖ context ‖ be32(slot) ‖ note_id)` | 16 B |
+//! | session key | `HKDF(payment_secret, "channel-key")` | 32 B |
 //!
-//! Note secrets are returned as 32 big-endian bytes whose first two bytes are zero
-//! (240-bit values), below the BN254 and BLS12-381 scalar field moduli. Portal
-//! owner blindings are 32 big-endian bytes, 254-bit values: below the BLS12-381
-//! modulus, but not always below BN254's.
+//! Note secrets and portal owner blindings are 32 big-endian bytes, 254-bit
+//! values: below the BLS12-381 scalar modulus, but not always below BN254's.
 //!
 //! The salt and the labels are part of every delivery made with them. They
 //! never change; a different scheme uses a new salt.
 //!
-//! ## Channels
+//! ## Short records
 //!
-//! - An announcement opens a channel: the payer gets its key in
-//!   [`SentPayment::channel_key`], the recipient in
-//!   [`ReceivedPayment::channel_key`].
-//! - Each later payment on the channel is one tagged output at a payment index
-//!   `n`, counted from 0. The payer uses each index once; the recipient keeps
-//!   the lookup tags of the next indexes ([`ChannelKey::lookup_tags`]) and opens
-//!   a tagged output whose tag it finds with [`ChannelKey::open_tagged_output`].
-//! - A re-key at index `n` carries that index's lookup tag in front of an
-//!   announcement to the recipient's view public key. It opens with one
-//!   decapsulation ([`ChannelKey::open_rekey`]) and replaces the channel key
-//!   with the re-keyed key; the next tagged output uses index 0 of the new key.
-//!   The caller decides when to re-key.
-//! - Each view key has a self channel ([`MlKem1024ViewKey::self_channel_key`])
-//!   for the account's own outputs, such as change: a channel key derived from
-//!   the view key seed of that key version, used like any other channel key.
+//! | Kind | Name | Key | Context |
+//! |---|---|---|---|
+//! | self: the spender's own note | `self-` | the 64-byte view key seed of the key version in use | chain id (32) ‖ pool address (20) ‖ the spend's first nullifier (32) |
+//! | linked: a second note for whoever opens the announcement in slot 3 | `linked-` | that announcement's payment secret | empty |
+//! | session: a later payment of a session | `pix-` | the session key | be32(cycle), from 2 |
+//!
+//! [`MlKem1024ViewKey::self_records`], [`PaymentSecret::linked_records`] and
+//! [`SessionKey::records`] build them. A note's record depends on its note id,
+//! and its note id on its note secret: take [`ShortRecords::note_secret`],
+//! compute the note id, then [`ShortRecords::seal`]. Two spends never share a
+//! first nullifier, so no self record key is used twice.
 //!
 //! ## Contracts
 //!
-//! - A scan result is a candidate, and so is an opened tagged output or
-//!   re-key. Outputs carry no authentication tag: the caller recomputes each
-//!   note id from (note secret, amount, token id) and compares it with the note
-//!   id on chain before treating the output as a note. An altered output byte
-//!   opens to a different amount.
+//! - A scan result is a candidate, and so is an opened short record. Outputs
+//!   carry no authentication tag: the caller recomputes each note id from (note
+//!   secret, amount, token id) and compares it with the note id on chain before
+//!   treating the output as a note. An altered output byte opens to a different
+//!   amount or token id.
+//! - A scan passes over a record of any other length without an error.
 //! - Scanning runs on the user's own device. Nothing observable outside the
 //!   device (a network request, notification, log line or UI change) depends
 //!   on a single announcement before its note id is confirmed on chain, and the
 //!   next network request after a scan is scheduled by the clock, not by when
 //!   the scan finished.
-//! - Scan tags and lookup tags are compared in constant time. Decapsulation is
-//!   `libcrux-ml-kem`'s, with the expanded matrix kept in the view key.
+//! - Scan tags and short record tags are compared in constant time.
+//!   Decapsulation is `libcrux-ml-kem`'s, with the expanded matrix kept in the
+//!   view key.
 //!
 //! ## Scan modes
 //!
@@ -107,15 +100,20 @@ use sha2::Sha256;
 use sha3::{Digest, Sha3_256};
 use zeroize::Zeroizing;
 
+use short_records::SelfRecordKey;
+
 use crate::account_secret::{
     self, AccountSecret, MLKEM_SEED_LEN, RandomnessError, clear_to_254_bits,
 };
 
-mod channel;
 #[cfg(feature = "mlkem-fast-scan")]
 mod fast_scan;
+mod short_records;
 
-pub use channel::{ChannelKey, InvalidRekeyLength, SentRekey, SentTaggedOutput};
+pub use short_records::{
+    FIRST_SHORT_CYCLE, NOTE_SLOTS, NoteSlot, PaymentSecret, SHORT_RECORD_LEN, SHORT_RECORD_TAG_LEN,
+    SessionKey, ShortRecords, SlotTags, SpendContext,
+};
 
 /// Length of a view public key (an ML-KEM-1024 encapsulation key) in bytes.
 pub const VIEW_PUBLIC_KEY_LEN: usize = 1568;
@@ -127,21 +125,10 @@ pub const SCAN_TAG_LEN: usize = 8;
 pub const OUTPUT_LEN: usize = 16;
 /// Length of a portal record in bytes.
 pub const PORTAL_RECORD_LEN: usize = KEM_CIPHERTEXT_LEN + SCAN_TAG_LEN;
-/// Length of an announcement with one output; each further output adds
-/// [`OUTPUT_LEN`] bytes.
-pub const MIN_ANNOUNCEMENT_LEN: usize = PORTAL_RECORD_LEN + OUTPUT_LEN;
-/// The largest amount an output carries: `2^96 - 1`.
+/// Length of an announcement in bytes.
+pub const ANNOUNCEMENT_LEN: usize = PORTAL_RECORD_LEN + OUTPUT_LEN;
+/// The largest amount of a note: `2^96 - 1`.
 pub const MAX_AMOUNT: u128 = (1 << 96) - 1;
-/// Length of a channel key in bytes.
-pub const CHANNEL_KEY_LEN: usize = 32;
-/// Length of a lookup tag in bytes.
-pub const LOOKUP_TAG_LEN: usize = 8;
-/// Length of a tagged output in bytes.
-pub const TAGGED_OUTPUT_LEN: usize = LOOKUP_TAG_LEN + OUTPUT_LEN;
-/// Length of a re-key with one output; each further output adds
-/// [`OUTPUT_LEN`] bytes.
-pub const MIN_REKEY_LEN: usize = LOOKUP_TAG_LEN + MIN_ANNOUNCEMENT_LEN;
-
 /// The HKDF salt of every delivery derivation.
 pub const DELIVERY_SALT: &[u8] = b"curvy/mlkem1024/delivery/v1";
 /// The label in the payment secret's SP 800-56C fixed info.
@@ -151,11 +138,7 @@ const LABEL_SCAN_TAG: &[u8] = b"scan-tag";
 const LABEL_OUTPUT_KEYS: &[u8] = b"output-keys";
 const LABEL_OUTPUT_KEYSTREAM: &[u8] = b"output-keystream";
 const LABEL_PORTAL_OWNER_BLINDING: &[u8] = b"portal-owner-blinding";
-const LABEL_CHANNEL_KEY: &[u8] = b"channel-key";
-const LABEL_CHANNEL_REKEY: &[u8] = b"channel-rekey";
-const LABEL_SELF_CHANNEL_KEY: &[u8] = b"self-channel-key";
-const LABEL_CHANNEL_LOOKUP_TAG: &[u8] = b"channel-lookup-tag";
-const LABEL_CHANNEL_OUTPUT_KEYS: &[u8] = b"channel-output-keys";
+const LABEL_SESSION_KEY: &[u8] = b"channel-key";
 
 /// Parses the amount of a note: ASCII digits without a leading zero, from 1 to
 /// [`MAX_AMOUNT`]. Anything else gives `None`.
@@ -168,7 +151,6 @@ pub fn amount_from_dec(text: &str) -> Option<u128> {
 }
 
 const AMOUNT_LEN: usize = 12;
-const NOTE_SECRET_LEN: usize = 30;
 
 /// A view public key that fails the FIPS 203 encapsulation key check: a
 /// coefficient of `t` is not below q.
@@ -183,33 +165,23 @@ impl fmt::Display for InvalidViewPublicKey {
 
 impl std::error::Error for InvalidViewPublicKey {}
 
-/// An announcement whose length is not `1576 + 16·n` bytes with n ≥ 1; holds
-/// the length found.
+/// An amount that is 0 or above [`MAX_AMOUNT`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct InvalidAnnouncementLength(pub usize);
+pub struct InvalidAmount;
 
-impl fmt::Display for InvalidAnnouncementLength {
+impl fmt::Display for InvalidAmount {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "announcement is {} bytes; expected {PORTAL_RECORD_LEN} + {OUTPUT_LEN}·n bytes with at least one output",
-            self.0
-        )
+        f.write_str("amount must be from 1 to 2^96 - 1")
     }
 }
 
-impl std::error::Error for InvalidAnnouncementLength {}
+impl std::error::Error for InvalidAmount {}
 
 /// Why [`send_payment`] built no announcement.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SendError {
-    /// The payment has no outputs.
-    NoOutputs,
-    /// The output at this index has an amount above [`MAX_AMOUNT`].
-    AmountTooLarge {
-        /// 0-based index of the first output over the limit.
-        output_index: usize,
-    },
+    /// The amount is 0 or above [`MAX_AMOUNT`].
+    Amount(InvalidAmount),
     /// The system generator could not produce the encapsulation randomness.
     Randomness(RandomnessError),
 }
@@ -217,16 +189,19 @@ pub enum SendError {
 impl fmt::Display for SendError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NoOutputs => f.write_str("a payment needs at least one output"),
-            Self::AmountTooLarge { output_index } => {
-                write!(f, "output {output_index} has an amount above 2^96 - 1")
-            }
+            Self::Amount(error) => error.fmt(f),
             Self::Randomness(error) => error.fmt(f),
         }
     }
 }
 
 impl std::error::Error for SendError {}
+
+impl From<InvalidAmount> for SendError {
+    fn from(error: InvalidAmount) -> Self {
+        Self::Amount(error)
+    }
+}
 
 impl From<RandomnessError> for SendError {
     fn from(error: RandomnessError) -> Self {
@@ -377,7 +352,7 @@ impl DecapsulationKey {
 pub struct MlKem1024ViewKey {
     decapsulation_key: Box<DecapsulationKey>,
     view_public_key: MlKem1024ViewPublicKey,
-    self_channel_key: ChannelKey,
+    self_record_key: SelfRecordKey,
     #[cfg(feature = "mlkem-fast-scan")]
     fast_scan: Option<fast_scan::FastScanKey>,
 }
@@ -406,7 +381,7 @@ impl MlKem1024ViewKey {
         Self {
             decapsulation_key,
             view_public_key,
-            self_channel_key: ChannelKey::self_channel(view_key_seed),
+            self_record_key: SelfRecordKey::new(view_key_seed),
             #[cfg(feature = "mlkem-fast-scan")]
             fast_scan: None,
         }
@@ -448,106 +423,82 @@ impl MlKem1024ViewKey {
         &self.view_public_key
     }
 
-    /// The key of this view key's self channel, for the account's own
-    /// outputs: `HKDF(view_key_seed, "self-channel-key")`. Every holder of the
-    /// view key derives it.
-    pub fn self_channel_key(&self) -> &ChannelKey {
-        &self.self_channel_key
+    /// The self records of `spend`: the records of the notes the account makes
+    /// for itself in it, such as change.
+    pub fn self_records(&self, spend: &SpendContext) -> ShortRecords {
+        self.self_record_key.records(spend)
     }
 
-    /// Scans one announcement. Returns `Ok(None)` when it is not addressed to
-    /// this view key, and the opened outputs when it is; see the module
-    /// contracts for checking them.
-    pub fn scan_announcement(
-        &self,
-        announcement: &[u8],
-    ) -> Result<Option<ReceivedPayment>, InvalidAnnouncementLength> {
-        let parts = AnnouncementParts::parse(announcement)?;
-        Ok(self.scan_parts(&parts))
-    }
-
-    /// Scans a page of announcements and returns the index and outputs of each
-    /// one addressed to this view key, in input order. Announcements with an
-    /// invalid length are skipped. With the `parallel` feature the page is
-    /// scanned on rayon's pool.
-    pub fn scan_announcements(&self, announcements: &[&[u8]]) -> Vec<(usize, ReceivedPayment)> {
-        let scan_one = |(index, announcement): (usize, &&[u8])| {
-            let parts = AnnouncementParts::parse(announcement).ok()?;
-            self.scan_parts(&parts).map(|payment| (index, payment))
-        };
+    /// The tags of the self records of each spend, in input order. A spend
+    /// whose slot holds a short record with that slot's tag is this account's.
+    /// With the `parallel` feature they are computed on rayon's pool.
+    pub fn self_record_tags(&self, spends: &[SpendContext]) -> Vec<SlotTags> {
+        let tags = |spend: &SpendContext| self.self_record_key.tags(spend);
         #[cfg(feature = "parallel")]
         {
-            announcements
-                .par_iter()
-                .enumerate()
-                .filter_map(scan_one)
-                .collect()
+            spends.par_iter().map(tags).collect()
         }
         #[cfg(not(feature = "parallel"))]
         {
-            announcements
-                .iter()
-                .enumerate()
-                .filter_map(scan_one)
-                .collect()
+            spends.iter().map(tags).collect()
         }
     }
 
+    /// Scans one announcement. Returns `None` when it is not addressed to this
+    /// view key or is not [`ANNOUNCEMENT_LEN`] bytes, and the opened output when
+    /// it is; see the module contracts for checking it.
+    pub fn scan_announcement(&self, announcement: &[u8]) -> Option<ReceivedPayment> {
+        let announcement: &[u8; ANNOUNCEMENT_LEN] = announcement.try_into().ok()?;
+        let (record, sealed) = announcement.split_at(PORTAL_RECORD_LEN);
+        let payment_secret = self.match_payment_secret(record.try_into().expect("1576 bytes"))?;
+        let keys = OutputKeys::derive(&payment_secret);
+        Some(ReceivedPayment {
+            output: open_output(
+                sealed.try_into().expect("16 bytes remain"),
+                &keys.keystream(),
+                keys.note_secret,
+            ),
+            payment_secret: PaymentSecret(payment_secret),
+        })
+    }
+
+    /// Scans a page of announcements and returns the index and output of each
+    /// one addressed to this view key, in input order. Records of another length
+    /// are skipped. With the `parallel` feature the page is scanned on rayon's
+    /// pool.
+    pub fn scan_announcements(&self, announcements: &[&[u8]]) -> Vec<(usize, ReceivedPayment)> {
+        scan_page(announcements, |announcement| {
+            self.scan_announcement(announcement)
+        })
+    }
+
     /// Scans one portal record. Returns the portal owner blinding when the
-    /// record is addressed to this view key.
-    pub fn scan_portal_record(
-        &self,
-        portal_record: &[u8; PORTAL_RECORD_LEN],
-    ) -> Option<Zeroizing<[u8; 32]>> {
-        let (kem_ciphertext, scan_tag) = split_portal_record(portal_record);
-        let payment_secret = self.match_payment_secret(kem_ciphertext, scan_tag)?;
+    /// record is addressed to this view key, and `None` when it is not or is not
+    /// [`PORTAL_RECORD_LEN`] bytes.
+    pub fn scan_portal_record(&self, portal_record: &[u8]) -> Option<Zeroizing<[u8; 32]>> {
+        let portal_record: &[u8; PORTAL_RECORD_LEN] = portal_record.try_into().ok()?;
+        let payment_secret = self.match_payment_secret(portal_record)?;
         Some(portal_owner_blinding(&payment_secret))
     }
 
     /// Scans a page of portal records and returns the index and portal owner
-    /// blinding of each one addressed to this view key, in input order. With
-    /// the `parallel` feature the page is scanned on rayon's pool.
+    /// blinding of each one addressed to this view key, in input order. Records
+    /// of another length are skipped. With the `parallel` feature the page is
+    /// scanned on rayon's pool.
     pub fn scan_portal_records(
         &self,
-        portal_records: &[&[u8; PORTAL_RECORD_LEN]],
+        portal_records: &[&[u8]],
     ) -> Vec<(usize, Zeroizing<[u8; 32]>)> {
-        let scan_one = |(index, record): (usize, &&[u8; PORTAL_RECORD_LEN])| {
-            self.scan_portal_record(record)
-                .map(|blinding| (index, blinding))
-        };
-        #[cfg(feature = "parallel")]
-        {
-            portal_records
-                .par_iter()
-                .enumerate()
-                .filter_map(scan_one)
-                .collect()
-        }
-        #[cfg(not(feature = "parallel"))]
-        {
-            portal_records
-                .iter()
-                .enumerate()
-                .filter_map(scan_one)
-                .collect()
-        }
-    }
-
-    fn scan_parts(&self, parts: &AnnouncementParts<'_>) -> Option<ReceivedPayment> {
-        let payment_secret = self.match_payment_secret(parts.kem_ciphertext, parts.scan_tag)?;
-        Some(ReceivedPayment {
-            outputs: open_outputs(&payment_secret, parts.outputs),
-            channel_key: ChannelKey::from_payment_secret(&payment_secret),
-        })
+        scan_page(portal_records, |record| self.scan_portal_record(record))
     }
 
     /// Decapsulates, compares the scan tag in constant time, and returns the
     /// payment secret on a match.
     fn match_payment_secret(
         &self,
-        kem_ciphertext: &[u8; KEM_CIPHERTEXT_LEN],
-        posted_scan_tag: &[u8; SCAN_TAG_LEN],
+        portal_record: &[u8; PORTAL_RECORD_LEN],
     ) -> Option<Zeroizing<[u8; 32]>> {
+        let (kem_ciphertext, posted_scan_tag) = split_portal_record(portal_record);
         let view_public_key_hash = self.view_public_key.hash();
         #[cfg(feature = "mlkem-fast-scan")]
         if let Some(fast_scan) = &self.fast_scan
@@ -570,6 +521,27 @@ impl MlKem1024ViewKey {
             &view_public_key_hash,
             kem_ciphertext,
         ))
+    }
+}
+
+/// The index and result of each record of a page that `scan` opens, in input
+/// order.
+fn scan_page<T: Send>(
+    records: &[&[u8]],
+    scan: impl Fn(&[u8]) -> Option<T> + Sync,
+) -> Vec<(usize, T)> {
+    let scan_one = |(index, record): (usize, &&[u8])| scan(record).map(|found| (index, found));
+    #[cfg(feature = "parallel")]
+    {
+        records
+            .par_iter()
+            .enumerate()
+            .filter_map(scan_one)
+            .collect()
+    }
+    #[cfg(not(feature = "parallel"))]
+    {
+        records.iter().enumerate().filter_map(scan_one).collect()
     }
 }
 
@@ -639,16 +611,16 @@ impl fmt::Debug for MlKem1024ViewKey {
     }
 }
 
-/// One output of a payment: an amount below 2^96 and a 4-byte token id.
+/// What a note holds: an amount from 1 to [`MAX_AMOUNT`] and a 4-byte token id.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PaymentOutput {
-    /// The amount, at most [`MAX_AMOUNT`].
+    /// The amount, from 1 to [`MAX_AMOUNT`].
     pub amount: u128,
     /// The token id.
     pub token_id: u32,
 }
 
-/// An output a scan opened: its amount, token id and note secret. Unverified
+/// An output that was opened: its amount, token id and note secret. Unverified
 /// until the caller has matched its note id on chain.
 #[derive(Clone, PartialEq, Eq)]
 pub struct ReceivedOutput {
@@ -656,7 +628,7 @@ pub struct ReceivedOutput {
     pub amount: u128,
     /// The opened token id.
     pub token_id: u32,
-    /// The note secret: 32 big-endian bytes, the first two zero.
+    /// The note secret: 32 big-endian bytes, a 254-bit value.
     pub note_secret: Zeroizing<[u8; 32]>,
 }
 
@@ -669,32 +641,30 @@ impl fmt::Debug for ReceivedOutput {
     }
 }
 
-/// The outputs of an announcement or re-key addressed to the recipient, in
-/// output order, and the key of the channel it opens.
+/// The output of an announcement addressed to the recipient, and the payment
+/// secret it shares with the payer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReceivedPayment {
-    /// The opened outputs.
-    pub outputs: Vec<ReceivedOutput>,
-    /// The key of the payer's later tagged outputs and re-keys.
-    pub channel_key: ChannelKey,
+    /// The opened output.
+    pub output: ReceivedOutput,
+    /// The key of the linked records beside this announcement, or of a session.
+    pub payment_secret: PaymentSecret,
 }
 
-/// What [`send_payment`] built: the announcement to post, the note secret of
-/// each output, in output order, and the key of the channel it opens.
+/// What [`send_payment`] built: the announcement to post, the note secret of its
+/// output, and the payment secret the recipient will share.
 pub struct SentPayment {
-    /// `kem_ciphertext ‖ scan_tag ‖ output_0 ‖ …`.
-    pub announcement: Vec<u8>,
-    /// The note secret of each output: 32 big-endian bytes, the first two zero.
-    pub note_secrets: Vec<Zeroizing<[u8; 32]>>,
-    /// The key of later tagged outputs and re-keys to this recipient.
-    pub channel_key: ChannelKey,
+    /// `kem_ciphertext ‖ scan_tag ‖ output`.
+    pub announcement: [u8; ANNOUNCEMENT_LEN],
+    /// The note secret: 32 big-endian bytes, a 254-bit value.
+    pub note_secret: Zeroizing<[u8; 32]>,
+    /// The key of the linked records beside this announcement, or of a session.
+    pub payment_secret: PaymentSecret,
 }
 
 impl fmt::Debug for SentPayment {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("SentPayment")
-            .field("announcement_len", &self.announcement.len())
-            .finish_non_exhaustive()
+        f.debug_struct("SentPayment").finish_non_exhaustive()
     }
 }
 
@@ -713,113 +683,69 @@ impl fmt::Debug for SentPortalRecord {
     }
 }
 
-/// Encapsulates to `recipient` and builds an announcement carrying `outputs`.
-/// The encapsulation randomness comes from the system generator that
+/// Encapsulates to `recipient` and builds an announcement carrying `output`.
+/// The encapsulation randomness is 32 new bytes from the system generator that
 /// [`AccountSecret::generate`] uses.
 pub fn send_payment(
     recipient: &MlKem1024ViewPublicKey,
-    outputs: &[PaymentOutput],
+    output: &PaymentOutput,
 ) -> Result<SentPayment, SendError> {
-    let mut announcement = Vec::with_capacity(PORTAL_RECORD_LEN + OUTPUT_LEN * outputs.len());
-    let (note_secrets, payment_secret) =
-        append_announcement(&mut announcement, recipient, outputs)?;
+    check_amount(output.amount)?;
+    let randomness = random_32()?;
+    Ok(announcement(recipient, output, &randomness)?)
+}
+
+fn announcement(
+    recipient: &MlKem1024ViewPublicKey,
+    output: &PaymentOutput,
+    randomness: &[u8; 32],
+) -> Result<SentPayment, InvalidAmount> {
+    let (portal_record, payment_secret) = encapsulate(recipient, randomness);
+    let keys = OutputKeys::derive(&payment_secret);
+    let mut announcement = [0_u8; ANNOUNCEMENT_LEN];
+    announcement[..PORTAL_RECORD_LEN].copy_from_slice(&portal_record);
+    announcement[PORTAL_RECORD_LEN..].copy_from_slice(&encode_output(output, &keys.keystream())?);
     Ok(SentPayment {
         announcement,
-        note_secrets,
-        channel_key: ChannelKey::from_payment_secret(&payment_secret),
+        note_secret: keys.note_secret,
+        payment_secret: PaymentSecret(payment_secret),
     })
 }
 
-/// Checks that a payment has outputs and that every amount is at most
-/// [`MAX_AMOUNT`].
-fn check_outputs(outputs: &[PaymentOutput]) -> Result<(), SendError> {
-    if outputs.is_empty() {
-        return Err(SendError::NoOutputs);
-    }
-    if let Some(output_index) = outputs.iter().position(|o| o.amount > MAX_AMOUNT) {
-        return Err(SendError::AmountTooLarge { output_index });
-    }
-    Ok(())
-}
-
-/// The note secrets of a payment's outputs, in output order.
-type NoteSecrets = Vec<Zeroizing<[u8; 32]>>;
-
-/// Encapsulates to `recipient` and appends `kem_ciphertext ‖ scan_tag ‖
-/// output_0 ‖ …` to `record`. Returns the note secrets and the payment secret.
-fn append_announcement(
-    record: &mut Vec<u8>,
-    recipient: &MlKem1024ViewPublicKey,
-    outputs: &[PaymentOutput],
-) -> Result<(NoteSecrets, Zeroizing<[u8; 32]>), SendError> {
-    check_outputs(outputs)?;
-    let (kem_ciphertext, shared_secret) = encapsulate(recipient)?;
-    let view_public_key_hash = recipient.hash();
-    let payment_secret = payment_secret(&shared_secret, &view_public_key_hash, &kem_ciphertext);
-
-    record.extend_from_slice(&kem_ciphertext);
-    record.extend_from_slice(&scan_tag(&shared_secret, &view_public_key_hash));
-    let mut note_secrets = Vec::with_capacity(outputs.len());
-    for (output_index, output) in outputs.iter().enumerate() {
-        let keys = OutputKeys::derive(&payment_secret, output_index);
-        record.extend_from_slice(&keys.seal(output));
-        note_secrets.push(keys.note_secret);
-    }
-    Ok((note_secrets, payment_secret))
-}
-
 /// Encapsulates to `recipient` and builds a portal record. Returns the record
-/// and the portal owner blinding it delivers.
+/// and the portal owner blinding it delivers. The encapsulation randomness is 32
+/// new bytes, as [`send_payment`]'s.
 pub fn send_portal_record(
     recipient: &MlKem1024ViewPublicKey,
 ) -> Result<SentPortalRecord, RandomnessError> {
-    let (kem_ciphertext, shared_secret) = encapsulate(recipient)?;
-    let view_public_key_hash = recipient.hash();
-    let payment_secret = payment_secret(&shared_secret, &view_public_key_hash, &kem_ciphertext);
-    let mut portal_record = [0_u8; PORTAL_RECORD_LEN];
-    portal_record[..KEM_CIPHERTEXT_LEN].copy_from_slice(&kem_ciphertext);
-    portal_record[KEM_CIPHERTEXT_LEN..]
-        .copy_from_slice(&scan_tag(&shared_secret, &view_public_key_hash));
+    let randomness = random_32()?;
+    let (portal_record, payment_secret) = encapsulate(recipient, &randomness);
     Ok(SentPortalRecord {
         portal_record,
         portal_owner_blinding: portal_owner_blinding(&payment_secret),
     })
 }
 
-/// ML-KEM.Encaps: 32 bytes from the system generator, then
-/// ML-KEM.Encaps_internal.
-fn encapsulate(
-    recipient: &MlKem1024ViewPublicKey,
-) -> Result<([u8; KEM_CIPHERTEXT_LEN], Zeroizing<[u8; 32]>), RandomnessError> {
+fn random_32() -> Result<Zeroizing<[u8; 32]>, RandomnessError> {
     let mut randomness = Zeroizing::new([0_u8; 32]);
     account_secret::fill_random(&mut randomness[..])?;
+    Ok(randomness)
+}
+
+/// ML-KEM.Encaps_internal with `randomness`: `kem_ciphertext ‖ scan_tag` and the
+/// payment secret.
+fn encapsulate(
+    recipient: &MlKem1024ViewPublicKey,
+    randomness: &[u8; 32],
+) -> ([u8; PORTAL_RECORD_LEN], Zeroizing<[u8; 32]>) {
     let (ciphertext, shared_secret) = mlkem1024::encapsulate(&recipient.key, *randomness);
-    Ok((*ciphertext.as_slice(), Zeroizing::new(shared_secret)))
-}
-
-/// The three parts of an announcement.
-struct AnnouncementParts<'a> {
-    kem_ciphertext: &'a [u8; KEM_CIPHERTEXT_LEN],
-    scan_tag: &'a [u8; SCAN_TAG_LEN],
-    outputs: &'a [[u8; OUTPUT_LEN]],
-}
-
-impl<'a> AnnouncementParts<'a> {
-    fn parse(announcement: &'a [u8]) -> Result<Self, InvalidAnnouncementLength> {
-        let len = announcement.len();
-        if len < MIN_ANNOUNCEMENT_LEN || !(len - PORTAL_RECORD_LEN).is_multiple_of(OUTPUT_LEN) {
-            return Err(InvalidAnnouncementLength(len));
-        }
-        let (kem_ciphertext, rest) = announcement.split_at(KEM_CIPHERTEXT_LEN);
-        let (scan_tag, outputs) = rest.split_at(SCAN_TAG_LEN);
-        let (outputs, remainder) = outputs.as_chunks::<OUTPUT_LEN>();
-        debug_assert!(remainder.is_empty());
-        Ok(Self {
-            kem_ciphertext: kem_ciphertext.try_into().expect("split at 1568"),
-            scan_tag: scan_tag.try_into().expect("split at 8"),
-            outputs,
-        })
-    }
+    let (kem_ciphertext, shared_secret) = (ciphertext.as_slice(), Zeroizing::new(shared_secret));
+    let view_public_key_hash = recipient.hash();
+    let mut record = [0_u8; PORTAL_RECORD_LEN];
+    record[..KEM_CIPHERTEXT_LEN].copy_from_slice(kem_ciphertext);
+    record[KEM_CIPHERTEXT_LEN..].copy_from_slice(&scan_tag(&shared_secret, &view_public_key_hash));
+    let payment_secret = payment_secret(&shared_secret, &view_public_key_hash, kem_ciphertext);
+    (record, payment_secret)
 }
 
 fn split_portal_record(
@@ -871,43 +797,25 @@ fn portal_owner_blinding(payment_secret: &[u8; 32]) -> Zeroizing<[u8; 32]> {
     blinding
 }
 
-/// The keys of one output: its payload key and its note secret.
+/// The keys of an announcement's output: its payload key and its note secret.
 struct OutputKeys {
     output_payload_key: Zeroizing<[u8; 32]>,
     note_secret: Zeroizing<[u8; 32]>,
 }
 
 impl OutputKeys {
-    /// The keys of output `output_index` of an announcement.
-    fn derive(payment_secret: &[u8; 32], output_index: usize) -> Self {
-        let index = u32::try_from(output_index).expect("output index fits in 32 bits");
-        Self::expand(
+    fn derive(payment_secret: &[u8; 32]) -> Self {
+        let mut okm = Zeroizing::new([0_u8; 64]);
+        hkdf_into(
             payment_secret,
-            &[LABEL_OUTPUT_KEYS, &[0], &index.to_be_bytes()],
-        )
-    }
-
-    /// The keys of the tagged output at `payment_index` of a channel.
-    fn derive_tagged(channel_key: &[u8; CHANNEL_KEY_LEN], payment_index: u32) -> Self {
-        Self::expand(
-            channel_key,
-            &[
-                LABEL_CHANNEL_OUTPUT_KEYS,
-                &[0],
-                &payment_index.to_be_bytes(),
-            ],
-        )
-    }
-
-    /// `HKDF(ikm, info)`: 32 bytes of output payload key, then 30 bytes of
-    /// note secret.
-    fn expand(ikm: &[u8], info_parts: &[&[u8]]) -> Self {
-        let mut okm = Zeroizing::new([0_u8; 32 + NOTE_SECRET_LEN]);
-        hkdf_into(ikm, info_parts, &mut okm[..]);
+            &[LABEL_OUTPUT_KEYS, &[0], &0_u32.to_be_bytes()],
+            &mut okm[..],
+        );
         let mut output_payload_key = Zeroizing::new([0_u8; 32]);
         output_payload_key.copy_from_slice(&okm[..32]);
         let mut note_secret = Zeroizing::new([0_u8; 32]);
-        note_secret[32 - NOTE_SECRET_LEN..].copy_from_slice(&okm[32..]);
+        note_secret.copy_from_slice(&okm[32..]);
+        clear_to_254_bits(&mut note_secret);
         Self {
             output_payload_key,
             note_secret,
@@ -923,40 +831,46 @@ impl OutputKeys {
         );
         keystream
     }
-
-    fn seal(&self, output: &PaymentOutput) -> [u8; OUTPUT_LEN] {
-        let mut sealed = [0_u8; OUTPUT_LEN];
-        sealed[..AMOUNT_LEN].copy_from_slice(&output.amount.to_be_bytes()[16 - AMOUNT_LEN..]);
-        sealed[AMOUNT_LEN..].copy_from_slice(&output.token_id.to_be_bytes());
-        for (byte, key) in sealed.iter_mut().zip(self.keystream().iter()) {
-            *byte ^= key;
-        }
-        sealed
-    }
-
-    fn open(self, sealed: &[u8; OUTPUT_LEN]) -> ReceivedOutput {
-        let mut plain = Zeroizing::new(*sealed);
-        for (byte, key) in plain.iter_mut().zip(self.keystream().iter()) {
-            *byte ^= key;
-        }
-        let mut amount = [0_u8; 16];
-        amount[16 - AMOUNT_LEN..].copy_from_slice(&plain[..AMOUNT_LEN]);
-        let token_id = u32::from_be_bytes(plain[AMOUNT_LEN..].try_into().expect("4 bytes"));
-        ReceivedOutput {
-            amount: u128::from_be_bytes(amount),
-            token_id,
-            note_secret: self.note_secret,
-        }
-    }
 }
 
-/// Opens the outputs of an announcement under its payment secret.
-fn open_outputs(payment_secret: &[u8; 32], outputs: &[[u8; OUTPUT_LEN]]) -> Vec<ReceivedOutput> {
-    outputs
-        .iter()
-        .enumerate()
-        .map(|(output_index, sealed)| OutputKeys::derive(payment_secret, output_index).open(sealed))
-        .collect()
+fn check_amount(amount: u128) -> Result<(), InvalidAmount> {
+    let in_range = (1..=MAX_AMOUNT).contains(&amount);
+    #[cfg(feature = "leakage")]
+    let in_range = crate::leakage::public_flag(in_range);
+    if in_range { Ok(()) } else { Err(InvalidAmount) }
+}
+
+/// `(amount ‖ token_id) XOR keystream`. Refuses an amount out of range.
+fn encode_output(
+    output: &PaymentOutput,
+    keystream: &[u8; OUTPUT_LEN],
+) -> Result<[u8; OUTPUT_LEN], InvalidAmount> {
+    check_amount(output.amount)?;
+    let mut sealed = [0_u8; OUTPUT_LEN];
+    sealed[..AMOUNT_LEN].copy_from_slice(&output.amount.to_be_bytes()[16 - AMOUNT_LEN..]);
+    sealed[AMOUNT_LEN..].copy_from_slice(&output.token_id.to_be_bytes());
+    for (byte, key) in sealed.iter_mut().zip(keystream) {
+        *byte ^= key;
+    }
+    Ok(sealed)
+}
+
+fn open_output(
+    sealed: &[u8; OUTPUT_LEN],
+    keystream: &[u8; OUTPUT_LEN],
+    note_secret: Zeroizing<[u8; 32]>,
+) -> ReceivedOutput {
+    let mut plain = Zeroizing::new(*sealed);
+    for (byte, key) in plain.iter_mut().zip(keystream) {
+        *byte ^= key;
+    }
+    let mut amount = [0_u8; 16];
+    amount[16 - AMOUNT_LEN..].copy_from_slice(&plain[..AMOUNT_LEN]);
+    ReceivedOutput {
+        amount: u128::from_be_bytes(amount),
+        token_id: u32::from_be_bytes(plain[AMOUNT_LEN..].try_into().expect("4 bytes")),
+        note_secret,
+    }
 }
 
 fn sha3_256(parts: &[&[u8]]) -> [u8; 32] {
@@ -967,12 +881,20 @@ fn sha3_256(parts: &[&[u8]]) -> [u8; 32] {
     hasher.finalize().into()
 }
 
-/// HKDF-SHA-256 with [`DELIVERY_SALT`]; `info` is the concatenation of
-/// `info_parts`.
-fn hkdf_into(ikm: &[u8], info_parts: &[&[u8]], okm: &mut [u8]) {
-    Hkdf::<Sha256>::new(Some(DELIVERY_SALT), ikm)
-        .expand_multi_info(info_parts, okm)
+/// HKDF-SHA-256 with [`DELIVERY_SALT`], extracted from `ikm`.
+fn hkdf(ikm: &[u8]) -> Hkdf<Sha256> {
+    Hkdf::new(Some(DELIVERY_SALT), ikm)
+}
+
+/// Expands `key`; `info` is the concatenation of `info_parts`.
+fn expand(key: &Hkdf<Sha256>, info_parts: &[&[u8]], okm: &mut [u8]) {
+    key.expand_multi_info(info_parts, okm)
         .expect("HKDF-SHA-256 output length is valid");
+}
+
+/// [`hkdf`], then [`expand`].
+fn hkdf_into(ikm: &[u8], info_parts: &[&[u8]], okm: &mut [u8]) {
+    expand(&hkdf(ikm), info_parts, okm);
 }
 
 #[cfg(test)]
@@ -1014,36 +936,80 @@ mod tests {
                 scan_tag(&shared_secret, &view_public_key_hash),
                 array::<SCAN_TAG_LEN>(payment["scanTag"].as_str().unwrap())
             );
-            for (output_index, output) in payment["outputs"].as_array().unwrap().iter().enumerate()
-            {
-                let keys = OutputKeys::derive(&secret, output_index);
-                assert_eq!(
-                    *keys.output_payload_key,
-                    array::<32>(output["outputPayloadKey"].as_str().unwrap())
-                );
-                assert_eq!(
-                    *keys.note_secret,
-                    array::<32>(output["noteSecret"].as_str().unwrap())
-                );
-                assert_eq!(
-                    *keys.keystream(),
-                    array::<OUTPUT_LEN>(output["keystream"].as_str().unwrap())
-                );
-                let sealed = keys.seal(&PaymentOutput {
-                    amount: output["amount"].as_str().unwrap().parse().unwrap(),
-                    token_id: output["tokenId"].as_u64().unwrap() as u32,
-                });
-                assert_eq!(
-                    sealed,
-                    array::<OUTPUT_LEN>(output["compactOutput"].as_str().unwrap())
-                );
-            }
+            let output = &payment["output"];
+            let keys = OutputKeys::derive(&secret);
+            assert_eq!(
+                *keys.output_payload_key,
+                array::<32>(output["outputPayloadKey"].as_str().unwrap())
+            );
+            assert_eq!(
+                *keys.note_secret,
+                array::<32>(output["noteSecret"].as_str().unwrap())
+            );
+            assert_eq!(
+                *keys.keystream(),
+                array::<OUTPUT_LEN>(output["keystream"].as_str().unwrap())
+            );
         }
         for record in v["portalRecords"].as_array().unwrap() {
             let secret: [u8; 32] = array(record["paymentSecret"].as_str().unwrap());
             assert_eq!(
                 *portal_owner_blinding(&secret),
                 array::<32>(record["portalOwnerBlinding"].as_str().unwrap())
+            );
+        }
+    }
+
+    // `testdata/v4_delivery.json` gives the encapsulation randomness of every
+    // record that has one, so whole records are compared.
+    #[test]
+    fn published_records_come_out_of_their_randomness() {
+        let v: serde_json::Value =
+            serde_json::from_str(include_str!("../testdata/v4_delivery.json")).unwrap();
+        let randomness =
+            |i: &str| -> [u8; 32] { array(v["encapsulationRandomness"][i].as_str().unwrap()) };
+        let recipient = |name: &str, version: u32| {
+            let secret = array(v["accounts"][name]["accountSecret"].as_str().unwrap());
+            let secret = AccountSecret::from_device_copy(&secret).unwrap();
+            MlKem1024ViewKey::from_account_secret(&secret, version)
+                .view_public_key()
+                .clone()
+        };
+        let cases = [
+            ("1", "payee", 0, &v["spends"][0]["notes"][0]),
+            ("2", "curvy", 0, &v["spends"][0]["notes"][3]),
+            ("3", "curvy", 0, &v["spends"][1]["notes"][2]),
+        ];
+        for (i, name, version, note) in cases {
+            let output = PaymentOutput {
+                amount: amount_from_dec(note["amount"].as_str().unwrap()).unwrap(),
+                token_id: note["token"].as_u64().unwrap() as u32,
+            };
+            let sent = announcement(&recipient(name, version), &output, &randomness(i)).unwrap();
+            assert_eq!(
+                sent.announcement[..],
+                unhex(note["record"].as_str().unwrap())[..]
+            );
+            assert_eq!(
+                *sent.note_secret,
+                array::<32>(note["noteSecret"].as_str().unwrap())
+            );
+        }
+        let first = PaymentOutput {
+            amount: 42,
+            token_id: 1,
+        };
+        let sent = announcement(&recipient("payee", 1), &first, &randomness("5")).unwrap();
+        assert_eq!(
+            sent.announcement[..],
+            unhex(v["channel"]["firstRecord"].as_str().unwrap())[..]
+        );
+        for (i, name, portal) in [("4", "payee", &v["portal"]), ("6", "payer", &v["exit"])] {
+            let (record, secret) = encapsulate(&recipient(name, 0), &randomness(i));
+            assert_eq!(record[..], unhex(portal["record"].as_str().unwrap())[..]);
+            assert_eq!(
+                *portal_owner_blinding(&secret),
+                array::<32>(portal["blinding"].as_str().unwrap())
             );
         }
     }
@@ -1106,13 +1072,11 @@ mod fast_scan_tests {
             .unwrap()
     }
 
-    fn outputs(count: u32) -> Vec<PaymentOutput> {
-        (0..count)
-            .map(|i| PaymentOutput {
-                amount: 1_000_000 + u128::from(i),
-                token_id: i,
-            })
-            .collect()
+    fn output(token_id: u32) -> PaymentOutput {
+        PaymentOutput {
+            amount: 1_000_000,
+            token_id,
+        }
     }
 
     #[test]
@@ -1131,7 +1095,7 @@ mod fast_scan_tests {
         }
     }
 
-    // Six kinds of announcement: addressed to the key with 1 to 4 outputs,
+    // Six kinds of announcement: addressed to the key,
     // addressed to another key, addressed to the key with a ciphertext bit
     // flipped, random bytes, another key's ciphertext carrying the tag the fast
     // filter computes for it, and the key's own ciphertext perturbed so that it
@@ -1145,23 +1109,23 @@ mod fast_scan_tests {
         assert_eq!(conformant.scan_mode(), ScanMode::Conformant);
         assert_eq!(fast_key.scan_mode(), ScanMode::Fast);
         let other = view_key(8);
-        let mut random = [0_u8; MIN_ANNOUNCEMENT_LEN];
+        let mut random = [0_u8; ANNOUNCEMENT_LEN];
         let (mut found, mut filter_passed_then_rejected) = (0, 0);
 
         for case in 0..600_u32 {
-            let mut announcement = match case % 6 {
+            let announcement = match case % 6 {
                 0 => {
-                    send_payment(conformant.view_public_key(), &outputs(1 + case % 4))
+                    send_payment(conformant.view_public_key(), &output(case))
                         .unwrap()
                         .announcement
                 }
                 1 => {
-                    send_payment(other.view_public_key(), &outputs(1))
+                    send_payment(other.view_public_key(), &output(1))
                         .unwrap()
                         .announcement
                 }
                 2 => {
-                    let mut a = send_payment(conformant.view_public_key(), &outputs(1))
+                    let mut a = send_payment(conformant.view_public_key(), &output(1))
                         .unwrap()
                         .announcement;
                     a[(case as usize * 131) % KEM_CIPHERTEXT_LEN] ^= 1 << (case % 8);
@@ -1169,10 +1133,10 @@ mod fast_scan_tests {
                 }
                 3 => {
                     account_secret::fill_random(&mut random).unwrap();
-                    random.to_vec()
+                    random
                 }
                 4 => {
-                    let mut a = send_payment(other.view_public_key(), &outputs(1))
+                    let mut a = send_payment(other.view_public_key(), &output(1))
                         .unwrap()
                         .announcement;
                     let tag = candidate_tag(&fast_key, &a);
@@ -1180,7 +1144,7 @@ mod fast_scan_tests {
                     a
                 }
                 _ => {
-                    let mut a = send_payment(conformant.view_public_key(), &outputs(1))
+                    let mut a = send_payment(conformant.view_public_key(), &output(1))
                         .unwrap()
                         .announcement;
                     // The lowest bit of a `u` coefficient: decryption still
@@ -1189,13 +1153,9 @@ mod fast_scan_tests {
                     a
                 }
             };
-            if case % 6 == 3 && case % 12 == 3 {
-                announcement.truncate(MIN_ANNOUNCEMENT_LEN);
-            }
-
-            let expected = conformant.scan_announcement(&announcement).unwrap();
+            let expected = conformant.scan_announcement(&announcement);
             assert_eq!(
-                fast_key.scan_announcement(&announcement).unwrap(),
+                fast_key.scan_announcement(&announcement),
                 expected,
                 "case {case}"
             );

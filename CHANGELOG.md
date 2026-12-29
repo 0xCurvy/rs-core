@@ -25,22 +25,21 @@ candidates could break APIs from one candidate to the next.
 - `curvy_core::mlkem_delivery`: ML-KEM-1024 note delivery with the salt `curvy/mlkem1024/delivery/v1`.
 - `MlKem1024ViewKey::from_view_key_seed` and `MlKem1024ViewKey::from_account_secret` build a view key, erased on drop.
 - `MlKem1024ViewPublicKey`: the 1568-byte view public key, checked by `from_bytes`, with its SHA3-256 `hash`.
-- `send_payment` builds an announcement with 16-byte encrypted outputs (amount below 2^96, 4-byte token id) and returns the note secrets.
+- `send_payment` builds a 1592-byte announcement of one note (amount from 1 to 2^96 - 1, 4-byte token id) and returns its 254-bit note secret and `PaymentSecret`.
 - `send_portal_record` builds a 1576-byte portal record and returns the portal owner blinding, a 254-bit value.
-- `MlKem1024ViewKey::scan_announcement`, `scan_announcements`, `scan_portal_record` and `scan_portal_records`.
+- `MlKem1024ViewKey::scan_announcement`, `scan_announcements`, `scan_portal_record` and `scan_portal_records`; a record of another length is passed over.
 - `mlkem-fast-scan` feature: `ScanMode` and `MlKem1024ViewKey::set_scan_mode`; `ScanMode::Fast` decapsulates only announcements whose scan tag matches after K-PKE.Decrypt.
 - `@0xcurvy/rs-core-wasm`: the `MlKem1024ViewKey` class, `mlkem1024SendPayment`, `mlkem1024SendPortalRecord` and `mlkem1024ViewPublicKeyHash`, built with `mlkem-fast-scan`.
-- C ABI: `curvy_mlkem1024_*` functions and `CurvyMlKem1024ScanMode`.
+- C ABI: `curvy_mlkem1024_*` functions; the scan mode is a checked `uint32_t`.
 - `curvy_core::bls12_381::hash_ownership` (feature `poseidon-bls12-381`): `SpendKey` (`from_account_secret`, `pk_hash`, `nullifier_key`), `NullifierKey` (`nullifier`), `owner_hash`, `note_id`, `delivered_note`, `domain_tag` and `domain_tags`. No call returns a key; amounts, token ids and shared secrets out of range are refused.
-- `mlkem_delivery::ChannelKey`: lookup tags, 24-byte tagged outputs (`send_tagged_output`, `open_tagged_output`) and re-keys (`send_rekey`, `open_rekey`).
-- `SentPayment::channel_key`, `ReceivedPayment::channel_key` and `MlKem1024ViewKey::self_channel_key`.
-- `@0xcurvy/rs-core-wasm`: the `MlKem1024ChannelKey` class and `MlKem1024ViewKey.selfChannelKey`.
-- `mlkem1024SendPayment` and the announcement scans return `channelKey`.
-- C ABI: `curvy_mlkem1024_channel_key_*` and `curvy_mlkem1024_view_key_self_channel_key`.
+- `mlkem_delivery::ShortRecords`: 24-byte records from `MlKem1024ViewKey::self_records`, `PaymentSecret::linked_records` and `SessionKey::records`; `MlKem1024ViewKey::self_record_tags` for scans.
+- `bls12_381::delivery` (feature `poseidon-bls12-381`): `AddressRecord` with its `code`, and `delivery_word`.
+- `@0xcurvy/rs-core-wasm`: the `MlKem1024ShortRecords` class, `MlKem1024ViewKey.selfRecords` and `selfRecordTags`, and `mlkem1024SessionKey`.
+- `@0xcurvy/rs-core-wasm` (`--bls12-381`): `bls12381EncodeAddressRecord`, `bls12381DecodeAddressRecord` and `bls12381DeliveryWord`.
+- C ABI: `curvy_mlkem1024_short_records_*`, `curvy_mlkem1024_session_key`, `curvy_bls12_381_encode_address_record`, `curvy_bls12_381_decode_address_record` and `curvy_bls12_381_delivery_word`.
 - `@0xcurvy/rs-core-wasm` (`--bls12-381`): `Bls12381SpendKey`, `Bls12381NullifierKey`, `bls12381HashOwnershipDomainTags`, `bls12381HashOwnershipOwnerHash`, `bls12381HashOwnershipNoteId` and `bls12381HashOwnershipDeliveredNote`.
 - C ABI: `curvy_bls12_381_spend_key_*`, `curvy_bls12_381_nullifier_key_*` and `curvy_bls12_381_hash_ownership_*`.
-- C ABI: `curvy_mlkem1024_send_payment` writes the channel key to `out_channel_key`; announcement scans list each match's channel key.
-- Leakage cases `spend_key`, `nullifier`, `delivered_note` and `channel_tagged_output`.
+- Leakage cases `spend_key`, `nullifier`, `delivered_note` and `short_record`.
 - `crates/signet/scripts/build-graph.sh` reads `CIRCOM_PRIME` (`bn128`, the default, or `bls12381`)
   and prints `prime=`. A `bls12381` graph needs a `curvy-signet-ir-builder` with `--prime`
   (circom-witness-rs 0.2.0 or later), which `ir-builder.pin` names.

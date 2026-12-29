@@ -17,6 +17,7 @@
 //! | [`field`] | [`Fr`], the canonical boundary type [`Bls12381Fr`], decimal and byte codecs | `poseidon-bls12-381` |
 //! | [`note`] | `owner_hash`, `note_id`, `nullifier` | `poseidon-bls12-381` |
 //! | [`hash_ownership`] | spend key, `pkHash`, nullifier key, owner hash, note id and nullifier of hash-owned notes | `poseidon-bls12-381` |
+//! | [`delivery`] | the delivery word of a record, the address record and its code | `poseidon-bls12-381` |
 //! | [`imt`] | [`imt::Imt`], [`imt::IndexedMerkleTree`], [`imt::OrderedMerkleTree`], [`imt::NotesFrontier`], [`imt::ShardedNotesTree`], inclusion proofs, `sharded_root`, `sharded_witness`, the `NOTES_*` constants | `poseidon-bls12-381` |
 //! | [`calldata`] | the calldata binding: commitment, challenge, evaluation, packed form | `poseidon-bls12-381` |
 //! | [`witness`] | the pending-notes commitment builders; the ephemeral-key encoding; with `bls12-381`, the withdrawal and aggregation builders | `poseidon-bls12-381` |
@@ -46,6 +47,7 @@
 
 pub mod calldata;
 pub mod cipher;
+pub mod delivery;
 #[cfg(feature = "bls12-381")]
 pub mod eddsa;
 pub mod field;

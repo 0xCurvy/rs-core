@@ -1,25 +1,26 @@
 use curvy_core::account_secret::MLKEM_SEED_LEN;
 use curvy_core::mlkem_delivery::{
-    self, CHANNEL_KEY_LEN, ChannelKey, MAX_AMOUNT, MlKem1024ViewKey, MlKem1024ViewPublicKey,
-    PORTAL_RECORD_LEN, PaymentOutput, ReceivedOutput, ReceivedPayment, ScanMode, SendError,
-    TAGGED_OUTPUT_LEN, VIEW_PUBLIC_KEY_LEN,
+    self, InvalidAmount, MlKem1024ViewKey, MlKem1024ViewPublicKey, NoteSlot, PaymentOutput,
+    PaymentSecret, ReceivedOutput, ReceivedPayment, SHORT_RECORD_LEN, ScanMode, SendError,
+    SessionKey, ShortRecords, SpendContext, VIEW_PUBLIC_KEY_LEN, amount_from_dec,
 };
 use wasm_bindgen::prelude::*;
 
 use crate::account_secret::{WasmAccountSecret, coded_error, fixed_bytes, key_version_from_js};
+use crate::common::{input_bytes, integer_in_range};
 
 #[wasm_bindgen(typescript_custom_section)]
 const TS_TYPES: &'static str = r#"
-/** One output of a payment. `amount` is a decimal string below `2 ** 96`. */
+/** What a note holds. `amount` is a decimal string from 1 to `2 ** 96 - 1`. */
 export interface MlKem1024PaymentOutput {
   amount: string;
   tokenId: number;
 }
 
 /**
- * An output a scan opened. Unverified until its note id, recomputed from
- * `noteSecret`, `amount` and `tokenId`, matches the note id on chain.
- * `noteSecret` is 32 bytes, the first two zero; erase it (`fill(0)`) after use.
+ * An opened output. Unverified until its note id, recomputed from `noteSecret`,
+ * `amount` and `tokenId`, matches the note id on chain. `noteSecret` is 32
+ * big-endian bytes, a 254-bit value; erase it (`fill(0)`) after use.
  */
 export interface MlKem1024ReceivedOutput {
   amount: string;
@@ -28,23 +29,18 @@ export interface MlKem1024ReceivedOutput {
 }
 
 /**
- * The outputs of an announcement or re-key addressed to the recipient, and the
- * 32-byte key of the channel it opens. Erase `channelKey` (`fill(0)`) once
- * stored.
+ * The output of an announcement addressed to the recipient, and the 32-byte
+ * payment secret it shares with the payer. Erase `paymentSecret` (`fill(0)`)
+ * after use.
  */
 export interface MlKem1024ReceivedPayment {
-  outputs: MlKem1024ReceivedOutput[];
-  channelKey: Uint8Array;
+  output: MlKem1024ReceivedOutput;
+  paymentSecret: Uint8Array;
 }
 
-/**
- * A match in a page scan: the index in the page, the opened outputs and the
- * channel key.
- */
-export interface MlKem1024ScannedPayment {
+/** A match in a page scan: the index in the page and the received payment. */
+export interface MlKem1024ScannedPayment extends MlKem1024ReceivedPayment {
   index: number;
-  outputs: MlKem1024ReceivedOutput[];
-  channelKey: Uint8Array;
 }
 
 /** A match in a portal record page scan. */
@@ -54,29 +50,13 @@ export interface MlKem1024ScannedPortalRecord {
 }
 
 /**
- * What `mlkem1024SendPayment` built, with the 32-byte key of the channel it
- * opens. Erase `noteSecrets` and `channelKey` after use.
+ * What `mlkem1024SendPayment` built, with the 32-byte payment secret the
+ * recipient will share. Erase `noteSecret` and `paymentSecret` after use.
  */
 export interface MlKem1024SentPayment {
   announcement: Uint8Array;
-  noteSecrets: Uint8Array[];
-  channelKey: Uint8Array;
-}
-
-/** What `MlKem1024ChannelKey.sendTaggedOutput` built. Erase `noteSecret` after use. */
-export interface MlKem1024SentTaggedOutput {
-  taggedOutput: Uint8Array;
   noteSecret: Uint8Array;
-}
-
-/**
- * What `MlKem1024ChannelKey.sendRekey` built, with the 32-byte channel key
- * that replaces the old one. Erase `noteSecrets` and `channelKey` after use.
- */
-export interface MlKem1024SentRekey {
-  rekey: Uint8Array;
-  noteSecrets: Uint8Array[];
-  channelKey: Uint8Array;
+  paymentSecret: Uint8Array;
 }
 
 /** What `mlkem1024SendPortalRecord` built. Erase `portalOwnerBlinding` after use. */
@@ -87,32 +67,28 @@ export interface MlKem1024SentPortalRecord {
 
 /**
  * Error thrown by the ML-KEM-1024 delivery functions. `code` is
- * `"invalid-view-public-key"`, `"announcement-length"` (with `length`),
- * `"rekey-length"` (with `length`), `"no-outputs"`, `"amount-too-large"` (with
- * `outputIndex`), `"invalid-amount"` (with `outputIndex`), `"invalid-token-id"`
- * (with `outputIndex`), `"invalid-payment-index"`, `"invalid-count"` or
- * `"randomness"`.
+ * `"invalid-view-public-key"`, `"invalid-amount"`, `"invalid-token-id"`,
+ * `"invalid-slot"`, `"invalid-cycle"`, `"invalid-chain-id"` or `"randomness"`.
  */
 export interface MlKem1024DeliveryError extends Error {
   code:
     | "invalid-view-public-key"
-    | "announcement-length"
-    | "rekey-length"
-    | "no-outputs"
-    | "amount-too-large"
     | "invalid-amount"
     | "invalid-token-id"
-    | "invalid-payment-index"
-    | "invalid-count"
+    | "invalid-slot"
+    | "invalid-cycle"
+    | "invalid-chain-id"
     | "randomness";
-  length?: number;
-  outputIndex?: number;
 }
 "#;
 
 fn set(object: &js_sys::Object, key: &str, value: &JsValue) {
     js_sys::Reflect::set(object, &JsValue::from_str(key), value)
         .expect("setting a property on a fresh object");
+}
+
+fn set_bytes(object: &js_sys::Object, key: &str, bytes: &[u8]) {
+    set(object, key, &js_sys::Uint8Array::from(bytes).into());
 }
 
 fn view_public_key_from_js(bytes: &js_sys::Uint8Array) -> Result<MlKem1024ViewPublicKey, JsValue> {
@@ -123,143 +99,93 @@ fn view_public_key_from_js(bytes: &js_sys::Uint8Array) -> Result<MlKem1024ViewPu
 
 fn received_output(output: &ReceivedOutput) -> JsValue {
     let object = js_sys::Object::new();
-    set(
-        &object,
-        "amount",
-        &JsValue::from_str(&output.amount.to_string()),
-    );
-    set(
-        &object,
-        "tokenId",
-        &JsValue::from_f64(f64::from(output.token_id)),
-    );
-    set(
-        &object,
-        "noteSecret",
-        &js_sys::Uint8Array::from(&output.note_secret[..]).into(),
-    );
+    let amount = output.amount.to_string();
+    set(&object, "amount", &JsValue::from_str(&amount));
+    let token_id = f64::from(output.token_id);
+    set(&object, "tokenId", &JsValue::from_f64(token_id));
+    set_bytes(&object, "noteSecret", &output.note_secret[..]);
     object.into()
 }
 
-fn received_outputs(payment: &ReceivedPayment) -> js_sys::Array {
-    payment.outputs.iter().map(received_output).collect()
-}
-
-fn channel_key_bytes(key: &ChannelKey) -> JsValue {
-    js_sys::Uint8Array::from(&key.to_bytes()[..]).into()
-}
-
-fn received_payment(payment: &ReceivedPayment) -> JsValue {
+fn received_payment(payment: &ReceivedPayment) -> js_sys::Object {
     let object = js_sys::Object::new();
-    set(&object, "outputs", &received_outputs(payment).into());
-    set(
-        &object,
-        "channelKey",
-        &channel_key_bytes(&payment.channel_key),
-    );
-    object.into()
+    set(&object, "output", &received_output(&payment.output));
+    let payment_secret = payment.payment_secret.to_bytes();
+    set_bytes(&object, "paymentSecret", &payment_secret[..]);
+    object
 }
 
-fn note_secrets(secrets: &[zeroize::Zeroizing<[u8; 32]>]) -> js_sys::Array {
-    secrets
-        .iter()
-        .map(|secret| JsValue::from(js_sys::Uint8Array::from(&secret[..])))
-        .collect()
+fn set_index(object: &js_sys::Object, index: usize) {
+    set(object, "index", &JsValue::from_f64(index as f64));
 }
 
-fn send_error(error: SendError) -> JsValue {
-    let message = error.to_string();
-    match error {
-        SendError::NoOutputs => coded_error(&message, "no-outputs", &[]),
-        SendError::AmountTooLarge { output_index } => coded_error(
-            &message,
-            "amount-too-large",
-            &[("outputIndex", output_index)],
-        ),
-        SendError::Randomness(_) => coded_error(&message, "randomness", &[]),
-    }
+fn invalid_amount(error: InvalidAmount) -> JsValue {
+    coded_error(&error.to_string(), "invalid-amount", &[])
 }
 
-/// A payment index or count is a JavaScript number and only an integer from
-/// 0 to `2 ** 32 - 1`.
-fn u32_from_js(value: &JsValue, name: &str, code: &str) -> Result<u32, JsValue> {
-    match value.as_f64() {
-        Some(value) if value.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(&value) => {
-            Ok(value as u32)
-        }
-        _ => Err(coded_error(
-            &format!("{name} must be an integer between 0 and 4294967295"),
-            code,
-            &[],
-        )),
-    }
+fn randomness_error(message: &str) -> JsValue {
+    coded_error(message, "randomness", &[])
 }
 
-/// The most lookup tags one `lookupTags` call returns.
-const MAX_LOOKUP_TAGS: u32 = 1 << 16;
-
-fn payment_index_from_js(value: &JsValue) -> Result<u32, JsValue> {
-    u32_from_js(value, "paymentIndex", "invalid-payment-index")
+fn integer_from_js(
+    value: &JsValue,
+    name: &str,
+    code: &str,
+    min: u32,
+    max: u32,
+) -> Result<u32, JsValue> {
+    integer_in_range(value, min, max).ok_or_else(|| {
+        let message = format!("{name} must be an integer between {min} and {max}");
+        coded_error(&message, code, &[])
+    })
 }
 
-fn byte_pages(pages: &js_sys::Array, what: &str) -> Result<Vec<Vec<u8>>, JsError> {
-    pages
-        .iter()
+fn slot_from_js(value: &JsValue) -> Result<NoteSlot, JsValue> {
+    let slot = integer_from_js(value, "slot", "invalid-slot", 0, 3)?;
+    Ok(NoteSlot::new(slot).expect("a slot from 0 to 3"))
+}
+
+/// An output object: a decimal amount from 1 to `2 ** 96 - 1` and an integer
+/// token id from 0 to `2 ** 32 - 1`.
+fn payment_output(output: &JsValue) -> Result<PaymentOutput, JsValue> {
+    let field = |key: &str| {
+        js_sys::Reflect::get(output, &JsValue::from_str(key)).unwrap_or(JsValue::UNDEFINED)
+    };
+    let amount = field("amount").as_string();
+    let amount = amount.as_deref().and_then(amount_from_dec);
+    let token_id = field("tokenId");
+    Ok(PaymentOutput {
+        amount: amount.ok_or_else(|| invalid_amount(InvalidAmount))?,
+        token_id: integer_from_js(&token_id, "tokenId", "invalid-token-id", 0, u32::MAX)?,
+    })
+}
+
+/// The chain id, pool address and first nullifier of a self record.
+fn spend_context(
+    chain_id: &JsValue,
+    pool: &js_sys::Uint8Array,
+    first_nullifier: [u8; 32],
+) -> Result<SpendContext, JsValue> {
+    let chain_id = chain_id
+        .as_f64()
+        .filter(|id| id.fract() == 0.0 && (1.0..=js_sys::Number::MAX_SAFE_INTEGER).contains(id))
+        .ok_or_else(|| {
+            let message = "chainId must be an integer between 1 and 2 ** 53 - 1";
+            coded_error(message, "invalid-chain-id", &[])
+        })?;
+    Ok(SpendContext {
+        chain_id: chain_id as u64,
+        pool: *fixed_bytes::<20>(pool, "pool")?,
+        first_nullifier,
+    })
+}
+
+fn byte_page(page: &js_sys::Array, what: &str) -> Result<Vec<Vec<u8>>, JsError> {
+    page.iter()
         .map(|item| {
             item.dyn_into::<js_sys::Uint8Array>()
-                .map(|bytes| bytes.to_vec())
                 .map_err(|_| JsError::new(&format!("{what} must be an array of Uint8Array")))
-        })
-        .collect()
-}
-
-/// Parses a decimal amount: ASCII digits only, at most `2 ** 96 - 1`.
-fn amount_from_js(value: &JsValue, output_index: usize) -> Result<u128, JsValue> {
-    let invalid = || {
-        coded_error(
-            &format!("output {output_index} amount must be a decimal string"),
-            "invalid-amount",
-            &[("outputIndex", output_index)],
-        )
-    };
-    let text = value.as_string().ok_or_else(invalid)?;
-    if text.is_empty() || text.len() > 30 || !text.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(invalid());
-    }
-    let amount: u128 = text.parse().map_err(|_| invalid())?;
-    if amount > MAX_AMOUNT {
-        return Err(coded_error(
-            &format!("output {output_index} has an amount above 2^96 - 1"),
-            "amount-too-large",
-            &[("outputIndex", output_index)],
-        ));
-    }
-    Ok(amount)
-}
-
-fn token_id_from_js(value: &JsValue, output_index: usize) -> Result<u32, JsValue> {
-    match value.as_f64() {
-        Some(id) if id.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(&id) => Ok(id as u32),
-        _ => Err(coded_error(
-            &format!("output {output_index} tokenId must be an integer between 0 and 4294967295"),
-            "invalid-token-id",
-            &[("outputIndex", output_index)],
-        )),
-    }
-}
-
-fn payment_outputs(outputs: &js_sys::Array) -> Result<Vec<PaymentOutput>, JsValue> {
-    outputs
-        .iter()
-        .enumerate()
-        .map(|(output_index, output)| {
-            let field = |key: &str| {
-                js_sys::Reflect::get(&output, &JsValue::from_str(key)).unwrap_or(JsValue::UNDEFINED)
-            };
-            Ok(PaymentOutput {
-                amount: amount_from_js(&field("amount"), output_index)?,
-                token_id: token_id_from_js(&field("tokenId"), output_index)?,
-            })
+                .and_then(|bytes| input_bytes(&bytes, what))
         })
         .collect()
 }
@@ -341,35 +267,68 @@ impl WasmMlKem1024ViewKey {
         self.key.view_public_key().hash().to_vec()
     }
 
-    /// The 32-byte key of this view key's self channel, for the account's own
-    /// outputs. Erase the returned array (`fill(0)`) once stored.
-    #[wasm_bindgen(js_name = selfChannelKey)]
-    pub fn self_channel_key(&self) -> js_sys::Uint8Array {
-        js_sys::Uint8Array::from(&self.key.self_channel_key().to_bytes()[..])
+    /// The records of the notes the account makes for itself in the spend of
+    /// `firstNullifier` (32 big-endian bytes) in the pool at the 20-byte address
+    /// `pool` on chain `chainId`. Throws an `MlKem1024DeliveryError`.
+    #[wasm_bindgen(js_name = selfRecords)]
+    pub fn self_records(
+        &self,
+        #[wasm_bindgen(js_name = chainId, unchecked_param_type = "number")] chain_id: JsValue,
+        pool: js_sys::Uint8Array,
+        #[wasm_bindgen(js_name = firstNullifier)] first_nullifier: js_sys::Uint8Array,
+    ) -> Result<WasmMlKem1024ShortRecords, JsValue> {
+        let first_nullifier = fixed_bytes::<32>(&first_nullifier, "firstNullifier")?;
+        let spend = spend_context(&chain_id, &pool, *first_nullifier)?;
+        Ok(WasmMlKem1024ShortRecords {
+            records: self.key.self_records(&spend),
+        })
+    }
+
+    /// The self record tags of many spends of one pool, for a scan.
+    /// `firstNullifiers` holds 32 big-endian bytes for each spend; the result
+    /// holds, for each spend in the same order, the 8-byte tags of its four note
+    /// slots. A spend whose slot holds a 24-byte record that starts with that
+    /// slot's tag is this account's. Throws an `MlKem1024DeliveryError`.
+    #[wasm_bindgen(js_name = selfRecordTags)]
+    pub fn self_record_tags(
+        &self,
+        #[wasm_bindgen(js_name = chainId, unchecked_param_type = "number")] chain_id: JsValue,
+        pool: js_sys::Uint8Array,
+        #[wasm_bindgen(js_name = firstNullifiers)] first_nullifiers: js_sys::Uint8Array,
+    ) -> Result<Vec<u8>, JsValue> {
+        let spend = spend_context(&chain_id, &pool, [0; 32])?;
+        let first_nullifiers = input_bytes(&first_nullifiers, "firstNullifiers")?;
+        let (first_nullifiers, []) = first_nullifiers.as_chunks::<32>() else {
+            let message = "firstNullifiers must hold 32 bytes for each spend";
+            return Err(JsError::new(message).into());
+        };
+        let spends: Vec<SpendContext> = first_nullifiers
+            .iter()
+            .map(|&first_nullifier| SpendContext {
+                first_nullifier,
+                ..spend
+            })
+            .collect();
+        let tags = self.key.self_record_tags(&spends);
+        Ok(tags.as_flattened().as_flattened().to_vec())
     }
 
     /// Scans one announcement. Returns `undefined` when it is not addressed to
-    /// this view key. Throws an `MlKem1024DeliveryError` with `code`
-    /// `"announcement-length"` when its length is not `1576 + 16·n`, n ≥ 1.
+    /// this view key or is not 1592 bytes.
     #[wasm_bindgen(
         js_name = scanAnnouncement,
         unchecked_return_type = "MlKem1024ReceivedPayment | undefined"
     )]
-    pub fn scan_announcement(&self, announcement: js_sys::Uint8Array) -> Result<JsValue, JsValue> {
-        let announcement = announcement.to_vec();
-        match self.key.scan_announcement(&announcement) {
-            Ok(Some(payment)) => Ok(received_payment(&payment)),
-            Ok(None) => Ok(JsValue::UNDEFINED),
-            Err(error) => Err(coded_error(
-                &error.to_string(),
-                "announcement-length",
-                &[("length", error.0)],
-            )),
-        }
+    pub fn scan_announcement(&self, announcement: js_sys::Uint8Array) -> Result<JsValue, JsError> {
+        let announcement = input_bytes(&announcement, "announcement")?;
+        let payment = self.key.scan_announcement(&announcement);
+        Ok(payment.map_or(JsValue::UNDEFINED, |payment| {
+            received_payment(&payment).into()
+        }))
     }
 
     /// Scans a page of announcements and returns the matches in page order.
-    /// Announcements with an invalid length are skipped.
+    /// Records of another length are skipped.
     #[wasm_bindgen(
         js_name = scanAnnouncements,
         unchecked_return_type = "MlKem1024ScannedPayment[]"
@@ -378,45 +337,37 @@ impl WasmMlKem1024ViewKey {
         &self,
         #[wasm_bindgen(unchecked_param_type = "Uint8Array[]")] announcements: js_sys::Array,
     ) -> Result<js_sys::Array, JsError> {
-        let pages = byte_pages(&announcements, "announcements")?;
-        let refs: Vec<&[u8]> = pages.iter().map(Vec::as_slice).collect();
+        let page = byte_page(&announcements, "announcements")?;
+        let refs: Vec<&[u8]> = page.iter().map(Vec::as_slice).collect();
         Ok(self
             .key
             .scan_announcements(&refs)
             .iter()
             .map(|(index, payment)| {
-                let object = js_sys::Object::new();
-                set(&object, "index", &JsValue::from_f64(*index as f64));
-                set(&object, "outputs", &received_outputs(payment).into());
-                set(
-                    &object,
-                    "channelKey",
-                    &channel_key_bytes(&payment.channel_key),
-                );
+                let object = received_payment(payment);
+                set_index(&object, *index);
                 JsValue::from(object)
             })
             .collect())
     }
 
-    /// Scans one 1576-byte portal record. Returns the 32-byte portal owner
-    /// blinding when the record is addressed to this view key, else
-    /// `undefined`. Erase the blinding (`fill(0)`) after use.
+    /// Scans one portal record. Returns the 32-byte portal owner blinding when
+    /// the record is addressed to this view key, and `undefined` when it is not
+    /// or is not 1576 bytes. Erase the blinding (`fill(0)`) after use.
     #[wasm_bindgen(js_name = scanPortalRecord, unchecked_return_type = "Uint8Array | undefined")]
     pub fn scan_portal_record(
         &self,
-        portal_record: js_sys::Uint8Array,
+        #[wasm_bindgen(js_name = portalRecord)] portal_record: js_sys::Uint8Array,
     ) -> Result<JsValue, JsError> {
-        let portal_record = fixed_bytes::<PORTAL_RECORD_LEN>(&portal_record, "portal record")?;
-        Ok(self
-            .key
-            .scan_portal_record(&portal_record)
-            .map_or(JsValue::UNDEFINED, |blinding| {
-                js_sys::Uint8Array::from(&blinding[..]).into()
-            }))
+        let portal_record = input_bytes(&portal_record, "portalRecord")?;
+        let blinding = self.key.scan_portal_record(&portal_record);
+        Ok(blinding.map_or(JsValue::UNDEFINED, |blinding| {
+            js_sys::Uint8Array::from(&blinding[..]).into()
+        }))
     }
 
-    /// Scans a page of 1576-byte portal records and returns the matches in
-    /// page order.
+    /// Scans a page of portal records and returns the matches in page order.
+    /// Records of another length are skipped.
     #[wasm_bindgen(
         js_name = scanPortalRecords,
         unchecked_return_type = "MlKem1024ScannedPortalRecord[]"
@@ -426,55 +377,40 @@ impl WasmMlKem1024ViewKey {
         #[wasm_bindgen(js_name = portalRecords, unchecked_param_type = "Uint8Array[]")]
         portal_records: js_sys::Array,
     ) -> Result<js_sys::Array, JsError> {
-        let records = portal_records
-            .iter()
-            .map(|item| {
-                item.dyn_into::<js_sys::Uint8Array>()
-                    .map_err(|_| JsError::new("portalRecords must be an array of Uint8Array"))
-                    .and_then(|bytes| fixed_bytes::<PORTAL_RECORD_LEN>(&bytes, "portal record"))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let refs: Vec<&[u8; PORTAL_RECORD_LEN]> = records.iter().map(|r| &**r).collect();
+        let page = byte_page(&portal_records, "portalRecords")?;
+        let refs: Vec<&[u8]> = page.iter().map(Vec::as_slice).collect();
         Ok(self
             .key
             .scan_portal_records(&refs)
             .iter()
             .map(|(index, blinding)| {
                 let object = js_sys::Object::new();
-                set(&object, "index", &JsValue::from_f64(*index as f64));
-                set(
-                    &object,
-                    "portalOwnerBlinding",
-                    &js_sys::Uint8Array::from(&blinding[..]).into(),
-                );
+                set_index(&object, *index);
+                set_bytes(&object, "portalOwnerBlinding", &blinding[..]);
                 JsValue::from(object)
             })
             .collect())
     }
 }
 
-/// Encapsulates to a recipient's 1568-byte view public key and builds an
-/// announcement carrying `outputs`. Throws an `MlKem1024DeliveryError`.
+/// Encapsulates to a recipient's 1568-byte view public key and builds a
+/// 1592-byte announcement carrying `output`. Throws an `MlKem1024DeliveryError`.
 #[wasm_bindgen(js_name = mlkem1024SendPayment, unchecked_return_type = "MlKem1024SentPayment")]
 pub fn mlkem1024_send_payment(
     #[wasm_bindgen(js_name = recipientViewPublicKey)] recipient_view_public_key: js_sys::Uint8Array,
-    #[wasm_bindgen(unchecked_param_type = "MlKem1024PaymentOutput[]")] outputs: js_sys::Array,
+    #[wasm_bindgen(unchecked_param_type = "MlKem1024PaymentOutput")] output: JsValue,
 ) -> Result<JsValue, JsValue> {
     let recipient = view_public_key_from_js(&recipient_view_public_key)?;
-    let outputs = payment_outputs(&outputs)?;
-    let sent = mlkem_delivery::send_payment(&recipient, &outputs).map_err(send_error)?;
+    let output = payment_output(&output)?;
+    let sent = mlkem_delivery::send_payment(&recipient, &output).map_err(|error| match error {
+        SendError::Amount(error) => invalid_amount(error),
+        SendError::Randomness(error) => randomness_error(&error.to_string()),
+    })?;
     let object = js_sys::Object::new();
-    set(
-        &object,
-        "announcement",
-        &js_sys::Uint8Array::from(&sent.announcement[..]).into(),
-    );
-    set(
-        &object,
-        "noteSecrets",
-        &note_secrets(&sent.note_secrets).into(),
-    );
-    set(&object, "channelKey", &channel_key_bytes(&sent.channel_key));
+    set_bytes(&object, "announcement", &sent.announcement);
+    set_bytes(&object, "noteSecret", &sent.note_secret[..]);
+    let payment_secret = sent.payment_secret.to_bytes();
+    set_bytes(&object, "paymentSecret", &payment_secret[..]);
     Ok(object.into())
 }
 
@@ -489,19 +425,26 @@ pub fn mlkem1024_send_portal_record(
 ) -> Result<JsValue, JsValue> {
     let recipient = view_public_key_from_js(&recipient_view_public_key)?;
     let sent = mlkem_delivery::send_portal_record(&recipient)
-        .map_err(|error| coded_error(&error.to_string(), "randomness", &[]))?;
+        .map_err(|error| randomness_error(&error.to_string()))?;
     let object = js_sys::Object::new();
-    set(
-        &object,
-        "portalRecord",
-        &js_sys::Uint8Array::from(&sent.portal_record[..]).into(),
-    );
-    set(
+    set_bytes(&object, "portalRecord", &sent.portal_record);
+    set_bytes(
         &object,
         "portalOwnerBlinding",
-        &js_sys::Uint8Array::from(&sent.portal_owner_blinding[..]).into(),
+        &sent.portal_owner_blinding[..],
     );
     Ok(object.into())
+}
+
+/// The 32-byte key of the session whose first announcement has `paymentSecret`.
+/// Erase the returned array (`fill(0)`) once stored.
+#[wasm_bindgen(js_name = mlkem1024SessionKey)]
+pub fn mlkem1024_session_key(
+    #[wasm_bindgen(js_name = paymentSecret)] payment_secret: js_sys::Uint8Array,
+) -> Result<js_sys::Uint8Array, JsError> {
+    let payment_secret = fixed_bytes::<32>(&payment_secret, "paymentSecret")?;
+    let key = PaymentSecret::from_bytes(&payment_secret).session_key();
+    Ok(js_sys::Uint8Array::from(&key.to_bytes()[..]))
 }
 
 /// SHA3-256 of a 1568-byte view public key (FIPS 203 `H(ek)`), after the
@@ -514,186 +457,97 @@ pub fn mlkem1024_view_public_key_hash(
     Ok(view_public_key_from_js(&view_public_key)?.hash().to_vec())
 }
 
-/// The key of a channel between a payer and a recipient, or of a view key's
-/// self channel. Call `free()` to erase it.
+/// The 24-byte records of one spend for a recipient that already shares a key
+/// with the payer: the spender itself (`MlKem1024ViewKey.selfRecords`), whoever
+/// opens the announcement in slot 3 (`linked`), or a session (`session`). Call
+/// `free()` to erase the key.
 ///
-/// Each payment on the channel is one tagged output at a payment index,
-/// counted from 0; the payer uses each index once. Opened outputs are
-/// candidates: check each note id on chain before treating it as a note.
-#[wasm_bindgen(js_name = MlKem1024ChannelKey)]
-pub struct WasmMlKem1024ChannelKey {
-    key: ChannelKey,
+/// To make a record: take `noteSecret(slot)`, compute the note id, then
+/// `seal(slot, output, noteId)`. Opened outputs are candidates: check each note
+/// id on chain before treating it as a note.
+#[wasm_bindgen(js_name = MlKem1024ShortRecords)]
+pub struct WasmMlKem1024ShortRecords {
+    records: ShortRecords,
 }
 
-#[wasm_bindgen(js_class = MlKem1024ChannelKey)]
-impl WasmMlKem1024ChannelKey {
-    /// Imports a 32-byte channel key. The caller owns `bytes`.
-    #[wasm_bindgen(js_name = fromBytes)]
-    pub fn from_bytes(bytes: js_sys::Uint8Array) -> Result<WasmMlKem1024ChannelKey, JsError> {
-        let bytes = fixed_bytes::<CHANNEL_KEY_LEN>(&bytes, "channel key")?;
+#[wasm_bindgen(js_class = MlKem1024ShortRecords)]
+impl WasmMlKem1024ShortRecords {
+    /// The records of the notes beside the announcement in slot 3 that has
+    /// `paymentSecret`, in the same spend.
+    pub fn linked(
+        #[wasm_bindgen(js_name = paymentSecret)] payment_secret: js_sys::Uint8Array,
+    ) -> Result<WasmMlKem1024ShortRecords, JsError> {
+        let payment_secret = fixed_bytes::<32>(&payment_secret, "paymentSecret")?;
         Ok(Self {
-            key: ChannelKey::from_bytes(&bytes),
+            records: PaymentSecret::from_bytes(&payment_secret).linked_records(),
         })
     }
 
-    /// The 32 key bytes, for storage. Erase the returned array (`fill(0)`)
-    /// once stored.
-    #[wasm_bindgen(js_name = toBytes)]
-    pub fn to_bytes(&self) -> js_sys::Uint8Array {
-        js_sys::Uint8Array::from(&self.key.to_bytes()[..])
+    /// The records of `cycle`, an integer from 2 to `2 ** 32 - 1`, of the
+    /// session with the 32-byte `sessionKey`. A payer uses each cycle once.
+    /// Throws an `MlKem1024DeliveryError`.
+    pub fn session(
+        #[wasm_bindgen(js_name = sessionKey)] session_key: js_sys::Uint8Array,
+        #[wasm_bindgen(unchecked_param_type = "number")] cycle: JsValue,
+    ) -> Result<WasmMlKem1024ShortRecords, JsValue> {
+        let session_key = fixed_bytes::<32>(&session_key, "sessionKey")?;
+        let first = mlkem_delivery::FIRST_SHORT_CYCLE;
+        let cycle = integer_from_js(&cycle, "cycle", "invalid-cycle", first, u32::MAX)?;
+        let records = SessionKey::from_bytes(&session_key).records(cycle);
+        Ok(Self {
+            records: records.expect("a cycle from the first short one"),
+        })
     }
 
-    /// The 8-byte lookup tag of `paymentIndex`, an integer from 0 to
-    /// `2 ** 32 - 1`.
-    #[wasm_bindgen(js_name = lookupTag)]
-    pub fn lookup_tag(
-        &self,
-        #[wasm_bindgen(js_name = paymentIndex, unchecked_param_type = "number")]
-        payment_index: JsValue,
-    ) -> Result<Vec<u8>, JsValue> {
-        let payment_index = payment_index_from_js(&payment_index)?;
-        Ok(self.key.lookup_tag(payment_index).to_vec())
+    /// The 8-byte tags of the four note slots, concatenated.
+    pub fn tags(&self) -> Vec<u8> {
+        self.records.tags().as_flattened().to_vec()
     }
 
-    /// The lookup tags of up to `count` payment indexes from `firstIndex`, in
-    /// index order; the window stops at index `2 ** 32 - 1`. `count` is at
-    /// most 65536.
-    #[wasm_bindgen(js_name = lookupTags, unchecked_return_type = "Uint8Array[]")]
-    pub fn lookup_tags(
+    /// The 32-byte note secret of the note in `slot`, 0 to 3. Erase the returned
+    /// array (`fill(0)`) after use.
+    #[wasm_bindgen(js_name = noteSecret)]
+    pub fn note_secret(
         &self,
-        #[wasm_bindgen(js_name = firstIndex, unchecked_param_type = "number")] first_index: JsValue,
-        #[wasm_bindgen(unchecked_param_type = "number")] count: JsValue,
-    ) -> Result<js_sys::Array, JsValue> {
-        let first_index = payment_index_from_js(&first_index)?;
-        let count = u32_from_js(&count, "count", "invalid-count")?;
-        if count > MAX_LOOKUP_TAGS {
-            return Err(coded_error(
-                "count must be at most 65536",
-                "invalid-count",
-                &[],
-            ));
-        }
-        Ok(self
-            .key
-            .lookup_tags(first_index, count)
-            .iter()
-            .map(|tag| JsValue::from(js_sys::Uint8Array::from(&tag[..])))
-            .collect())
+        #[wasm_bindgen(unchecked_param_type = "number")] slot: JsValue,
+    ) -> Result<js_sys::Uint8Array, JsValue> {
+        let secret = self.records.note_secret(slot_from_js(&slot)?);
+        Ok(js_sys::Uint8Array::from(&secret[..]))
     }
 
-    /// Builds the 24-byte tagged output at `paymentIndex`. Throws an
-    /// `MlKem1024DeliveryError`.
-    #[wasm_bindgen(
-        js_name = sendTaggedOutput,
-        unchecked_return_type = "MlKem1024SentTaggedOutput"
-    )]
-    pub fn send_tagged_output(
+    /// The 24-byte record of the note in `slot`. `noteId` is the id, as 32
+    /// big-endian bytes, of the note that `noteSecret(slot)` and `output` make.
+    /// Throws an `MlKem1024DeliveryError`.
+    pub fn seal(
         &self,
-        #[wasm_bindgen(js_name = paymentIndex, unchecked_param_type = "number")]
-        payment_index: JsValue,
+        #[wasm_bindgen(unchecked_param_type = "number")] slot: JsValue,
         #[wasm_bindgen(unchecked_param_type = "MlKem1024PaymentOutput")] output: JsValue,
-    ) -> Result<JsValue, JsValue> {
-        let payment_index = payment_index_from_js(&payment_index)?;
-        let outputs = payment_outputs(&js_sys::Array::of1(&output))?;
-        let sent = self
-            .key
-            .send_tagged_output(payment_index, &outputs[0])
-            .map_err(send_error)?;
-        let object = js_sys::Object::new();
-        set(
-            &object,
-            "taggedOutput",
-            &js_sys::Uint8Array::from(&sent.tagged_output[..]).into(),
-        );
-        set(
-            &object,
-            "noteSecret",
-            &js_sys::Uint8Array::from(&sent.note_secret[..]).into(),
-        );
-        Ok(object.into())
+        #[wasm_bindgen(js_name = noteId)] note_id: js_sys::Uint8Array,
+    ) -> Result<Vec<u8>, JsValue> {
+        let slot = slot_from_js(&slot)?;
+        let output = payment_output(&output)?;
+        let note_id = fixed_bytes::<32>(&note_id, "noteId")?;
+        let record = self.records.seal(slot, &output, &note_id);
+        Ok(record.map_err(invalid_amount)?.to_vec())
     }
 
-    /// Opens a 24-byte tagged output as the one at `paymentIndex`. Returns
-    /// `undefined` when its lookup tag is not that index's tag.
-    #[wasm_bindgen(
-        js_name = openTaggedOutput,
-        unchecked_return_type = "MlKem1024ReceivedOutput | undefined"
-    )]
-    pub fn open_tagged_output(
+    /// Opens the record in `slot` posted beside the note `noteId` (32 big-endian
+    /// bytes). Returns `undefined` when its tag is not that slot's tag or it is
+    /// not 24 bytes.
+    #[wasm_bindgen(unchecked_return_type = "MlKem1024ReceivedOutput | undefined")]
+    pub fn open(
         &self,
-        #[wasm_bindgen(js_name = paymentIndex, unchecked_param_type = "number")]
-        payment_index: JsValue,
-        #[wasm_bindgen(js_name = taggedOutput)] tagged_output: js_sys::Uint8Array,
+        #[wasm_bindgen(unchecked_param_type = "number")] slot: JsValue,
+        record: js_sys::Uint8Array,
+        #[wasm_bindgen(js_name = noteId)] note_id: js_sys::Uint8Array,
     ) -> Result<JsValue, JsValue> {
-        let payment_index = payment_index_from_js(&payment_index)?;
-        let tagged_output = fixed_bytes::<TAGGED_OUTPUT_LEN>(&tagged_output, "tagged output")?;
-        Ok(self
-            .key
-            .open_tagged_output(payment_index, &tagged_output)
-            .map_or(JsValue::UNDEFINED, |output| received_output(&output)))
-    }
-
-    /// Builds a re-key at `paymentIndex`: that index's lookup tag, then an
-    /// announcement to the recipient's 1568-byte view public key carrying
-    /// `outputs`. The returned `channelKey` replaces this key; the next tagged
-    /// output uses its index 0. Throws an `MlKem1024DeliveryError`.
-    #[wasm_bindgen(js_name = sendRekey, unchecked_return_type = "MlKem1024SentRekey")]
-    pub fn send_rekey(
-        &self,
-        #[wasm_bindgen(js_name = paymentIndex, unchecked_param_type = "number")]
-        payment_index: JsValue,
-        #[wasm_bindgen(js_name = recipientViewPublicKey)]
-        recipient_view_public_key: js_sys::Uint8Array,
-        #[wasm_bindgen(unchecked_param_type = "MlKem1024PaymentOutput[]")] outputs: js_sys::Array,
-    ) -> Result<JsValue, JsValue> {
-        let payment_index = payment_index_from_js(&payment_index)?;
-        let recipient = view_public_key_from_js(&recipient_view_public_key)?;
-        let outputs = payment_outputs(&outputs)?;
-        let sent = self
-            .key
-            .send_rekey(payment_index, &recipient, &outputs)
-            .map_err(send_error)?;
-        let object = js_sys::Object::new();
-        set(
-            &object,
-            "rekey",
-            &js_sys::Uint8Array::from(&sent.rekey[..]).into(),
-        );
-        set(
-            &object,
-            "noteSecrets",
-            &note_secrets(&sent.note_secrets).into(),
-        );
-        set(&object, "channelKey", &channel_key_bytes(&sent.channel_key));
-        Ok(object.into())
-    }
-
-    /// Opens a re-key as the one at `paymentIndex` with the recipient's view
-    /// key. Returns `undefined` when its lookup tag is not that index's tag or
-    /// it is not addressed to `viewKey`; the returned `channelKey` replaces
-    /// this key. Throws an `MlKem1024DeliveryError` with `code`
-    /// `"rekey-length"` when its length is not `1584 + 16·n`, n ≥ 1.
-    #[wasm_bindgen(
-        js_name = openRekey,
-        unchecked_return_type = "MlKem1024ReceivedPayment | undefined"
-    )]
-    pub fn open_rekey(
-        &self,
-        #[wasm_bindgen(js_name = viewKey)] view_key: &WasmMlKem1024ViewKey,
-        #[wasm_bindgen(js_name = paymentIndex, unchecked_param_type = "number")]
-        payment_index: JsValue,
-        rekey: js_sys::Uint8Array,
-    ) -> Result<JsValue, JsValue> {
-        let payment_index = payment_index_from_js(&payment_index)?;
-        let rekey = rekey.to_vec();
-        match self.key.open_rekey(&view_key.key, payment_index, &rekey) {
-            Ok(Some(payment)) => Ok(received_payment(&payment)),
-            Ok(None) => Ok(JsValue::UNDEFINED),
-            Err(error) => Err(coded_error(
-                &error.to_string(),
-                "rekey-length",
-                &[("length", error.0)],
-            )),
-        }
+        let slot = slot_from_js(&slot)?;
+        let record = input_bytes(&record, "record")?;
+        let note_id = fixed_bytes::<32>(&note_id, "noteId")?;
+        let Ok(record) = <&[u8; SHORT_RECORD_LEN]>::try_from(record.as_slice()) else {
+            return Ok(JsValue::UNDEFINED);
+        };
+        let output = self.records.open(slot, record, &note_id);
+        Ok(output.map_or(JsValue::UNDEFINED, |output| received_output(&output)))
     }
 }

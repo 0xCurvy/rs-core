@@ -45,10 +45,10 @@ fn main() {
 
     let mut me = MlKem1024ViewKey::from_view_key_seed(&[1; 64]);
     let other = MlKem1024ViewKey::from_view_key_seed(&[2; 64]);
-    let one = [PaymentOutput {
+    let one = PaymentOutput {
         amount: 1_000_000,
         token_id: 1,
-    }];
+    };
     let mine = send_payment(me.view_public_key(), &one)
         .unwrap()
         .announcement;
@@ -62,7 +62,7 @@ fn main() {
         .unwrap()
         .portal_record;
     // A page with 1% of its announcements addressed to `me`.
-    let stream: Vec<Vec<u8>> = (0..page)
+    let stream: Vec<_> = (0..page)
         .map(|i| {
             let recipient = if i % 100 == 0 { &me } else { &other };
             send_payment(recipient.view_public_key(), &one)
@@ -70,7 +70,7 @@ fn main() {
                 .announcement
         })
         .collect();
-    let stream_refs: Vec<&[u8]> = stream.iter().map(Vec::as_slice).collect();
+    let stream_refs: Vec<&[u8]> = stream.iter().map(|record| record.as_slice()).collect();
 
     let mut results: Vec<(String, f64)> = Vec::new();
     let mut record = |name: &str, micros: f64| {
@@ -85,7 +85,7 @@ fn main() {
         }),
     );
     record(
-        "send_payment, 1 output",
+        "send_payment",
         time(runs, 500, || {
             black_box(send_payment(other.view_public_key(), &one).unwrap());
         }),
@@ -106,13 +106,13 @@ fn main() {
         record(
             &format!("{label}: announcement not mine"),
             time(runs, 2000, || {
-                black_box(me.scan_announcement(black_box(&foreign)).unwrap());
+                black_box(me.scan_announcement(black_box(&foreign)));
             }),
         );
         record(
             &format!("{label}: announcement mine, 1 output"),
             time(runs, 2000, || {
-                black_box(me.scan_announcement(black_box(&mine)).unwrap());
+                black_box(me.scan_announcement(black_box(&mine)));
             }),
         );
         record(

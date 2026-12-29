@@ -121,14 +121,14 @@ use curvy_core::mlkem_delivery::{MlKem1024ViewKey, PaymentOutput, send_payment};
 let (secret, _origin) = AccountSecret::generate()?;
 let view_key = MlKem1024ViewKey::from_account_secret(&secret, 0);
 
-let outputs = [PaymentOutput { amount: 1_000_000, token_id: 1 }];
-let sent = send_payment(view_key.view_public_key(), &outputs)?;
+let output = PaymentOutput { amount: 1_000_000, token_id: 1 };
+let sent = send_payment(view_key.view_public_key(), &output)?;
 
 let received = view_key
-    .scan_announcement(&sent.announcement)?
+    .scan_announcement(&sent.announcement)
     .expect("addressed to this view key");
-assert_eq!(received.outputs[0].amount, 1_000_000);
-assert_eq!(*received.outputs[0].note_secret, *sent.note_secrets[0]);
+assert_eq!(received.output.amount, 1_000_000);
+assert_eq!(received.output.note_secret, sent.note_secret);
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
@@ -138,43 +138,45 @@ device, and let nothing observable outside the device depend on a single
 announcement before its note is confirmed. The module docs give the wire
 formats and every derivation.
 
-## ML-KEM-1024 channels
+### Short records
 
-An announcement opens a channel between payer and recipient:
-`SentPayment::channel_key` and `ReceivedPayment::channel_key` hold the same
-`ChannelKey`. Each later payment is a 24-byte tagged output at a payment index
-counted from 0; the recipient keeps the next lookup tags of each channel and
-opens the tagged output whose tag it finds. A re-key at an index carries that
-index's lookup tag in front of an announcement and replaces the channel key on
-both sides. `MlKem1024ViewKey::self_channel_key` is a channel for the account's
-own outputs.
+A note whose recipient already shares a key with the payer gets a 24-byte record
+instead of an announcement. `ShortRecords` makes and opens those of one spend:
+`MlKem1024ViewKey::self_records` for the spender's own notes,
+`PaymentSecret::linked_records` for a second note to whoever opens the
+announcement in slot 3, and `SessionKey::records` for a session's later payments.
 
 ```rust
+# #[cfg(feature = "poseidon-bls12-381")] {
 use curvy_core::account_secret::AccountSecret;
-use curvy_core::mlkem_delivery::{MlKem1024ViewKey, PaymentOutput, send_payment};
+use curvy_core::bls12_381::field::fr_to_be_32;
+use curvy_core::bls12_381::hash_ownership::{SpendKey, delivered_note};
+use curvy_core::mlkem_delivery::{MlKem1024ViewKey, NoteSlot, PaymentOutput, SpendContext};
 
 let (secret, _origin) = AccountSecret::generate()?;
+let pk_hash = SpendKey::from_account_secret(&secret).pk_hash();
 let view_key = MlKem1024ViewKey::from_account_secret(&secret, 0);
-let first = send_payment(view_key.view_public_key(), &[PaymentOutput { amount: 5, token_id: 1 }])?;
-let received = view_key.scan_announcement(&first.announcement)?.expect("addressed");
+let spend = SpendContext { chain_id: 100, pool: [0x11; 20], first_nullifier: [7; 32] };
+let slot = NoteSlot::ALL[1];
 
-let payer = first.channel_key;
-let recipient = received.channel_key;
-let window = recipient.lookup_tags(0, 16);
+// The spender's change.
+let records = view_key.self_records(&spend);
+let change = PaymentOutput { amount: 7, token_id: 1 };
+let note = delivered_note(pk_hash, &records.note_secret(slot), change.amount, change.token_id)?;
+let note_id = fr_to_be_32(&note.note_id);
+let record = records.seal(slot, &change, &note_id)?;
 
-let sent = payer.send_tagged_output(0, &PaymentOutput { amount: 7, token_id: 1 })?;
-let index = window.iter().position(|tag| sent.tagged_output.starts_with(tag)).unwrap() as u32;
-let output = recipient.open_tagged_output(index, &sent.tagged_output).unwrap();
-assert_eq!(output.amount, 7);
-
-let rekey = payer.send_rekey(1, view_key.view_public_key(), &[PaymentOutput { amount: 9, token_id: 1 }])?;
-let opened = recipient.open_rekey(&view_key, 1, &rekey.rekey)?.unwrap();
-assert_eq!(opened.channel_key, rekey.channel_key);
+// Any device of the account finds it by its tag.
+let tags = view_key.self_record_tags(&[spend])[0];
+assert!(record.starts_with(&tags[slot.index()]));
+let opened = view_key.self_records(&spend).open(slot, &record, &note_id).unwrap();
+assert_eq!(opened.amount, 7);
+# }
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-Opened tagged outputs and re-keys are candidates like scan results: confirm the
-note id on chain.
+`bls12_381::delivery` (feature `poseidon-bls12-381`) has the `delivery_word` a proof
+binds a record with, and `AddressRecord`, what an account publishes to be paid.
 
 ## Hash note ownership
 
@@ -195,11 +197,10 @@ let spend_key = SpendKey::from_account_secret(&secret);
 let pk_hash = spend_key.pk_hash(); // published with the view public key
 let view_key = MlKem1024ViewKey::from_account_secret(&secret, 0);
 
-let sent = send_payment(view_key.view_public_key(), &[PaymentOutput { amount: 5, token_id: 1 }])?;
-let payer_note = delivered_note(pk_hash, &sent.note_secrets[0], 5, 1)?;
+let sent = send_payment(view_key.view_public_key(), &PaymentOutput { amount: 5, token_id: 1 })?;
+let payer_note = delivered_note(pk_hash, &sent.note_secret, 5, 1)?;
 
-let received = view_key.scan_announcement(&sent.announcement)?.expect("addressed");
-let output = &received.outputs[0];
+let output = view_key.scan_announcement(&sent.announcement).expect("addressed").output;
 let note = delivered_note(pk_hash, &output.note_secret, output.amount, output.token_id)?;
 assert_eq!(note.note_id, payer_note.note_id); // compare with the note id on chain
 let _nullifier = spend_key.nullifier_key().nullifier(note.note_id);

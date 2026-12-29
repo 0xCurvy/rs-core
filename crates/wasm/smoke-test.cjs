@@ -632,10 +632,7 @@ console.log("Calldata binding and bound pending-commitment vectors passed");
     });
     deliveryChecks++;
   };
-  const opened = (outputs) =>
-    outputs.map((o) => ({ amount: o.amount, tokenId: o.tokenId, noteSecret: o.noteSecret ? hex(o.noteSecret) : undefined }));
-  const expected = (outputs, withSecrets = true) =>
-    outputs.map((o) => ({ amount: o.amount, tokenId: o.tokenId, noteSecret: withSecrets ? o.noteSecret : undefined }));
+  const opened = ({ output, paymentSecret }) => ({ ...output, noteSecret: hex(output.noteSecret), paymentSecret: hex(paymentSecret) });
 
   const keys = v.viewKeys.map((key) => wasm.MlKem1024ViewKey.fromViewKeySeed(bytes(key.viewKeySeed)));
   for (const [i, key] of v.viewKeys.entries()) {
@@ -649,7 +646,10 @@ console.log("Calldata binding and bound pending-commitment vectors passed");
   for (const payment of v.payments) {
     for (const [scanner, key] of keys.entries()) {
       const scanned = key.scanAnnouncement(bytes(payment.announcement));
-      if (scanner === payment.recipient) same(opened(scanned.outputs), expected(payment.outputs), "payment opens");
+      if (scanner === payment.recipient) {
+        const { amount, tokenId, noteSecret } = payment.output;
+        same(opened(scanned), { amount, tokenId, noteSecret, paymentSecret: payment.paymentSecret }, "payment opens");
+      }
       else same(scanned, undefined, "payment to another view key");
     }
   }
@@ -662,7 +662,8 @@ console.log("Calldata binding and bound pending-commitment vectors passed");
   for (const c of v.rejectedAnnouncements) same(keys[c.scanner].scanAnnouncement(bytes(c.announcement)), undefined, c.case);
   for (const c of v.rejectedPortalRecords) same(keys[c.scanner].scanPortalRecord(bytes(c.portalRecord)), undefined, c.case);
   for (const c of v.alteredOutputs) {
-    same(opened(keys[c.scanner].scanAnnouncement(bytes(c.announcement)).outputs).map(({ amount, tokenId }) => ({ amount, tokenId })), c.outputs, c.case);
+    const { amount, tokenId } = keys[c.scanner].scanAnnouncement(bytes(c.announcement)).output;
+    same({ amount, tokenId }, c.output, c.case);
   }
   }
   assert.throws(() => keys[0].setScanMode("quick"), /scan mode/);
@@ -670,22 +671,18 @@ console.log("Calldata binding and bound pending-commitment vectors passed");
 
   const page = [...v.payments.map((p) => bytes(p.announcement)), new Uint8Array(10)];
   same(keys[0].scanAnnouncements(page).map((m) => m.index), v.payments.flatMap((p, i) => (p.recipient === 0 ? [i] : [])), "page scan");
-  same(keys[1].scanPortalRecords(v.portalRecords.map((r) => bytes(r.portalRecord))).map((m) => m.index), [2], "portal page scan");
+  same(keys[1].scanPortalRecords([new Uint8Array(3), ...v.portalRecords.map((r) => bytes(r.portalRecord))]).map((m) => m.index), [3], "portal page scan");
 
   // Round trips through the account secret and both payer functions.
   const secret = wasm.AccountSecret.fromDeviceCopy(new Uint8Array(32).fill(3));
   const recipient = wasm.MlKem1024ViewKey.fromAccountSecret(secret, 5);
   const other = wasm.MlKem1024ViewKey.fromAccountSecret(secret, 6);
-  const outputs = [
-    { amount: "79228162514264337593543950335", tokenId: 4294967295 },
-    { amount: "0", tokenId: 0 },
-    { amount: "123456789", tokenId: 17 },
-  ];
-  const sent = wasm.mlkem1024SendPayment(recipient.viewPublicKey(), outputs);
-  same(sent.announcement.length, 1576 + 16 * outputs.length, "announcement length");
+  const output = { amount: "79228162514264337593543950335", tokenId: 4294967295 };
+  const sent = wasm.mlkem1024SendPayment(recipient.viewPublicKey(), output);
+  same(sent.announcement.length, 1592, "announcement length");
   const received = recipient.scanAnnouncement(sent.announcement);
-  same(received.outputs.map(({ amount, tokenId }) => ({ amount, tokenId })), outputs, "payment round trip");
-  same(received.outputs.map((o) => hex(o.noteSecret)), sent.noteSecrets.map(hex), "note secrets");
+  same(opened(received), { ...output, noteSecret: hex(sent.noteSecret), paymentSecret: hex(sent.paymentSecret) }, "payment round trip");
+  same(sent.noteSecret[0] & 0xc0, 0, "a 254-bit note secret");
   same(other.scanAnnouncement(sent.announcement), undefined, "other key version");
   const portal = wasm.mlkem1024SendPortalRecord(recipient.viewPublicKey());
   same(hex(recipient.scanPortalRecord(portal.portalRecord)), hex(portal.portalOwnerBlinding), "portal round trip");
@@ -694,142 +691,144 @@ console.log("Calldata binding and bound pending-commitment vectors passed");
   const badKey = recipient.viewPublicKey();
   badKey[0] = 0xff;
   badKey[1] |= 0x0f;
-  throwsCode(() => wasm.mlkem1024SendPayment(badKey, outputs), "invalid-view-public-key", {}, "invalid key");
-  throwsCode(() => wasm.mlkem1024SendPayment(recipient.viewPublicKey(), []), "no-outputs", {}, "no outputs");
-  throwsCode(() => wasm.mlkem1024SendPayment(recipient.viewPublicKey(), [outputs[2], { amount: "79228162514264337593543950336", tokenId: 1 }]), "amount-too-large", { outputIndex: 1 }, "amount");
-  for (const amount of ["-1", "1.5", "", " 1", "0x10", 5, 5n, undefined]) {
-    throwsCode(() => wasm.mlkem1024SendPayment(recipient.viewPublicKey(), [{ amount, tokenId: 1 }]), "invalid-amount", { outputIndex: 0 }, `amount ${String(amount)}`);
+  throwsCode(() => wasm.mlkem1024SendPayment(badKey, output), "invalid-view-public-key", {}, "invalid key");
+  for (const amount of ["0", "01", "+1", "-1", "1.5", "", " 1", "0x10", "79228162514264337593543950336", 5, 5n, undefined]) {
+    throwsCode(() => wasm.mlkem1024SendPayment(recipient.viewPublicKey(), { amount, tokenId: 1 }), "invalid-amount", {}, `amount ${String(amount)}`);
   }
   for (const tokenId of [-1, 2 ** 32, 1.5, "1", undefined]) {
-    throwsCode(() => wasm.mlkem1024SendPayment(recipient.viewPublicKey(), [{ amount: "1", tokenId }]), "invalid-token-id", { outputIndex: 0 }, `tokenId ${String(tokenId)}`);
+    throwsCode(() => wasm.mlkem1024SendPayment(recipient.viewPublicKey(), { amount: "1", tokenId }), "invalid-token-id", {}, `tokenId ${String(tokenId)}`);
   }
-  for (const length of [0, 1576, 1591, 1593]) {
-    throwsCode(() => recipient.scanAnnouncement(new Uint8Array(length)), "announcement-length", { length }, `length ${length}`);
+  // A generator that fails gives an error and no record.
+  {
+    const { getRandomValues } = globalThis.crypto;
+    globalThis.crypto.getRandomValues = () => {
+      throw new Error("no entropy");
+    };
+    try {
+      throwsCode(() => wasm.mlkem1024SendPayment(recipient.viewPublicKey(), output), "randomness", {}, "payment without randomness");
+      throwsCode(() => wasm.mlkem1024SendPortalRecord(recipient.viewPublicKey()), "randomness", {}, "portal record without randomness");
+    } finally {
+      globalThis.crypto.getRandomValues = getRandomValues;
+    }
   }
+  for (const length of [0, 23, 1575, 1576, 1591, 1593]) {
+    same(recipient.scanAnnouncement(new Uint8Array(length)), undefined, `length ${length}`);
+  }
+  for (const length of [0, 1575, 1577, 1592]) same(recipient.scanPortalRecord(new Uint8Array(length)), undefined, `length ${length}`);
   for (const bad of [new Uint8Array(63), new Uint8Array(65), "00".repeat(64)]) {
     assert.throws(() => wasm.MlKem1024ViewKey.fromViewKeySeed(bad));
     deliveryChecks++;
   }
-  assert.throws(() => recipient.scanPortalRecord(new Uint8Array(1575)));
+  assert.throws(() => recipient.scanAnnouncement("00".repeat(1592)), /announcement must be a Uint8Array/);
+  assert.throws(() => recipient.scanAnnouncements([sent.announcement, "00"]), /announcements must be an array of Uint8Array/);
   assert.throws(() => wasm.MlKem1024ViewKey.fromAccountSecret(secret, -1), /keyVersion/);
-  deliveryChecks += 2;
+  deliveryChecks += 3;
 
   for (const key of [...keys, recipient, other]) key.free();
   secret.free();
   console.log(`ML-KEM-1024 delivery checks passed: ${deliveryChecks}`);
 }
 
-// ML-KEM-1024 channels: committed vectors, round trips and error codes.
+// ML-KEM-1024 short records: every one of the published v4 records and the error
+// codes. Field elements are 32-byte arrays here.
 {
-  const v = require("../core/testdata/mlkem1024_channel_vectors.json");
-  const delivery = require("../core/testdata/mlkem1024_delivery_vectors.json");
+  const v = require("../core/testdata/v4_delivery.json");
   const hex = (bytes) => Buffer.from(bytes).toString("hex");
   const bytes = (text) => new Uint8Array(Buffer.from(text, "hex"));
-  let channelChecks = 0;
+  const be32 = (decimal) => bytes(BigInt(decimal).toString(16).padStart(64, "0"));
+  let recordChecks = 0;
   const same = (a, b, msg) => {
     assert.deepStrictEqual(a, b, msg);
-    channelChecks++;
+    recordChecks++;
   };
-  const throwsCode = (invoke, code, fields, msg) => {
+  const throwsCode = (invoke, code, msg) => {
     assert.throws(invoke, (error) => {
       assert.ok(error instanceof Error, `${msg}: not an Error`);
       assert.strictEqual(error.code, code, `${msg}: code`);
-      for (const [key, value] of Object.entries(fields)) assert.strictEqual(error[key], value, `${msg}: ${key}`);
       return true;
     });
-    channelChecks++;
+    recordChecks++;
   };
-  const opened = (output) => ({ amount: output.amount, tokenId: output.tokenId, noteSecret: hex(output.noteSecret) });
-  const expected = (output) => ({ amount: output.amount, tokenId: output.tokenId, noteSecret: output.noteSecret });
+  const viewKey = (name, version) => {
+    const secret = wasm.AccountSecret.fromDeviceCopy(bytes(v.accounts[name].accountSecret));
+    const key = wasm.MlKem1024ViewKey.fromAccountSecret(secret, version);
+    secret.free();
+    return key;
+  };
+  const opened = (output) => ({ ...output, noteSecret: hex(output.noteSecret) });
+  const expected = (note) => ({ amount: note.amount, tokenId: note.token, noteSecret: note.noteSecret });
+  const checkShort = (records, note) => {
+    const { slot, amount, token: tokenId } = note;
+    const noteId = be32(note.noteId);
+    same(hex(records.noteSecret(slot)), note.noteSecret, "note secret");
+    same(hex(records.seal(slot, { amount, tokenId }, noteId)), note.record, `${note.form} record`);
+    same(opened(records.open(slot, bytes(note.record), noteId)), expected(note), `${note.form} record opens`);
+    same(records.open((slot + 1) % 4, bytes(note.record), noteId), undefined, "another slot");
+    same(hex(records.tags().slice(8 * slot, 8 * slot + 8)), note.record.slice(0, 16), "tag");
+    records.free();
+  };
 
-  const viewKeys = delivery.viewKeys.map((key) => wasm.MlKem1024ViewKey.fromViewKeySeed(bytes(key.viewKeySeed)));
-  for (const channel of v.channels) {
-    const payment = delivery.payments[channel.payment];
-    same(hex(viewKeys[payment.recipient].scanAnnouncement(bytes(payment.announcement)).channelKey), channel.channelKey, "first contact channel key");
+  const pool = bytes(v.pool.slice(2));
+  const nullifier = be32(v.firstNullifier);
+  for (const { selfVersion, notes } of v.spends) {
+    for (const note of notes) {
+      if (note.form === "announcement") {
+        const key = viewKey(note.owner === "payee" ? "payee" : "curvy", 0);
+        same(opened(key.scanAnnouncement(bytes(note.record)).output), expected(note), "announcement opens");
+        key.free();
+      } else if (note.form === "self") {
+        const key = viewKey("payer", selfVersion);
+        const tags = key.selfRecordTags(v.chainId, pool, new Uint8Array([...nullifier, ...new Uint8Array(32)]));
+        same(tags.length, 64, "tags of two spends");
+        same(hex(tags.slice(8 * note.slot, 8 * note.slot + 8)), note.record.slice(0, 16), "self record tag");
+        checkShort(key.selfRecords(v.chainId, pool, nullifier), note);
+        key.free();
+      } else if (note.form === "linked") {
+        const key = viewKey("curvy", 0);
+        checkShort(wasm.MlKem1024ShortRecords.linked(key.scanAnnouncement(bytes(notes[3].record)).paymentSecret), note);
+        key.free();
+      }
+    }
   }
-  same(hex(viewKeys[0].scanAnnouncements([bytes(delivery.payments[0].announcement)])[0].channelKey), v.channels[0].channelKey, "page channel key");
-  for (const channel of v.selfChannels) {
-    same(hex(viewKeys[channel.viewKey].selfChannelKey()), channel.selfChannelKey, "self channel key");
-  }
-  const channelKey = (index) => wasm.MlKem1024ChannelKey.fromBytes(bytes(v.channels[index].channelKey));
-  for (const vector of v.lookupTags) {
-    const key = channelKey(vector.channel);
-    same(hex(key.lookupTag(vector.paymentIndex)), vector.lookupTag, "lookupTag");
+  for (const portal of [v.portal, v.exit]) {
+    const key = viewKey(portal.owner, 0);
+    same(hex(key.scanPortalRecord(bytes(portal.record))), portal.blinding, "portal record");
     key.free();
   }
-  const tagged = [
-    ...v.taggedOutputs.map((vector) => [channelKey(vector.channel), vector]),
-    ...v.selfTaggedOutputs.map((vector) => [wasm.MlKem1024ChannelKey.fromBytes(viewKeys[vector.viewKey].selfChannelKey()), vector]),
-  ];
-  for (const [key, vector] of tagged) {
-    const sent = key.sendTaggedOutput(vector.paymentIndex, { amount: vector.amount, tokenId: vector.tokenId });
-    same(hex(sent.taggedOutput), vector.taggedOutput, "taggedOutput");
-    same(hex(sent.noteSecret), vector.noteSecret, "tagged note secret");
-    same(opened(key.openTaggedOutput(vector.paymentIndex, sent.taggedOutput)), expected(vector), "openTaggedOutput");
-    same(key.openTaggedOutput((vector.paymentIndex + 1) % 2 ** 32, sent.taggedOutput), undefined, "other index");
-    key.free();
-  }
-  for (const vector of v.rekeys) {
-    const key = channelKey(vector.channel);
-    const received = key.openRekey(viewKeys[vector.recipient], vector.paymentIndex, bytes(vector.rekey));
-    same(hex(received.channelKey), vector.newChannelKey, "re-keyed channel key");
-    same(received.outputs.map(opened), vector.outputs.map(expected), "re-key outputs");
-    key.free();
-  }
-  for (const c of v.rejectedRekeys) {
-    const key = channelKey(0);
-    same(key.openRekey(viewKeys[c.viewKey], c.paymentIndex, bytes(c.rekey)), undefined, c.case);
-    key.free();
-  }
+  const payee = viewKey("payee", 1);
+  const sessionKey = wasm.mlkem1024SessionKey(payee.scanAnnouncement(bytes(v.channel.firstRecord)).paymentSecret);
+  same(hex(sessionKey), v.channel.channelKey, "session key");
+  for (const note of v.channel.later) checkShort(wasm.MlKem1024ShortRecords.session(sessionKey, note.cycle), note);
 
-  // Round trip: first contact, tagged outputs, re-key, then the new key.
-  const secret = wasm.AccountSecret.fromDeviceCopy(new Uint8Array(32).fill(9));
-  const recipient = wasm.MlKem1024ViewKey.fromAccountSecret(secret, 0);
-  const first = wasm.mlkem1024SendPayment(recipient.viewPublicKey(), [{ amount: "5", tokenId: 1 }]);
-  const received = recipient.scanAnnouncement(first.announcement);
-  same(hex(received.channelKey), hex(first.channelKey), "payer and recipient channel keys");
-  const payer = wasm.MlKem1024ChannelKey.fromBytes(first.channelKey);
-  const payee = wasm.MlKem1024ChannelKey.fromBytes(received.channelKey);
-  same(hex(payee.toBytes()), hex(first.channelKey), "toBytes");
-  const window = payee.lookupTags(0, 4).map(hex);
-  same(window.length, 4, "window");
-  same(payee.lookupTags(2 ** 32 - 2, 5).length, 2, "window end");
-  const sent = payer.sendTaggedOutput(2, { amount: "79228162514264337593543950335", tokenId: 7 });
-  const found = window.indexOf(hex(sent.taggedOutput.slice(0, 8)));
-  same(found, 2, "lookup");
-  same(payee.openTaggedOutput(found, sent.taggedOutput).amount, "79228162514264337593543950335", "tagged amount");
-  const rekey = payer.sendRekey(3, recipient.viewPublicKey(), [{ amount: "40", tokenId: 1 }, { amount: "2", tokenId: 9 }]);
-  same(rekey.rekey.length, 1600 + 16, "re-key length");
-  const rekeyed = payee.openRekey(recipient, 3, rekey.rekey);
-  same(hex(rekeyed.channelKey), hex(rekey.channelKey), "re-keyed keys agree");
-  same(rekeyed.outputs.map((o) => hex(o.noteSecret)), rekey.noteSecrets.map(hex), "re-key note secrets");
-  same(payee.openRekey(recipient, 4, rekey.rekey), undefined, "re-key at another index");
-  recipient.setScanMode("fast");
-  same(hex(payee.openRekey(recipient, 3, rekey.rekey).channelKey), hex(rekey.channelKey), "fast mode re-key");
-
-  // Error codes and exact-length inputs.
-  for (const bad of [-1, 2 ** 32, 1.5, "0", undefined]) {
-    throwsCode(() => payee.lookupTag(bad), "invalid-payment-index", {}, `paymentIndex ${String(bad)}`);
+  for (const chainId of [0, -1, 1.5, 2 ** 53, "100", 100n, undefined]) {
+    throwsCode(() => payee.selfRecords(chainId, pool, nullifier), "invalid-chain-id", `chainId ${String(chainId)}`);
+    throwsCode(() => payee.selfRecordTags(chainId, pool, nullifier), "invalid-chain-id", `chainId ${String(chainId)}`);
   }
-  throwsCode(() => payee.lookupTags(0, -1), "invalid-count", {}, "count");
-  throwsCode(() => payee.lookupTags(0, 65537), "invalid-count", {}, "count above 65536");
-  same(payee.lookupTags(0, 65536).length, 65536, "largest window");
-  throwsCode(() => payer.sendTaggedOutput(0, { amount: "79228162514264337593543950336", tokenId: 1 }), "amount-too-large", { outputIndex: 0 }, "tagged amount");
-  throwsCode(() => payer.sendTaggedOutput(0, { amount: "1", tokenId: -1 }), "invalid-token-id", { outputIndex: 0 }, "tagged token id");
-  throwsCode(() => payer.sendRekey(0, recipient.viewPublicKey(), []), "no-outputs", {}, "re-key outputs");
-  for (const length of [0, 8, 1592, 1599, 1601]) {
-    throwsCode(() => payee.openRekey(recipient, 0, new Uint8Array(length)), "rekey-length", { length }, `re-key length ${length}`);
+  assert.throws(() => payee.selfRecords(1, new Uint8Array(19), nullifier), /pool must be a Uint8Array containing exactly 20 bytes/);
+  assert.throws(() => payee.selfRecords(1, pool, new Uint8Array(31)), /firstNullifier must be/);
+  assert.throws(() => payee.selfRecordTags(1, pool, new Uint8Array(33)), /32 bytes for each spend/);
+  assert.throws(() => wasm.MlKem1024ShortRecords.linked(new Uint8Array(31)), /paymentSecret must be/);
+  assert.throws(() => wasm.mlkem1024SessionKey(new Uint8Array(33)), /paymentSecret must be/);
+  recordChecks += 5;
+  same(payee.selfRecordTags(1, pool, new Uint8Array(0)).length, 0, "no spends");
+  for (const cycle of [0, 1, 2 ** 32, 2.5, "2", undefined]) {
+    throwsCode(() => wasm.MlKem1024ShortRecords.session(sessionKey, cycle), "invalid-cycle", `cycle ${String(cycle)}`);
   }
-  for (const bad of [new Uint8Array(31), new Uint8Array(33), "00".repeat(32)]) {
-    assert.throws(() => wasm.MlKem1024ChannelKey.fromBytes(bad));
-    channelChecks++;
+  const records = wasm.MlKem1024ShortRecords.session(sessionKey, 2);
+  const output = { amount: "1", tokenId: 1 };
+  for (const slot of [-1, 4, 0.5, "0", null, undefined]) {
+    throwsCode(() => records.noteSecret(slot), "invalid-slot", `slot ${String(slot)}`);
+    throwsCode(() => records.seal(slot, output, nullifier), "invalid-slot", `slot ${String(slot)}`);
+    throwsCode(() => records.open(slot, new Uint8Array(24), nullifier), "invalid-slot", `slot ${String(slot)}`);
   }
-  assert.throws(() => payee.openTaggedOutput(0, new Uint8Array(23)));
-  channelChecks++;
-
-  for (const key of [...viewKeys, recipient, payer, payee]) key.free();
-  secret.free();
-  console.log(`ML-KEM-1024 channel checks passed: ${channelChecks}`);
+  throwsCode(() => records.seal(0, { amount: "0", tokenId: 1 }, nullifier), "invalid-amount", "amount 0");
+  throwsCode(() => records.seal(0, { amount: "1", tokenId: 2 ** 32 }, nullifier), "invalid-token-id", "token 2^32");
+  assert.throws(() => records.seal(0, output, new Uint8Array(31)), /noteId must be/);
+  recordChecks++;
+  for (const length of [0, 23, 25, 1592]) same(records.open(0, new Uint8Array(length), nullifier), undefined, `length ${length}`);
+  records.free();
+  payee.free();
+  console.log(`ML-KEM-1024 short record checks passed: ${recordChecks}`);
 }
 
 // ML-KEM-1024 view key seeds: committed vectors, keyVersion checks, and the
@@ -1832,6 +1831,7 @@ function checkBls12381() {
     const scalarBytes = () => leBytes(eddsa.scalarSignatures[1].secret);
     const signerSummary = (signer) => signer.publicKey();
     const ownershipAccount = wasm.AccountSecret.fromDeviceCopy(new Uint8Array(32).fill(9));
+    const addressRecord = new Uint8Array(Buffer.from(require(path.join(TD, "v4_delivery.json")).accounts.payee.addressRecord, "hex"));
     const cases = {
       bls12381Poseidon: { valid: () => [["1", "2"]] },
       bls12381OwnerHash: { valid: () => ["1", "2", "3"] },
@@ -1890,6 +1890,9 @@ function checkBls12381() {
       "Bls12381ShardedNotesTree.witness": { make: () => { const tree = shardedRestored(); tree.adoptFrozenWitness(...frozenWitness); return tree; }, summary: shardedSummary, valid: () => [frozenNote.noteId] },
       "Bls12381ShardedNotesTree.rewindLiveTo": { make: () => shardedRestored(), summary: shardedSummary, valid: () => [22] },
       "Bls12381ShardedNotesTree.completedShardRoot": { make: () => shardedRestored(), summary: shardedSummary, valid: () => [0] },
+      bls12381DeliveryWord: { valid: () => [bytes(7)] },
+      bls12381EncodeAddressRecord: { valid: () => [1, "2", addressRecord.slice(38)] },
+      bls12381DecodeAddressRecord: { valid: () => [addressRecord.slice()] },
       bls12381HashOwnershipOwnerHash: { valid: () => ["1", new Uint8Array(32)] },
       bls12381HashOwnershipNoteId: { valid: () => ["1", "2", 3] },
       bls12381HashOwnershipDeliveredNote: { valid: () => ["1", new Uint8Array(32), "1", 1] },
@@ -2002,6 +2005,52 @@ function checkBls12381() {
         else delete ArrayBuffer.prototype.detached;
       }
     }
+  }
+
+  // Address records and delivery words: the published test values and the error codes.
+  {
+    const v = require(path.join(TD, "v4_delivery.json"));
+    const hex = (bytes) => Buffer.from(bytes).toString("hex");
+    const unhex = (text) => new Uint8Array(Buffer.from(text, "hex"));
+    const throwsWith = (invoke, fields, message) => {
+      assert.throws(invoke, (error) => {
+        assert.ok(error instanceof Error && !(error instanceof WebAssembly.RuntimeError), `${message}: not an Error`);
+        for (const [key, value] of Object.entries(fields)) assert.strictEqual(error[key], value, `${message}: ${key}`);
+        return true;
+      });
+      blsChecks++;
+    };
+    const notes = [...v.spends.flatMap((spend) => spend.notes), ...v.channel.later];
+    for (const note of notes) beq(wasm.bls12381DeliveryWord(unhex(note.record)), note.deliveryWord, `${note.form} delivery word`);
+    for (const account of Object.values(v.accounts)) {
+      const secret = wasm.AccountSecret.fromDeviceCopy(unhex(account.accountSecret));
+      const viewKey = wasm.MlKem1024ViewKey.fromAccountSecret(secret, 0);
+      const record = wasm.bls12381EncodeAddressRecord(0, account.pkHash, viewKey.viewPublicKey());
+      beq(hex(record), account.addressRecord, "address record");
+      const read = wasm.bls12381DecodeAddressRecord(record);
+      const viewPublicKey = viewKey.viewPublicKey();
+      bdeep(read, { features: 0, keyVersion: 0, pkHash: account.pkHash, viewPublicKey, code: account.addressCode }, "address record reads");
+      viewKey.free();
+      secret.free();
+    }
+    const good = unhex(v.accounts.payee.addressRecord);
+    const changed = (change) => () => {
+      const record = good.slice();
+      return wasm.bls12381DecodeAddressRecord(change(record) ?? record);
+    };
+    beq(changed((r) => void (r[1] = 1))().features, 1, "an unknown feature is kept");
+    throwsWith(changed((r) => void (r[0] = 2)), { code: "unknown-version", version: 2 }, "version 2");
+    throwsWith(changed((r) => r.slice(1)), { code: "unknown-version", version: 0 }, "a missing first byte");
+    throwsWith(changed((r) => r.slice(0, 1605)), { code: "invalid-length", length: 1605 }, "1605 bytes");
+    throwsWith(changed((r) => new Uint8Array([...r, 0])), { code: "invalid-length", length: 1607 }, "1607 bytes");
+    throwsWith(changed((r) => void r.fill(0, 6, 38)), { code: "invalid-pk-hash" }, "pkHash 0");
+    throwsWith(changed((r) => void r.set(unhex(R.toString(16)), 6)), { code: "invalid-pk-hash" }, "pkHash r");
+    throwsWith(changed((r) => void r.fill(0xff, 38, 40)), { code: "invalid-view-public-key" }, "a coefficient of 4095");
+    const key = good.slice(38);
+    for (const pkHash of ["0", R.toString(), "01", ""]) {
+      throwsWith(() => wasm.bls12381EncodeAddressRecord(0, pkHash, key), { code: "invalid-pk-hash" }, `pkHash ${pkHash}`);
+    }
+    throwsWith(() => wasm.bls12381EncodeAddressRecord(0, "1", key.slice(1)), { code: "invalid-view-public-key" }, "a 1567-byte key");
   }
 
   // Hash note ownership: the published test values and the error codes. No export

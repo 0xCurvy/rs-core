@@ -3,12 +3,14 @@
 //! Each is a thin wrapper over the bodies in [`crate::ops`].
 
 mod crypto;
+mod delivery;
 mod hash_ownership;
 mod prover;
 mod signers;
 mod trees;
 
 pub use crypto::*;
+pub use delivery::*;
 pub use hash_ownership::*;
 pub use prover::*;
 pub use signers::*;

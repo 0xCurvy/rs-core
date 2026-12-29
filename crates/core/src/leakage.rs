@@ -89,7 +89,7 @@ pub const CASES: &[&str] = &[
     "spend_secret",
     "nullifier",
     "delivered_note",
-    "channel_tagged_output",
+    "short_record",
     #[cfg(feature = "jubjub")]
     "jubjub_mul_secret",
 ];
@@ -249,16 +249,18 @@ pub fn run(case: usize, input: &[u8; 96]) -> [u8; 96] {
             None
         }
         17 => {
-            let key = mlkem_delivery::ChannelKey::from_bytes(scalar);
+            let records = mlkem_delivery::PaymentSecret::from_bytes(scalar).linked_records();
+            let slot = mlkem_delivery::NoteSlot::ALL[1];
+            let note_id = [7_u8; 32];
             let mut amount = [0_u8; 16];
             amount[4..].copy_from_slice(&input[32..44]);
             let payment = mlkem_delivery::PaymentOutput {
                 amount: u128::from_be_bytes(amount),
                 token_id: 1,
             };
-            let sent = key.send_tagged_output(0, &payment).unwrap();
-            let opened = key.open_tagged_output(0, &sent.tagged_output).unwrap();
-            output[..24].copy_from_slice(&sent.tagged_output);
+            let record = records.seal(slot, &payment, &note_id).unwrap();
+            let opened = records.open(slot, &record, &note_id).unwrap();
+            output[..24].copy_from_slice(&record);
             output[32..48].copy_from_slice(&opened.amount.to_be_bytes());
             None
         }

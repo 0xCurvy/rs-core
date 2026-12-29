@@ -582,7 +582,7 @@ fn main() {
         .into(),
     );
     assert_eq!(
-        curvy_mlkem1024_view_key_set_scan_mode(view_key, CurvyMlKem1024ScanMode::Fast),
+        curvy_mlkem1024_view_key_set_scan_mode(view_key, 1),
         CurvyStatus::Ok
     );
     report.insert(
@@ -599,125 +599,110 @@ fn main() {
         })
         .into(),
     );
-    report.insert(
-        "mlkem1024_self_channel_key_vector_key_0".into(),
-        hex(&take_bytes(|out| unsafe {
-            curvy_mlkem1024_view_key_self_channel_key(view_key, out)
-        }))
-        .into(),
-    );
 
-    // ML-KEM-1024 channels: the committed channel vectors.
-    let channel_vectors: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../crates/core/testdata/mlkem1024_channel_vectors.json"
-    ))
-    .expect("could not parse the channel vectors");
-    let channel_bytes = unhex(
-        channel_vectors["channels"][0]["channelKey"]
-            .as_str()
-            .unwrap(),
-    );
-    let channel = take_secret(&|out| unsafe {
-        curvy_mlkem1024_channel_key_from_bytes(channel_bytes.as_ptr(), channel_bytes.len(), out)
-    });
+    // Short records of every kind: the tags, and each slot's note secret and
+    // record of one output beside note id 0x5a….
+    let pool = [0x11_u8; 20];
+    let nullifiers: Vec<u8> = (0..96).collect();
     report.insert(
-        "mlkem1024_channel_lookup_tags_vector_channel_0_from_254".into(),
+        "mlkem1024_self_record_tags_key_0_three_spends".into(),
         hex(&take_bytes(|out| unsafe {
-            curvy_mlkem1024_channel_key_lookup_tags(channel, 254, 3, out)
+            curvy_mlkem1024_view_key_self_record_tags(
+                view_key,
+                100,
+                pool.as_ptr(),
+                pool.len(),
+                nullifiers.as_ptr(),
+                nullifiers.len(),
+                out,
+            )
         }))
         .into(),
     );
-    let mut tagged_report = Vec::new();
-    for vector in channel_vectors["taggedOutputs"].as_array().unwrap() {
-        if vector["channel"] != 0 {
-            continue;
-        }
-        let payment_index = vector["paymentIndex"].as_u64().unwrap() as u32;
-        let amount = c(vector["amount"].as_str().unwrap());
-        let mut tagged = CurvyBytes {
-            ptr: std::ptr::null_mut(),
-            len: 0,
-        };
-        let mut note_secret = CurvyBytes {
-            ptr: std::ptr::null_mut(),
-            len: 0,
-        };
-        assert_eq!(
-            unsafe {
-                curvy_mlkem1024_channel_key_send_tagged_output(
-                    channel,
-                    payment_index,
-                    amount.as_ptr(),
-                    vector["tokenId"].as_u64().unwrap() as u32,
-                    &mut tagged,
-                    &mut note_secret,
-                )
-            },
-            CurvyStatus::Ok,
-            "{}",
-            last_error()
-        );
-        let tagged_bytes = unsafe { std::slice::from_raw_parts(tagged.ptr, tagged.len) }.to_vec();
-        let note_secret_bytes =
-            unsafe { std::slice::from_raw_parts(note_secret.ptr, note_secret.len) }.to_vec();
-        unsafe {
-            curvy_bytes_free(tagged);
-            curvy_bytes_free(note_secret);
-        }
-        let opened: serde_json::Value = serde_json::from_str(&take_string(|out| unsafe {
-            curvy_mlkem1024_channel_key_open_tagged_output(
-                channel,
-                payment_index,
-                tagged_bytes.as_ptr(),
-                tagged_bytes.len(),
-                out,
-            )
-        }))
-        .expect("open output is JSON");
-        tagged_report.push(serde_json::json!([
-            hex(&tagged_bytes),
-            hex(&note_secret_bytes),
-            opened
-        ]));
-    }
-    report.insert(
-        "mlkem1024_channel_tagged_outputs_vector_channel_0".into(),
-        serde_json::to_string(&tagged_report)
-            .expect("encode tagged outputs")
-            .into(),
-    );
-    let view_key_0 = take_secret(&|out| unsafe {
-        curvy_mlkem1024_view_key_from_view_key_seed(seed.as_ptr(), seed.len(), out)
+    let payment_secret = unhex(delivery["payments"][0]["paymentSecret"].as_str().unwrap());
+    let session_key = take_bytes(|out| unsafe {
+        curvy_mlkem1024_session_key(payment_secret.as_ptr(), payment_secret.len(), out)
     });
-    let mut rekeys = Vec::new();
-    for vector in channel_vectors["rekeys"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .chain(channel_vectors["rejectedRekeys"].as_array().unwrap())
-    {
-        let rekey = unhex(vector["rekey"].as_str().unwrap());
-        let opened: serde_json::Value = serde_json::from_str(&take_string(|out| unsafe {
-            curvy_mlkem1024_channel_key_open_rekey(
-                channel,
-                view_key_0,
-                vector["paymentIndex"].as_u64().unwrap() as u32,
-                rekey.as_ptr(),
-                rekey.len(),
-                out,
-            )
-        }))
-        .expect("open re-key is JSON");
-        rekeys.push(opened);
-    }
     report.insert(
-        "mlkem1024_channel_open_rekeys_vector_channel_0_key_0".into(),
-        serde_json::to_string(&rekeys)
-            .expect("encode re-keys")
-            .into(),
+        "mlkem1024_session_key_vector_payment_0".into(),
+        hex(&session_key).into(),
     );
-    curvy_mlkem1024_view_key_free(view_key_0);
-    curvy_mlkem1024_channel_key_free(channel);
+    let kinds = [
+        (
+            "self",
+            take_secret(&|out| unsafe {
+                curvy_mlkem1024_view_key_self_records(
+                    view_key,
+                    100,
+                    pool.as_ptr(),
+                    pool.len(),
+                    nullifiers.as_ptr(),
+                    32,
+                    out,
+                )
+            }),
+        ),
+        (
+            "linked",
+            take_secret(&|out| unsafe {
+                curvy_mlkem1024_short_records_linked(
+                    payment_secret.as_ptr(),
+                    payment_secret.len(),
+                    out,
+                )
+            }),
+        ),
+        (
+            "session",
+            take_secret(&|out| unsafe {
+                curvy_mlkem1024_short_records_session(
+                    session_key.as_ptr(),
+                    session_key.len(),
+                    7,
+                    out,
+                )
+            }),
+        ),
+    ];
+    let (amount, note_id) = (c("123456789"), [0x5a_u8; 32]);
+    for (kind, records) in kinds {
+        let mut made = vec![hex(&take_bytes(|out| unsafe {
+            curvy_mlkem1024_short_records_tags(records, out)
+        }))];
+        for slot in 0..4 {
+            made.push(hex(&take_bytes(|out| unsafe {
+                curvy_mlkem1024_short_records_note_secret(records, slot, out)
+            })));
+            let record = take_bytes(|out| unsafe {
+                curvy_mlkem1024_short_records_seal(
+                    records,
+                    slot,
+                    amount.as_ptr(),
+                    3,
+                    note_id.as_ptr(),
+                    note_id.len(),
+                    out,
+                )
+            });
+            made.push(hex(&record));
+            made.push(take_string(|out| unsafe {
+                curvy_mlkem1024_short_records_open(
+                    records,
+                    slot,
+                    record.as_ptr(),
+                    record.len(),
+                    note_id.as_ptr(),
+                    note_id.len(),
+                    out,
+                )
+            }));
+        }
+        curvy_mlkem1024_short_records_free(records);
+        report.insert(
+            format!("mlkem1024_{kind}_records"),
+            serde_json::to_string(&made).expect("encode records").into(),
+        );
+    }
     curvy_mlkem1024_view_key_free(view_key);
 
     bls12_381(&mut report);
@@ -1100,6 +1085,52 @@ fn bls12_381(report: &mut Report) {
         .into(),
     );
     curvy_bls12_381_frontier_free(frontier);
+
+    // The delivery word and the published address record of the payee.
+    let published: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../crates/core/testdata/v4_delivery.json"
+    ))
+    .expect("could not parse the delivery values");
+    let record: Vec<u8> = (0..=255).collect();
+    report.insert(
+        "bls12_381_delivery_word_0_to_255".into(),
+        take_string(|out| unsafe {
+            curvy_bls12_381_delivery_word(record.as_ptr(), record.len(), out)
+        })
+        .into(),
+    );
+    let text = published["accounts"]["payee"]["addressRecord"]
+        .as_str()
+        .unwrap();
+    let address_record: Vec<u8> = (0..text.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&text[i..i + 2], 16).expect("hex"))
+        .collect();
+    report.insert(
+        "bls12_381_decode_address_record_payee".into(),
+        take_string(|out| unsafe {
+            curvy_bls12_381_decode_address_record(
+                address_record.as_ptr(),
+                address_record.len(),
+                out,
+            )
+        })
+        .into(),
+    );
+    let pk_hash = c("42");
+    report.insert(
+        "bls12_381_encode_address_record_version_7_pk_hash_42".into(),
+        hex(&take_bytes(|out| unsafe {
+            curvy_bls12_381_encode_address_record(
+                7,
+                pk_hash.as_ptr(),
+                address_record[38..].as_ptr(),
+                1568,
+                out,
+            )
+        }))
+        .into(),
+    );
 
     // Hash note ownership: the published test values.
     let ownership: serde_json::Value = serde_json::from_str(include_str!(
