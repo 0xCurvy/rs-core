@@ -20,6 +20,7 @@
 //! | [`imt`] | [`imt::Imt`], [`imt::IndexedMerkleTree`], [`imt::OrderedMerkleTree`], [`imt::NotesFrontier`], [`imt::ShardedNotesTree`], inclusion proofs, `sharded_root`, `sharded_witness`, the `NOTES_*` constants | `poseidon-bls12-381` |
 //! | [`calldata`] | the calldata binding: commitment, challenge, evaluation, packed form | `poseidon-bls12-381` |
 //! | [`witness`] | the pending-notes commitment builders; the ephemeral-key encoding; with `bls12-381`, the withdrawal and aggregation builders | `poseidon-bls12-381` |
+//! | [`v4`] | the v4 circuits' inputs: withdrawal, aggregation and portal recovery of hash-owned notes | `poseidon-bls12-381` |
 //! | [`stealth`] | stealth addressing: meta keys, `send`, `scan`, `viewer_scan`, the note's `shared_secret` | `poseidon-bls12-381` |
 //! | [`cipher`] | the note-data cipher | `poseidon-bls12-381` |
 //! | `eddsa` | EdDSA-Poseidon over Jubjub: the scheme, `Signature`, `NoteSigner`, `SeedNoteSigner`, `ScalarSigningKey` | `bls12-381` |
@@ -53,6 +54,7 @@ pub mod hash_ownership;
 pub mod imt;
 pub mod note;
 pub mod stealth;
+pub mod v4;
 pub mod witness;
 
 pub use crate::poseidon_bls12_381::poseidon;

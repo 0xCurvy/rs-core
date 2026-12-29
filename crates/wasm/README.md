@@ -257,9 +257,10 @@ Instances have `phrase()`, `wrapForPasskey(prf)` (40-byte blob),
   `2 ** 32 - 1`; other values throw. Import it with WebCrypto
   `importKey("raw-seed", seed, "ML-KEM-1024", …)` or any FIPS 203 library that
   takes the 64-byte seed, then erase it.
-- `spendSecret()` returns the account's 32-byte spend secret (big-endian, the
-  first two bytes zero). It spends every note the account owns; erase it after
-  use, or keep it in WebAssembly memory with `SpendSecret.fromAccountSecret`.
+- `spendSecret()` returns the account's 32-byte spend secret (big-endian, a
+  254-bit value). It spends every note the account owns; erase it after use, or
+  keep it in WebAssembly memory with `Bls12381SpendSecret.fromAccountSecret`.
+  `SpendSecret.fromAccountSecret` reduces it modulo the smaller BN254 order.
 - `englishWordlist()` and `englishWordsByPrefix(prefix)` serve phrase entry.
 
 ## ML-KEM-1024 note delivery
@@ -284,8 +285,8 @@ Instances have `phrase()`, `wrapForPasskey(prf)` (40-byte blob),
 - `outputs` are `{ amount, tokenId }`: `amount` a decimal string below `2 ** 96`,
   `tokenId` an integer from 0 to `2 ** 32 - 1`. Scans return
   `{ amount, tokenId, noteSecret }`.
-- Note secrets and portal owner blindings are 32 bytes whose first two bytes
-  are zero. Erase them (`fill(0)`) after use.
+- Note secrets are 32 bytes whose first two bytes are zero; portal owner
+  blindings are 32 bytes, 254-bit values. Erase them (`fill(0)`) after use.
 - A scan result is a candidate: recompute the note id from `noteSecret`,
   `amount` and `tokenId` and compare it with the note id on chain.
 - Scan on the user's own device. Let nothing observable outside the device

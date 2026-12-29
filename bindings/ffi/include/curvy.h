@@ -283,10 +283,9 @@ enum CurvyStatus curvy_account_secret_mlkem1024_view_key_seed(uint64_t handle,
                                                               struct CurvyBytes *out);
 
 /**
- * Writes the account's 32-byte spend secret, big-endian with the first two
- * bytes zero. It spends every note the account owns; `curvy_bytes_free`
- * erases the output. `curvy_spend_secret_from_account_secret` keeps it behind a
- * handle instead.
+ * Writes the account's 32-byte spend secret, a big-endian 254-bit value. It
+ * spends every note the account owns; `curvy_bytes_free` erases the output.
+ * `curvy_spend_secret_from_account_secret` keeps it behind a handle instead.
  * # Safety
  * `out` points to writable `CurvyBytes`. Free output with `curvy_bytes_free`.
  */
@@ -573,8 +572,8 @@ enum CurvyStatus curvy_bls12_381_decode_ephemeral_key(const char *hi, const char
 
 /**
  * Builds the account's spend secret from an account secret handle: the
- * 240-bit value `curvy_account_secret_spend_secret` writes, which is the same
- * for both curves, as a BLS12-381 field element.
+ * 254-bit value `curvy_account_secret_spend_secret` writes, as a BLS12-381
+ * field element.
  * # Safety
  * `out` points to writable handle storage.
  */
@@ -1495,7 +1494,8 @@ CURVY_DEPRECATED("BN254 is removed in a future release")
 int curvy_is_valid_bn254_point(const char *point);
 
 /**
- * Builds the account's spend secret from an account secret handle.
+ * Builds the account's spend secret from an account secret handle: the 254-bit
+ * value `curvy_account_secret_spend_secret` writes, reduced modulo the BN254 order.
  * # Safety
  * `out` points to writable handle storage.
  */

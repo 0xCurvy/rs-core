@@ -227,7 +227,7 @@ inputs and write a handle; `curvy_account_secret_free` erases the secret.
   seed `d ‖ z` (FIPS 203) of the view key for a `uint32_t` key version. It is
   secret; `curvy_bytes_free` erases it.
 - `curvy_account_secret_spend_secret` returns the account's 32-byte spend secret
-  (big-endian, the first two bytes zero). It spends every note the account owns;
+  (big-endian, a 254-bit value). It spends every note the account owns;
   `curvy_bytes_free` erases it.
 - `curvy_account_secret_english_wordlist` and
   `curvy_account_secret_english_words_by_prefix` return JSON string arrays.

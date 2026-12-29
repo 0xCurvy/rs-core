@@ -86,7 +86,7 @@ BIP-39 seed, passphrase or BIP-32 derivation. `export_for_device_copy` hands out
 the secret bytes; the caller must erase every copy after use.
 `mlkem1024_view_key_seed(key_version)` derives the 64-byte ML-KEM-1024 view key
 seed `d ‖ z` (FIPS 203), which the phrase restores for every version.
-`spend_secret()` derives the account's 240-bit spend secret, which has no key
+`spend_secret()` derives the account's 254-bit spend secret, which has no key
 version.
 
 ```rust

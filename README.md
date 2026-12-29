@@ -165,7 +165,8 @@ ML-KEM-1024 view key and finds them again with the view key.
   16-byte output per note: amount (below 2^96) and a 4-byte token id,
   encrypted. A portal record is the first 1576 bytes alone.
 - A scan returns the outputs with their note secrets, or the portal owner
-  blinding. Both are 32-byte big-endian values whose first two bytes are zero.
+  blinding. Both are 32-byte big-endian values: a note secret is 240 bits (its
+  first two bytes are zero), a portal owner blinding 254 bits.
 - A scan result is a candidate: recompute the note id from note secret, amount
   and token id and compare it with the note id on chain before using it.
 - Scan on the user's own device. Let nothing observable outside the device
@@ -220,12 +221,14 @@ deprecated BN254 instance below, and the BLS12-381 one as `Bls12381SpendSecret`,
 | `nullifier = Poseidon(NULLIFIER_DOMAIN, nk, noteId)` | `NullifierKey::nullifier` | `nullifier` | `curvy_nullifier_key_nullifier` |
 | a delivered output's `sharedSecret`, `ownerHash`, `noteId` | `delivered_note` | `hashOwnershipDeliveredNote` | `curvy_hash_ownership_delivered_note` |
 
-- `sk` is `HKDF(account_secret, "spend-secret")`, 240 bits, with the salt
-  `curvy/account/v1`; the recovery phrase restores it.
+- `sk` is `HKDF(account_secret, "spend-secret")` with the top two bits cleared,
+  254 bits, with the salt `curvy/account/v1`; the recovery phrase restores it.
+  BN254, whose scalar field is smaller, reduces it.
 - Domain tags are `SHA-256(label) mod r` of `curvy.owner.sk.v1`,
   `curvy.owner.nk.v1`, `curvy.note.owner.v1`, `curvy.note.id.v1` and
   `curvy.note.nullifier.v1`.
-- `sharedSecret` is a delivery's 240-bit note secret read as an integer. The
+- `sharedSecret` is a delivery's 240-bit note secret read as an integer, or a
+  shielded portal deposit's 254-bit portal owner blinding. The
   `token` field element is the caller's.
 - `sk` and `nk` are erased on drop. `nk` recognizes the account's spent notes
   and cannot spend.

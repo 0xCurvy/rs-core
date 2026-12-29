@@ -25,11 +25,13 @@
 //! | passkey blob | AES-256-KW (RFC 3394) of the secret under the wrap key | 40 B |
 //! | account check id | `HKDF(secret, "account-check-id")` | 32 B |
 //! | ML-KEM-1024 view key seed | `HKDF(secret, "mlkem1024-view-key" ‖ 0x00 ‖ be32(key_version))` | 64 B (`d ‖ z`) |
-//! | spend secret | `HKDF(secret, "spend-secret")`, read as a big-endian integer | 30 B (240 bits) |
+//! | spend secret | `HKDF(secret, "spend-secret")`, the top two bits cleared | 32 B (254 bits) |
 //!
-//! The spend secret is returned as 32 big-endian bytes whose first two bytes are
-//! zero: a 240-bit value, below the BN254 and BLS12-381 scalar field moduli, so
-//! it is a field element of either without reduction. It has no key version.
+//! The spend secret is 32 big-endian bytes, a 254-bit value: below the BLS12-381
+//! scalar field modulus, so it is an element of that field without reduction. It
+//! may be at or above BN254's, which reduces it
+//! ([`crate::protocol::hash_ownership::SpendSecret::from_account_secret`]). It has
+//! no key version.
 //!
 //! The recovery phrase is only an encoding of the secret bytes: no BIP-39 seed
 //! (PBKDF2), passphrase or BIP-32 derivation is involved, and only 24 English
@@ -72,9 +74,6 @@ const LABEL_PASSKEY_WRAP_KEY: &[u8] = b"passkey-wrap-key";
 const LABEL_ACCOUNT_CHECK_ID: &[u8] = b"account-check-id";
 const LABEL_MLKEM1024_VIEW_KEY: &[u8] = b"mlkem1024-view-key";
 const LABEL_SPEND_SECRET: &[u8] = b"spend-secret";
-
-/// Length of the spend secret's HKDF output: 240 bits.
-const SPEND_SECRET_HKDF_LEN: usize = 30;
 
 /// Where an account secret came from. The origin is public; the SDK records it
 /// at creation.
@@ -323,17 +322,14 @@ impl AccountSecret {
         seed
     }
 
-    /// The account's spend secret: 32 big-endian bytes whose first two bytes
-    /// are zero (a 240-bit field element). The recovery phrase restores it.
+    /// The account's spend secret: 32 big-endian bytes, a 254-bit value. The
+    /// recovery phrase restores it.
     /// It is the spend credential of every note the account owns; the caller
     /// must erase every copy after use.
     pub fn spend_secret(&self) -> Zeroizing<[u8; 32]> {
         let mut spend_secret = Zeroizing::new([0_u8; 32]);
-        hkdf_into(
-            &self.0[..],
-            &[LABEL_SPEND_SECRET],
-            &mut spend_secret[32 - SPEND_SECRET_HKDF_LEN..],
-        );
+        hkdf_into(&self.0[..], &[LABEL_SPEND_SECRET], &mut spend_secret[..]);
+        clear_to_254_bits(&mut spend_secret);
         spend_secret
     }
 
@@ -389,6 +385,12 @@ fn hkdf_into(ikm: &[u8], info_parts: &[&[u8]], okm: &mut [u8]) {
     Hkdf::<Sha256>::new(Some(HKDF_SALT), ikm)
         .expand_multi_info(info_parts, okm)
         .expect("HKDF-SHA-256 output length is valid");
+}
+
+/// Clears the top two bits of a big-endian integer. What is left is below
+/// `2^254`, and so below the BLS12-381 scalar field modulus.
+pub(crate) fn clear_to_254_bits(bytes: &mut [u8; 32]) {
+    bytes[0] &= 0x3f;
 }
 
 fn wrap_key(prf_output: &[u8; PRF_OUTPUT_LEN]) -> Zeroizing<[u8; 32]> {

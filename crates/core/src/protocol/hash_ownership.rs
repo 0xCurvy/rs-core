@@ -38,7 +38,9 @@
 //! Field elements cross this module's boundary as canonical 32-byte big-endian
 //! integers below `r`. The note secret of a delivery is 32 bytes whose first
 //! two bytes are zero; read as a big-endian integer it is `sharedSecret`, with
-//! no reduction.
+//! no reduction. The `sharedSecret` of a shielded portal deposit is the portal's
+//! owner blinding, a 254-bit value: [`delivered_note`] refuses it, [`owner_hash`]
+//! and [`note_id`] take it.
 //!
 //! ## Contracts
 //!
@@ -160,10 +162,12 @@ fn field_from_u128<F: ProtocolField>(value: u128) -> F {
 pub struct SpendSecret<F: ProtocolField>(Box<F>);
 
 impl<F: ProtocolField> SpendSecret<F> {
-    /// The account's spend secret ([`AccountSecret::spend_secret`]).
+    /// The account's spend secret ([`AccountSecret::spend_secret`]), a 254-bit
+    /// value: below the BLS12-381 modulus, and reduced modulo BN254's, which is
+    /// smaller.
     pub fn from_account_secret(account_secret: &AccountSecret) -> Self {
         let bytes = account_secret.spend_secret();
-        Self::from_bytes(&bytes).expect("a 240-bit spend secret is below r")
+        Self(Box::new(F::from_be_32_reduced(&bytes)))
     }
 
     /// Imports a spend secret from a canonical 32-byte big-endian field

@@ -65,6 +65,9 @@ fn domain_tags_match_the_vectors() {
 #[test]
 fn spend_secrets_match_the_vectors() {
     let v = vectors();
+    // About a quarter of all 254-bit values are not below BN254's r: one vector is such a value.
+    let vectors = v["spendSecrets"].as_array().unwrap();
+    assert!(vectors.iter().any(|v| v["sk"] != v["spendSecret"]));
     for vector in v["spendSecrets"].as_array().unwrap() {
         let account_secret = AccountSecret::from_device_copy(&unhex(text(vector, "accountSecret")));
         assert_eq!(
@@ -72,6 +75,7 @@ fn spend_secrets_match_the_vectors() {
             text(vector, "spendSecret")
         );
         let spend_secret = SpendSecret::from_account_secret(&account_secret);
+        assert_eq!(hex(&spend_secret.to_bytes()[..]), text(vector, "sk"));
         assert_eq!(fr_to_dec(&spend_secret.pk_hash()), text(vector, "pkHash"));
         assert_eq!(
             hex(&spend_secret.nullifier_key().to_bytes()[..]),
@@ -159,7 +163,6 @@ fn modulus_bytes() -> [u8; 32] {
 fn spend_secret_from_the_account_secret_hashes_with_the_domain_tags() {
     let (account_secret, _) = AccountSecret::generate().unwrap();
     let spend_secret = SpendSecret::from_account_secret(&account_secret);
-    assert_eq!(*spend_secret.to_bytes(), *account_secret.spend_secret());
     let sk = curvy_core::field::fr_from_be_32_checked(&spend_secret.to_bytes()[..]).unwrap();
     let tags = domain_tags();
     assert_eq!(spend_secret.pk_hash(), poseidon(&[tags.spend_secret, sk]));

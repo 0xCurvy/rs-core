@@ -87,7 +87,8 @@ pub struct WasmSpendSecret {
 
 #[wasm_bindgen(js_class = SpendSecret)]
 impl WasmSpendSecret {
-    /// The account's spend secret.
+    /// The account's spend secret, `AccountSecret.spendSecret()` reduced modulo
+    /// the BN254 order.
     #[wasm_bindgen(js_name = fromAccountSecret)]
     pub fn from_account_secret(secret: &WasmAccountSecret) -> WasmSpendSecret {
         Self {

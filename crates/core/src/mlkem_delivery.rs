@@ -32,16 +32,17 @@
 //! | scan tag | `HKDF(shared_secret, "scan-tag" ‖ 0x00 ‖ view_public_key_hash)` | 8 B |
 //! | output keys | `HKDF(payment_secret, "output-keys" ‖ 0x00 ‖ be32(output_index))`: output payload key, then note secret | 32 + 30 B |
 //! | output keystream | `HKDF(output_payload_key, "output-keystream")` | 16 B |
-//! | portal owner blinding | `HKDF(payment_secret, "portal-owner-blinding")` | 30 B |
+//! | portal owner blinding | `HKDF(payment_secret, "portal-owner-blinding")`, the top two bits cleared | 32 B (254 bits) |
 //! | channel key | `HKDF(payment_secret, "channel-key")` | 32 B |
 //! | re-keyed channel key | `HKDF(payment_secret ‖ channel_key, "channel-rekey")`: the re-key's payment secret, then the key it replaces | 32 B |
 //! | self channel key | `HKDF(view_key_seed, "self-channel-key")` | 32 B |
 //! | lookup tag | `HKDF(channel_key, "channel-lookup-tag" ‖ 0x00 ‖ be32(payment_index))` | 8 B |
 //! | channel output keys | `HKDF(channel_key, "channel-output-keys" ‖ 0x00 ‖ be32(payment_index))`: output payload key, then note secret | 32 + 30 B |
 //!
-//! Note secrets and portal owner blindings are returned as 32 big-endian bytes
-//! whose first two bytes are zero (240-bit values), below the BN254 and
-//! BLS12-381 scalar field moduli.
+//! Note secrets are returned as 32 big-endian bytes whose first two bytes are zero
+//! (240-bit values), below the BN254 and BLS12-381 scalar field moduli. Portal
+//! owner blindings are 32 big-endian bytes, 254-bit values: below the BLS12-381
+//! modulus, but not always below BN254's.
 //!
 //! The salt and the labels are part of every delivery made with them. They
 //! never change; a different scheme uses a new salt.
@@ -106,7 +107,9 @@ use sha2::Sha256;
 use sha3::{Digest, Sha3_256};
 use zeroize::Zeroizing;
 
-use crate::account_secret::{self, AccountSecret, MLKEM_SEED_LEN, RandomnessError};
+use crate::account_secret::{
+    self, AccountSecret, MLKEM_SEED_LEN, RandomnessError, clear_to_254_bits,
+};
 
 mod channel;
 #[cfg(feature = "mlkem-fast-scan")]
@@ -155,7 +158,7 @@ const LABEL_CHANNEL_LOOKUP_TAG: &[u8] = b"channel-lookup-tag";
 const LABEL_CHANNEL_OUTPUT_KEYS: &[u8] = b"channel-output-keys";
 
 const AMOUNT_LEN: usize = 12;
-const BLINDED_VALUE_LEN: usize = 30;
+const NOTE_SECRET_LEN: usize = 30;
 
 /// A view public key that fails the FIPS 203 encapsulation key check: a
 /// coefficient of `t` is not below q.
@@ -690,7 +693,7 @@ impl fmt::Debug for SentPayment {
 pub struct SentPortalRecord {
     /// `kem_ciphertext ‖ scan_tag`.
     pub portal_record: [u8; PORTAL_RECORD_LEN],
-    /// The portal owner blinding: 32 big-endian bytes, the first two zero.
+    /// The portal owner blinding: 32 big-endian bytes, a 254-bit value.
     pub portal_owner_blinding: Zeroizing<[u8; 32]>,
 }
 
@@ -852,8 +855,9 @@ fn portal_owner_blinding(payment_secret: &[u8; 32]) -> Zeroizing<[u8; 32]> {
     hkdf_into(
         payment_secret,
         &[LABEL_PORTAL_OWNER_BLINDING],
-        &mut blinding[32 - BLINDED_VALUE_LEN..],
+        &mut blinding[..],
     );
+    clear_to_254_bits(&mut blinding);
     blinding
 }
 
@@ -888,12 +892,12 @@ impl OutputKeys {
     /// `HKDF(ikm, info)`: 32 bytes of output payload key, then 30 bytes of
     /// note secret.
     fn expand(ikm: &[u8], info_parts: &[&[u8]]) -> Self {
-        let mut okm = Zeroizing::new([0_u8; 32 + BLINDED_VALUE_LEN]);
+        let mut okm = Zeroizing::new([0_u8; 32 + NOTE_SECRET_LEN]);
         hkdf_into(ikm, info_parts, &mut okm[..]);
         let mut output_payload_key = Zeroizing::new([0_u8; 32]);
         output_payload_key.copy_from_slice(&okm[..32]);
         let mut note_secret = Zeroizing::new([0_u8; 32]);
-        note_secret[32 - BLINDED_VALUE_LEN..].copy_from_slice(&okm[32..]);
+        note_secret[32 - NOTE_SECRET_LEN..].copy_from_slice(&okm[32..]);
         Self {
             output_payload_key,
             note_secret,

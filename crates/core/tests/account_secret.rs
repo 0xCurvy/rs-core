@@ -374,15 +374,19 @@ fn mlkem1024_view_key_seeds_differ_by_version_and_secret_and_survive_the_phrase(
 }
 
 #[test]
-fn spend_secret_is_240_bits_differs_per_secret_and_survives_the_phrase() {
+fn spend_secret_is_254_bits_differs_per_secret_and_survives_the_phrase() {
     let (secret, _) = AccountSecret::generate().unwrap();
     let spend_secret = secret.spend_secret();
-    assert_eq!(spend_secret[..2], [0, 0]);
-    assert_ne!(spend_secret[2..], [0; 30]);
+    assert_ne!(spend_secret[..2], [0, 0]);
     let restored = AccountSecret::from_phrase(&secret.phrase()).unwrap();
     assert_eq!(*restored.spend_secret(), *spend_secret);
     let (other, _) = AccountSecret::generate().unwrap();
     assert_ne!(*other.spend_secret(), *spend_secret);
-    assert_ne!(spend_secret[2..], secret.mlkem1024_view_key_seed(0)[..30]);
-    assert_ne!(spend_secret[2..], secret.account_check_id()[..30]);
+    assert_ne!(spend_secret[1..], secret.mlkem1024_view_key_seed(0)[1..32]);
+    assert_ne!(spend_secret[1..], secret.account_check_id()[1..]);
+    // Over 64 accounts bit 253 is used and the two above it never are.
+    let first_bytes = (0..64_u8).fold(0, |seen, seed| {
+        seen | AccountSecret::from_device_copy(&[seed; 32]).spend_secret()[0]
+    });
+    assert_eq!(first_bytes, 0x3f);
 }

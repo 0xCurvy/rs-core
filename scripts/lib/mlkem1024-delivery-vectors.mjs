@@ -29,6 +29,7 @@ const LABELS = {
 const MLKEM = { name: "ML-KEM-1024" };
 const SCAN_TAG_LEN = 8;
 const NOTE_SECRET_LEN = 30;
+const PORTAL_OWNER_BLINDING_LEN = 32;
 
 const be32 = (n) => {
   const out = new Uint8Array(4);
@@ -60,6 +61,8 @@ const sha3 = (...parts) => {
 
 // A 30-byte value left-padded with two zero bytes.
 const pad32 = (bytes30) => concat([0, 0], bytes30);
+// The top two bits cleared: a 254-bit big-endian integer.
+const clear254 = (bytes32) => concat([bytes32[0] & 0x3f], bytes32.slice(1));
 
 async function viewKey(seedHex) {
   const decapsulation = await subtle.importKey("raw-seed", unhex(seedHex), MLKEM, true, [
@@ -138,14 +141,14 @@ async function portalRecord(keys, recipient) {
   const key = keys[recipient];
   const kem = await encapsulate(key);
   const { paymentSecret, scanTag } = await derive(key, kem);
-  const blinding = await hkdf(paymentSecret, info(LABELS.portalOwnerBlinding), NOTE_SECRET_LEN);
+  const blinding = await hkdf(paymentSecret, info(LABELS.portalOwnerBlinding), PORTAL_OWNER_BLINDING_LEN);
   return {
     recipient,
     kemCiphertext: hex(kem.kemCiphertext),
     sharedSecret: hex(kem.sharedSecret),
     scanTag: hex(scanTag),
     paymentSecret: hex(paymentSecret),
-    portalOwnerBlinding: hex(pad32(blinding)),
+    portalOwnerBlinding: hex(clear254(blinding)),
     portalRecord: hex(concat(kem.kemCiphertext, scanTag)),
   };
 }
@@ -225,7 +228,7 @@ const alteredOutputs = [
 
 const out = {
   _comment:
-    "ML-KEM-1024 delivery vectors. viewKeys: ML-KEM-1024 key generation from the 64-byte seed (d || z) and SHA3-256 of the view public key. payments and portalRecords: WebCrypto encapsulation; paymentSecret = SHA3-256(be32(1) || sharedSecret || labels.paymentSecret || viewPublicKeyHash || SHA3-256(kemCiphertext)); scanTag, output keys, keystreams and portalOwnerBlinding are HKDF-SHA-256 with salt labels.deliverySalt and info = label, or label 0x00 parameters. noteSecret and portalOwnerBlinding are 30-byte HKDF outputs left-padded with two zero bytes. Computed with WebCrypto and node:crypto by scripts/lib/mlkem1024-delivery-vectors.mjs. Byte strings are unprefixed lowercase hex; amounts are decimal strings.",
+    "ML-KEM-1024 delivery vectors. viewKeys: ML-KEM-1024 key generation from the 64-byte seed (d || z) and SHA3-256 of the view public key. payments and portalRecords: WebCrypto encapsulation; paymentSecret = SHA3-256(be32(1) || sharedSecret || labels.paymentSecret || viewPublicKeyHash || SHA3-256(kemCiphertext)); scanTag, output keys, keystreams and portalOwnerBlinding are HKDF-SHA-256 with salt labels.deliverySalt and info = label, or label 0x00 parameters. noteSecret is a 30-byte HKDF output left-padded with two zero bytes; portalOwnerBlinding is a 32-byte HKDF output with its top two bits cleared. Computed with WebCrypto and node:crypto by scripts/lib/mlkem1024-delivery-vectors.mjs. Byte strings are unprefixed lowercase hex; amounts are decimal strings.",
   labels: LABELS,
   viewKeys: keys.map((key) => ({
     viewKeySeed: key.seedHex,

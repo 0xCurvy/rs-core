@@ -71,8 +71,8 @@ pub struct Bls12381SpendSecret {
 
 #[wasm_bindgen]
 impl Bls12381SpendSecret {
-    /// The account's spend secret: the 240-bit value of
-    /// `AccountSecret.spendSecret()`, the same for both curves.
+    /// The account's spend secret: the 254-bit value of
+    /// `AccountSecret.spendSecret()`.
     #[wasm_bindgen(js_name = fromAccountSecret)]
     pub fn from_account_secret(secret: &WasmAccountSecret) -> Bls12381SpendSecret {
         Self {
