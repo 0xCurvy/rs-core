@@ -33,6 +33,8 @@ leakage = []
 [dependencies]
 crypto-bigint.workspace = true
 aes.workspace = true
+aes-kw.workspace = true
+bip39.workspace = true
 rayon = { workspace = true, optional = true }
 ark-bn254 = { workspace = true, features = ["curve"] }
 ark-ec.workspace = true

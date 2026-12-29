@@ -44,6 +44,39 @@ let _scalar_public_key = scalar_signer.public_key();
 Do not reinterpret key material from one profile as the other: the derivations
 produce different account keys.
 
+## Account secret
+
+`account_secret::AccountSecret` is an account's 32-byte secret, erased on
+drop. Create it from a passkey's WebAuthn `prf` output (`from_passkey_prf`),
+with the system generator (`generate`), or from host random bytes
+(`from_host_random`); restore it from its 24-word recovery phrase
+(`from_phrase`), a passkey blob (`unwrap_with_passkey`) or a device copy
+(`from_device_copy`).
+
+The recovery phrase is the BIP-39 English encoding of the secret bytes only: no
+BIP-39 seed, passphrase or BIP-32 derivation. `export_for_device_copy` hands out
+the secret bytes; the caller must erase every copy after use.
+`mlkem1024_view_key_seed(key_version)` derives the 64-byte ML-KEM-1024 view key
+seed `d ‖ z` (FIPS 203), which the phrase restores for every version.
+
+```rust
+use curvy_core::account_secret::AccountSecret;
+
+let (secret, _origin) = AccountSecret::generate()?;
+let phrase = secret.phrase();
+let restored = AccountSecret::from_phrase(&phrase)?;
+assert_eq!(restored.account_check_id(), secret.account_check_id());
+
+let prf_output = [7_u8; 32]; // from the wrapping passkey's PRF evaluation
+let blob = secret.wrap_for_passkey(&prf_output);
+let opened = AccountSecret::unwrap_with_passkey(&prf_output, &blob)?;
+assert_eq!(opened.account_check_id(), secret.account_check_id());
+
+let view_key_seed = secret.mlkem1024_view_key_seed(0); // erased on drop
+assert_eq!(*restored.mlkem1024_view_key_seed(0), *view_key_seed);
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
 ## Features
 
 The optional `parallel` feature uses Rayon for stealth scans and bulk

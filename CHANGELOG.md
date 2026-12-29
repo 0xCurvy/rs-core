@@ -5,6 +5,23 @@ here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 Every crate, binding and package shares one workspace version. The 0.1.0 release
 candidates could break APIs from one candidate to the next.
 
+## [Unreleased]
+
+### Added
+
+- `curvy_core::account_secret::AccountSecret`: a 32-byte account secret, erased on drop.
+- `AccountSecret::from_passkey_prf` derives a secret from a WebAuthn `prf` output.
+- `AccountSecret::generate` and `AccountSecret::from_host_random` create a secret and report its `SecretOrigin`.
+- `AccountSecret::from_phrase` and `AccountSecret::phrase`: the 24-word BIP-39 English encoding of the secret; `PhraseError` names the word count, unknown-word position or checksum.
+- `AccountSecret::wrap_for_passkey` and `AccountSecret::unwrap_with_passkey`: a 40-byte AES-256-KW passkey blob.
+- `AccountSecret::account_check_id`: a public 32-byte id derived from the secret.
+- `AccountSecret::mlkem1024_view_key_seed`: the 64-byte ML-KEM-1024 view key seed for a key version.
+- `HKDF_SALT`: the `curvy/account/v1` salt of every account secret derivation.
+- `AccountSecret::export_for_device_copy` and `AccountSecret::from_device_copy`.
+- `PRF_INPUT_DERIVE`, `PRF_INPUT_WRAP`, `english_wordlist` and `english_words_by_prefix`.
+- `@0xcurvy/rs-core-wasm`: the `AccountSecret` class (including `mlkem1024ViewKeySeed`), `prfInputDerive`, `prfInputWrap`, `englishWordlist` and `englishWordsByPrefix`.
+- C ABI: `curvy_account_secret_*` functions and `CurvyPhraseError`.
+
 ## [0.1.5] - 2026-11-05
 
 Changes since `v0.1.4`; every crate and both npm packages are at 0.1.5.

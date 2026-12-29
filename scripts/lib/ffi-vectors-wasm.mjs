@@ -94,6 +94,48 @@ report.frontier_next_leaf_frontier_depth10_shard2_9notes = hex(frontier.nextLeaf
 report.frontier_bound_pending_commitment_batch4_ids10to12 = boundCommitment(
   frontier.buildBoundPendingCommitment(4, packFields([10, 11, 12])),
 );
+report.account_secret_prf_input_derive = hex(core.prfInputDerive());
+report.account_secret_prf_input_wrap = hex(core.prfInputWrap());
+const counting = Uint8Array.from({ length: 32 }, (_, i) => i);
+const derived = core.AccountSecret.fromPasskeyPrf(counting);
+report.account_secret_from_passkey_prf_0_to_31 = hex(derived.exportForDeviceCopy());
+report.account_secret_check_id_from_passkey_prf_0_to_31 = hex(derived.accountCheckId());
+report.account_secret_wrap_for_passkey_0x42 = hex(derived.wrapForPasskey(new Uint8Array(32).fill(0x42)));
+for (const keyVersion of [0, 2 ** 32 - 1]) {
+  report[`account_secret_mlkem1024_view_key_seed_${keyVersion}`] = hex(derived.mlkem1024ViewKeySeed(keyVersion));
+}
+report.account_secret_phrase_from_passkey_prf_0_to_31 = derived.phrase();
+derived.free();
+const copy = core.AccountSecret.fromDeviceCopy(counting);
+report.account_secret_phrase_device_copy_0_to_31 = copy.phrase();
+copy.free();
+const phraseOutcome = (phrase) => {
+  try {
+    const secret = core.AccountSecret.fromPhrase(phrase);
+    const bytes = hex(secret.exportForDeviceCopy());
+    secret.free();
+    return bytes;
+  } catch (error) {
+    if (error.code === "word-count") return `word-count:${error.wordCount}`;
+    if (error.code === "unknown-word") return `unknown-word:${error.position}`;
+    if (error.code === "checksum") return "checksum";
+    throw error;
+  }
+};
+const zeroPhrase = [...Array(23).fill("abandon"), "art"];
+const unknownWord = zeroPhrase.slice();
+unknownWord[6] = "bitcoin";
+const badChecksum = zeroPhrase.slice();
+badChecksum[23] = "abandon";
+report.account_secret_from_phrase_outcomes = JSON.stringify([
+  phraseOutcome(zeroPhrase.join(" ")),
+  phraseOutcome(`  ${zeroPhrase.join("  ").toUpperCase()}\t`),
+  phraseOutcome(zeroPhrase.slice(0, 12).join(" ")),
+  phraseOutcome(unknownWord.join(" ")),
+  phraseOutcome(badChecksum.join(" ")),
+]);
+report.account_secret_english_words_by_prefix_ab = JSON.stringify(core.englishWordsByPrefix("ab"));
+report.account_secret_english_wordlist = JSON.stringify(core.englishWordlist());
 report.version = core.version();
 
 console.log(JSON.stringify(report));

@@ -107,3 +107,31 @@ wipe it after the constructor returns.
 
 See the [application migration guide](../SIGNER_MIGRATION.md) for profile mapping,
 caller-buffer ownership and handle cleanup.
+
+## Account secret handles
+
+`curvy_account_secret_*` mirrors the WASM `AccountSecret`. Constructors copy their
+inputs and write a handle; `curvy_account_secret_free` erases the secret.
+
+| Constructor | Input |
+|---|---|
+| `curvy_account_secret_from_passkey_prf` | 32-byte WebAuthn `prf` output for `curvy_account_secret_prf_input_derive` |
+| `curvy_account_secret_generate` | none; also writes the generator label (`getrandom/<os>`) |
+| `curvy_account_secret_from_host_random` | 32 bytes from the host's generator and a label naming it |
+| `curvy_account_secret_from_phrase` | 24-word recovery phrase; an optional `CurvyPhraseError` receives the reason for a rejection |
+| `curvy_account_secret_unwrap_with_passkey` | 32-byte `prf` output for `curvy_account_secret_prf_input_wrap` and a 40-byte blob; `Error` when the blob does not open |
+| `curvy_account_secret_from_device_copy` | 32 bytes from `curvy_account_secret_export_for_device_copy` |
+
+- `curvy_account_secret_phrase` returns the phrase (free with `curvy_string_free`).
+  `curvy_account_secret_wrap_for_passkey`, `curvy_account_secret_account_check_id`
+  and `curvy_account_secret_export_for_device_copy` return `CurvyBytes` (free with
+  `curvy_bytes_free`); both frees erase the output.
+- `CurvyPhraseError.value` is the word count for `WordCount` and the 1-based
+  word position for `UnknownWord`.
+- `curvy_account_secret_export_for_device_copy` returns the secret bytes;
+  erase every copy after use.
+- `curvy_account_secret_mlkem1024_view_key_seed` returns the 64-byte ML-KEM-1024
+  seed `d ‖ z` (FIPS 203) of the view key for a `uint32_t` key version. It is
+  secret; `curvy_bytes_free` erases it.
+- `curvy_account_secret_english_wordlist` and
+  `curvy_account_secret_english_words_by_prefix` return JSON string arrays.

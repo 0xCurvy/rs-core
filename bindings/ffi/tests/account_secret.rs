@@ -1,0 +1,317 @@
+use curvy_core::account_secret::AccountSecret;
+use curvy_ffi::*;
+use serde_json::Value;
+use std::{
+    ffi::{CStr, CString, c_char},
+    ptr,
+};
+
+const VECTORS: &str = include_str!("../../../crates/core/testdata/account_secret_vectors.json");
+
+fn unhex<const N: usize>(text: &str) -> [u8; N] {
+    std::array::from_fn(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16).unwrap())
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+unsafe fn take_string(output: *mut c_char) -> String {
+    let value = unsafe { CStr::from_ptr(output) }
+        .to_str()
+        .unwrap()
+        .to_owned();
+    unsafe { curvy_string_free(output) };
+    value
+}
+
+fn take_bytes(call: impl FnOnce(*mut CurvyBytes) -> CurvyStatus) -> Vec<u8> {
+    let mut out = CurvyBytes {
+        ptr: ptr::null_mut(),
+        len: 0,
+    };
+    assert_eq!(call(&mut out), CurvyStatus::Ok);
+    let value = unsafe { std::slice::from_raw_parts(out.ptr, out.len) }.to_vec();
+    unsafe { curvy_bytes_free(out) };
+    value
+}
+
+fn secret_bytes(handle: u64) -> String {
+    hex(&take_bytes(|out| unsafe {
+        curvy_account_secret_export_for_device_copy(handle, out)
+    }))
+}
+
+fn from_phrase(phrase: &str) -> (CurvyStatus, u64, CurvyPhraseError) {
+    let phrase = CString::new(phrase).unwrap();
+    let mut handle = 0;
+    let mut error = CurvyPhraseError {
+        code: CurvyPhraseErrorCode::Checksum,
+        value: 99,
+    };
+    let status =
+        unsafe { curvy_account_secret_from_phrase(phrase.as_ptr(), &mut handle, &mut error) };
+    (status, handle, error)
+}
+
+#[test]
+fn handles_match_the_committed_vectors() {
+    let vectors: Value = serde_json::from_str(VECTORS).unwrap();
+    for pair in vectors["bip39"].as_array().unwrap() {
+        let (status, handle, error) = from_phrase(pair["mnemonic"].as_str().unwrap());
+        assert_eq!(status, CurvyStatus::Ok);
+        assert_eq!(error.code, CurvyPhraseErrorCode::None);
+        assert_eq!(secret_bytes(handle), pair["entropy"].as_str().unwrap());
+        let mut phrase = ptr::null_mut();
+        assert_eq!(
+            unsafe { curvy_account_secret_phrase(handle, &mut phrase) },
+            CurvyStatus::Ok
+        );
+        assert_eq!(
+            unsafe { take_string(phrase) },
+            pair["mnemonic"].as_str().unwrap()
+        );
+        assert_eq!(curvy_account_secret_free(handle), CurvyStatus::Ok);
+    }
+    for vector in vectors["passkey"].as_array().unwrap() {
+        let prf: [u8; 32] = unhex(vector["prfOutput"].as_str().unwrap());
+        let mut handle = 0;
+        assert_eq!(
+            unsafe { curvy_account_secret_from_passkey_prf(prf.as_ptr(), 32, &mut handle) },
+            CurvyStatus::Ok
+        );
+        assert_eq!(secret_bytes(handle), vector["secret"].as_str().unwrap());
+        curvy_account_secret_free(handle);
+
+        let blob: [u8; 40] = unhex(vector["blob"].as_str().unwrap());
+        assert_eq!(
+            unsafe {
+                curvy_account_secret_unwrap_with_passkey(
+                    prf.as_ptr(),
+                    32,
+                    blob.as_ptr(),
+                    40,
+                    &mut handle,
+                )
+            },
+            CurvyStatus::Ok
+        );
+        assert_eq!(
+            secret_bytes(handle),
+            vector["wrappedSecret"].as_str().unwrap()
+        );
+        let rewrapped = take_bytes(|out| unsafe {
+            curvy_account_secret_wrap_for_passkey(handle, prf.as_ptr(), 32, out)
+        });
+        assert_eq!(hex(&rewrapped), vector["blob"].as_str().unwrap());
+        curvy_account_secret_free(handle);
+    }
+    for vector in vectors["accountCheck"].as_array().unwrap() {
+        let secret: [u8; 32] = unhex(vector["secret"].as_str().unwrap());
+        let mut handle = 0;
+        assert_eq!(
+            unsafe { curvy_account_secret_from_device_copy(secret.as_ptr(), 32, &mut handle) },
+            CurvyStatus::Ok
+        );
+        let id = take_bytes(|out| unsafe { curvy_account_secret_account_check_id(handle, out) });
+        assert_eq!(hex(&id), vector["accountCheckId"].as_str().unwrap());
+        curvy_account_secret_free(handle);
+    }
+}
+
+#[test]
+fn phrase_errors_report_code_and_value() {
+    let words = [vec!["abandon"; 23], vec!["art"]].concat();
+    let (status, _, error) = from_phrase(&words[..23].join(" "));
+    assert_eq!(status, CurvyStatus::InvalidArgument);
+    assert_eq!(
+        error,
+        CurvyPhraseError {
+            code: CurvyPhraseErrorCode::WordCount,
+            value: 23
+        }
+    );
+    let mut unknown = words.clone();
+    unknown[17] = "bitcoin";
+    let (status, _, error) = from_phrase(&unknown.join(" "));
+    assert_eq!(status, CurvyStatus::InvalidArgument);
+    assert_eq!(
+        error,
+        CurvyPhraseError {
+            code: CurvyPhraseErrorCode::UnknownWord,
+            value: 18
+        }
+    );
+    let mut checksum = words.clone();
+    checksum[23] = "abandon";
+    let (status, _, error) = from_phrase(&checksum.join(" "));
+    assert_eq!(status, CurvyStatus::InvalidArgument);
+    assert_eq!(error.code, CurvyPhraseErrorCode::Checksum);
+    assert!(!curvy_last_error().is_null());
+
+    // A null error pointer is allowed.
+    let phrase = CString::new(words[..12].join(" ")).unwrap();
+    let mut handle = 0;
+    assert_eq!(
+        unsafe { curvy_account_secret_from_phrase(phrase.as_ptr(), &mut handle, ptr::null_mut()) },
+        CurvyStatus::InvalidArgument
+    );
+}
+
+#[test]
+fn generate_host_random_and_device_copy() {
+    let mut first = 0;
+    let mut second = 0;
+    let mut source = ptr::null_mut();
+    assert_eq!(
+        unsafe { curvy_account_secret_generate(&mut first, &mut source) },
+        CurvyStatus::Ok
+    );
+    assert_eq!(
+        unsafe { take_string(source) },
+        format!("getrandom/{}", std::env::consts::OS)
+    );
+    assert_eq!(
+        unsafe { curvy_account_secret_generate(&mut second, &mut source) },
+        CurvyStatus::Ok
+    );
+    unsafe { curvy_string_free(source) };
+    assert_ne!(secret_bytes(first), secret_bytes(second));
+
+    let mut copy =
+        take_bytes(|out| unsafe { curvy_account_secret_export_for_device_copy(first, out) });
+    let mut restored = 0;
+    assert_eq!(
+        unsafe { curvy_account_secret_from_device_copy(copy.as_ptr(), copy.len(), &mut restored) },
+        CurvyStatus::Ok
+    );
+    copy.fill(0);
+    assert_eq!(secret_bytes(restored), secret_bytes(first));
+
+    let mut host = [0_u8; 32];
+    host.iter_mut()
+        .enumerate()
+        .for_each(|(i, b)| *b = i as u8 * 3);
+    let label = CString::new("SecRandomCopyBytes").unwrap();
+    let mut from_host = 0;
+    assert_eq!(
+        unsafe {
+            curvy_account_secret_from_host_random(host.as_ptr(), 32, label.as_ptr(), &mut from_host)
+        },
+        CurvyStatus::Ok
+    );
+    assert_eq!(secret_bytes(from_host), hex(&host));
+
+    for handle in [first, second, restored, from_host] {
+        assert_eq!(curvy_account_secret_free(handle), CurvyStatus::Ok);
+        assert_eq!(
+            curvy_account_secret_free(handle),
+            CurvyStatus::InvalidHandle
+        );
+        let mut out = ptr::null_mut();
+        assert_eq!(
+            unsafe { curvy_account_secret_phrase(handle, &mut out) },
+            CurvyStatus::InvalidHandle
+        );
+    }
+}
+
+#[test]
+fn passkey_unwrap_rejects_other_passkeys_and_bad_lengths() {
+    let secret = AccountSecret::from_device_copy(&[9; 32]);
+    let prf = [0x42_u8; 32];
+    let blob = secret.wrap_for_passkey(&prf);
+    let other = [0x43_u8; 32];
+    let mut handle = 0;
+    assert_eq!(
+        unsafe {
+            curvy_account_secret_unwrap_with_passkey(
+                other.as_ptr(),
+                32,
+                blob.as_ptr(),
+                40,
+                &mut handle,
+            )
+        },
+        CurvyStatus::Error
+    );
+    assert_eq!(
+        unsafe {
+            curvy_account_secret_unwrap_with_passkey(
+                prf.as_ptr(),
+                32,
+                blob.as_ptr(),
+                39,
+                &mut handle,
+            )
+        },
+        CurvyStatus::InvalidArgument
+    );
+    for len in [0, 31, 33] {
+        assert_eq!(
+            unsafe { curvy_account_secret_from_passkey_prf(prf.as_ptr(), len, &mut handle) },
+            CurvyStatus::InvalidArgument
+        );
+        assert_eq!(
+            unsafe { curvy_account_secret_from_device_copy(prf.as_ptr(), len, &mut handle) },
+            CurvyStatus::InvalidArgument
+        );
+    }
+    assert_eq!(
+        unsafe { curvy_account_secret_from_passkey_prf(ptr::null(), 32, &mut handle) },
+        CurvyStatus::InvalidArgument
+    );
+    assert_eq!(
+        unsafe { curvy_account_secret_from_passkey_prf(prf.as_ptr(), 32, ptr::null_mut()) },
+        CurvyStatus::InvalidArgument
+    );
+}
+
+#[test]
+fn constants_and_word_list() {
+    let secret_input = take_bytes(|out| unsafe { curvy_account_secret_prf_input_derive(out) });
+    assert_eq!(secret_input, b"curvy/account/v1/prf/derive");
+    let wrap_input = take_bytes(|out| unsafe { curvy_account_secret_prf_input_wrap(out) });
+    assert_eq!(wrap_input, b"curvy/account/v1/prf/wrap");
+
+    let mut out = ptr::null_mut();
+    assert_eq!(
+        unsafe { curvy_account_secret_english_wordlist(&mut out) },
+        CurvyStatus::Ok
+    );
+    let list: Vec<String> = serde_json::from_str(&unsafe { take_string(out) }).unwrap();
+    assert_eq!(list.len(), 2048);
+    let prefix = CString::new("zo").unwrap();
+    assert_eq!(
+        unsafe { curvy_account_secret_english_words_by_prefix(prefix.as_ptr(), &mut out) },
+        CurvyStatus::Ok
+    );
+    assert_eq!(unsafe { take_string(out) }, r#"["zone","zoo"]"#);
+}
+
+#[test]
+fn mlkem1024_view_key_seeds_match_the_committed_vectors() {
+    let vectors: Value = serde_json::from_str(VECTORS).unwrap();
+    for vector in vectors["mlkem1024ViewKey"].as_array().unwrap() {
+        let secret: [u8; 32] = unhex(vector["secret"].as_str().unwrap());
+        let mut handle = 0;
+        assert_eq!(
+            unsafe { curvy_account_secret_from_device_copy(secret.as_ptr(), 32, &mut handle) },
+            CurvyStatus::Ok
+        );
+        let version = u32::try_from(vector["keyVersion"].as_u64().unwrap()).unwrap();
+        let seed = take_bytes(|out| unsafe {
+            curvy_account_secret_mlkem1024_view_key_seed(handle, version, out)
+        });
+        assert_eq!(hex(&seed), vector["seed"].as_str().unwrap());
+        assert_eq!(curvy_account_secret_free(handle), CurvyStatus::Ok);
+        let mut out = CurvyBytes {
+            ptr: ptr::null_mut(),
+            len: 0,
+        };
+        assert_eq!(
+            unsafe { curvy_account_secret_mlkem1024_view_key_seed(handle, version, &mut out) },
+            CurvyStatus::InvalidHandle
+        );
+    }
+}
