@@ -91,6 +91,38 @@ fn scan_portal(key: u64, record: &[u8]) -> Vec<u8> {
     .unwrap()
 }
 
+fn challenge(public_key: &[u8], context: &[u8]) -> (CurvyStatus, Vec<u8>, Vec<u8>) {
+    let (mut sent, mut answer) = (empty(), empty());
+    let status = unsafe {
+        curvy_mlkem1024_account_challenge(
+            public_key.as_ptr(),
+            public_key.len(),
+            context.as_ptr(),
+            context.len(),
+            &mut sent,
+            &mut answer,
+        )
+    };
+    if status != OK {
+        assert!(sent.ptr.is_null() && answer.ptr.is_null());
+        return (status, Vec::new(), Vec::new());
+    }
+    (status, take(sent), take(answer))
+}
+
+fn answer(key: u64, sent: &[u8], context: &[u8]) -> Result<Vec<u8>, Refusal> {
+    bytes_call(|out| unsafe {
+        curvy_mlkem1024_view_key_answer_account_challenge(
+            key,
+            sent.as_ptr(),
+            sent.len(),
+            context.as_ptr(),
+            context.len(),
+            out,
+        )
+    })
+}
+
 fn self_records(key: u64, chain_id: u64, pool: &[u8], nullifier: &[u8]) -> Result<u64, Refusal> {
     handle_call(|out| unsafe {
         curvy_mlkem1024_view_key_self_records(
@@ -616,4 +648,97 @@ fn invalid_inputs_are_refused_and_other_lengths_passed_over() {
     assert_refused(secret, INVALID);
     assert_eq!(curvy_mlkem1024_short_records_free(records), OK);
     assert_refused(open(records, 0, &[0; 24], &[0; 32]), BAD_HANDLE);
+}
+
+#[test]
+fn account_challenges_are_answered_by_their_view_key_only() {
+    let key = view_key(&[5; 64]);
+    let other = view_key(&[6; 64]);
+    let public_key = view_public_key(key);
+    let context: &[u8] = b"service|login|record|id|expiry";
+
+    let (status, sent, expected) = challenge(&public_key, context);
+    assert_eq!(status, OK);
+    assert_eq!((sent.len(), expected.len()), (1568, 32));
+    assert_eq!(answer(key, &sent, context).unwrap(), expected);
+    assert_ne!(answer(other, &sent, context).unwrap(), expected);
+    assert_ne!(answer(key, &sent, &context[1..]).unwrap(), expected);
+    let (status, sent_empty, expected_empty) = challenge(&public_key, &[]);
+    assert_eq!(status, OK);
+    assert_eq!(answer(key, &sent_empty, &[]).unwrap(), expected_empty);
+
+    for bad in [&public_key[..1567], &[0xff; 1568][..]] {
+        assert_eq!(challenge(bad, context), (INVALID, vec![], vec![]));
+    }
+    for len in [0, 1567, 1569] {
+        assert_refused(answer(key, &vec![0; len], context), INVALID);
+    }
+    let (mut out, mut unused) = (empty(), empty());
+    unsafe {
+        for (challenge_out, answer_out) in [
+            (&mut out as *mut CurvyBytes, ptr::null_mut()),
+            (ptr::null_mut(), &mut unused as *mut CurvyBytes),
+        ] {
+            assert_eq!(
+                curvy_mlkem1024_account_challenge(
+                    public_key.as_ptr(),
+                    public_key.len(),
+                    context.as_ptr(),
+                    context.len(),
+                    challenge_out,
+                    answer_out,
+                ),
+                INVALID
+            );
+        }
+        assert_eq!(
+            curvy_mlkem1024_account_challenge(
+                public_key.as_ptr(),
+                public_key.len(),
+                ptr::null(),
+                1,
+                &mut out,
+                &mut unused,
+            ),
+            INVALID
+        );
+        assert_eq!(
+            curvy_mlkem1024_view_key_answer_account_challenge(
+                key,
+                sent.as_ptr(),
+                sent.len(),
+                ptr::null(),
+                1,
+                &mut out,
+            ),
+            INVALID
+        );
+        assert_eq!(
+            curvy_mlkem1024_view_key_answer_account_challenge(
+                key,
+                ptr::null(),
+                1568,
+                context.as_ptr(),
+                context.len(),
+                &mut out,
+            ),
+            INVALID
+        );
+        assert_eq!(
+            curvy_mlkem1024_view_key_answer_account_challenge(
+                key,
+                sent.as_ptr(),
+                sent.len(),
+                context.as_ptr(),
+                context.len(),
+                ptr::null_mut(),
+            ),
+            INVALID
+        );
+    }
+    assert!(out.ptr.is_null() && unused.ptr.is_null());
+
+    assert_eq!(curvy_mlkem1024_view_key_free(key), OK);
+    assert_refused(answer(key, &sent, context), BAD_HANDLE);
+    assert_eq!(curvy_mlkem1024_view_key_free(other), OK);
 }

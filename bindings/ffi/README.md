@@ -244,12 +244,14 @@ the key.
 | `curvy_mlkem1024_view_key_scan_announcements` | JSON `[index, paymentSecretHex, amount, tokenId, noteSecretHex, …]`, five entries per match |
 | `curvy_mlkem1024_view_key_scan_portal_record` | `CurvyBytes`: 32-byte portal owner blinding, or empty |
 | `curvy_mlkem1024_view_key_scan_portal_records` | JSON `[index, portalOwnerBlindingHex, …]` per match; takes the length of each record, as `_scan_announcements` does |
+| `curvy_mlkem1024_view_key_answer_account_challenge` | `CurvyBytes`: 32-byte answer to a 1568-byte account challenge and a context |
 | `curvy_mlkem1024_view_key_set_scan_mode` / `_scan_mode` | sets / writes the scan mode, a `uint32_t`: 0 conformant, 1 fast |
 | `curvy_mlkem1024_view_key_self_records` | short records handle of the account's own notes in a spend |
 | `curvy_mlkem1024_view_key_self_record_tags` | `CurvyBytes`: the tags of the self records of many spends, 32 bytes for each 32-byte nullifier |
 | `curvy_mlkem1024_send_payment` | `CurvyBytes`: 1592-byte announcement, 32-byte note secret and 32-byte payment secret |
 | `curvy_mlkem1024_send_portal_record` | `CurvyBytes`: 1576-byte portal record and 32-byte portal owner blinding |
 | `curvy_mlkem1024_view_public_key_hash` | `CurvyBytes`: SHA3-256 of a checked view public key |
+| `curvy_mlkem1024_account_challenge` | `CurvyBytes`: 1568-byte account challenge and its 32-byte expected answer |
 
 - JSON outputs are flat string arrays (free with `curvy_string_free`); amounts
   are decimal strings. `curvy_bytes_free` erases `CurvyBytes`.
@@ -257,6 +259,9 @@ the key.
   laid end to end and their lengths. A record of another length is passed over
   without an error.
 - An amount is a decimal string from 1 to 2^96 - 1.
+- An account challenge proves possession of the view key, not of the spend key.
+  Put the service, the action, its parameters and the challenge's id and expiry
+  in the context. Accept each challenge once and compare answers in constant time.
 - A scan result is a candidate: recompute the note id and compare it with the
   note id on chain. Scan on the user's own device.
 - Mode 1, fast, decapsulates only announcements whose scan tag matches after

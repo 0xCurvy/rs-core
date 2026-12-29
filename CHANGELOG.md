@@ -36,6 +36,7 @@ candidates could break APIs from one candidate to the next.
 - `bls12_381::notes_mmr` (feature `poseidon-bls12-381`): `NotesMmr`, the v4 pool's notes tree, with roots and `NotePath`s at every note count; `poseidon_tagged`.
 - `Bls12381NotesMmr` and `bls12381NotePathRoot` in WASM (`--bls12-381`); `curvy_bls12_381_notes_mmr_*` and `curvy_bls12_381_note_path_root` in the C ABI.
 - `bls12_381::delivery` (feature `poseidon-bls12-381`): `AddressRecord` with its `code`, and `delivery_word`.
+- `mlkem_delivery::account_challenge` and `MlKem1024ViewKey::answer_account_challenge`: a challenge that only a view key's holder can answer; `mlkem1024AccountChallenge` and `MlKem1024ViewKey.answerAccountChallenge` in WASM; `curvy_mlkem1024_account_challenge` and `curvy_mlkem1024_view_key_answer_account_challenge` in the C ABI.
 - `@0xcurvy/rs-core-wasm`: the `MlKem1024ShortRecords` class, `MlKem1024ViewKey.selfRecords` and `selfRecordTags`, and `mlkem1024SessionKey`.
 - `@0xcurvy/rs-core-wasm` (`--bls12-381`): `bls12381EncodeAddressRecord`, `bls12381DecodeAddressRecord` and `bls12381DeliveryWord`.
 - C ABI: `curvy_mlkem1024_short_records_*`, `curvy_mlkem1024_session_key`, `curvy_bls12_381_encode_address_record`, `curvy_bls12_381_decode_address_record` and `curvy_bls12_381_delivery_word`.

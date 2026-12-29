@@ -1,5 +1,5 @@
 //! ML-KEM-1024 note delivery: view keys, announcements, portal records and
-//! short records.
+//! short records. [`account_challenge`] checks that a party holds a view key.
 //!
 //! A recipient's view key is an ML-KEM-1024 key pair built from the 64-byte
 //! seed `d ‖ z` that [`AccountSecret::mlkem1024_view_key_seed`] derives. A
@@ -106,10 +106,15 @@ use crate::account_secret::{
     self, AccountSecret, MLKEM_SEED_LEN, RandomnessError, clear_to_254_bits,
 };
 
+mod account_challenge;
 #[cfg(feature = "mlkem-fast-scan")]
 mod fast_scan;
 mod short_records;
 
+pub use account_challenge::{
+    ACCOUNT_CHALLENGE_ANSWER_LEN, ACCOUNT_CHALLENGE_LEN, ACCOUNT_CHALLENGE_SALT, AccountChallenge,
+    account_challenge,
+};
 pub use short_records::{
     FIRST_SHORT_CYCLE, NOTE_SLOTS, NoteSlot, PaymentSecret, SHORT_RECORD_LEN, SHORT_RECORD_TAG_LEN,
     SessionKey, ShortRecords, SlotTags, SpendContext,

@@ -1,8 +1,8 @@
 use curvy_core::account_secret::MLKEM_SEED_LEN;
 use curvy_core::mlkem_delivery::{
-    self, InvalidAmount, MlKem1024ViewKey, MlKem1024ViewPublicKey, NoteSlot, PaymentOutput,
-    PaymentSecret, ReceivedOutput, ReceivedPayment, SHORT_RECORD_LEN, ScanMode, SendError,
-    SessionKey, ShortRecords, SpendContext, VIEW_PUBLIC_KEY_LEN, amount_from_dec,
+    self, ACCOUNT_CHALLENGE_LEN, InvalidAmount, MlKem1024ViewKey, MlKem1024ViewPublicKey, NoteSlot,
+    PaymentOutput, PaymentSecret, ReceivedOutput, ReceivedPayment, SHORT_RECORD_LEN, ScanMode,
+    SendError, SessionKey, ShortRecords, SpendContext, VIEW_PUBLIC_KEY_LEN, amount_from_dec,
 };
 use wasm_bindgen::prelude::*;
 use zeroize::Zeroizing;
@@ -66,6 +66,15 @@ export interface MlKem1024SentPayment {
 export interface MlKem1024SentPortalRecord {
   portalRecord: Uint8Array;
   portalOwnerBlinding: Uint8Array;
+}
+
+/**
+ * What `mlkem1024AccountChallenge` built: the 1568-byte challenge to send and the
+ * 32-byte answer to expect. Keep `answer` secret until the challenge is used up.
+ */
+export interface MlKem1024AccountChallenge {
+  challenge: Uint8Array;
+  answer: Uint8Array;
 }
 
 /**
@@ -400,6 +409,45 @@ impl WasmMlKem1024ViewKey {
                 .collect())
         })
     }
+
+    /// The 32-byte answer to a 1568-byte account challenge for `context`: proof
+    /// that the caller holds this view key. Build `context` from what the user
+    /// approves, not from bytes the verifier supplies. A challenge made for
+    /// another key gets a wrong answer, not an error.
+    #[wasm_bindgen(js_name = answerAccountChallenge)]
+    pub fn answer_account_challenge(
+        &self,
+        challenge: js_sys::Uint8Array,
+        context: js_sys::Uint8Array,
+    ) -> Result<js_sys::Uint8Array, JsError> {
+        erasing_stack(|| {
+            let challenge = fixed_bytes::<ACCOUNT_CHALLENGE_LEN>(&challenge, "challenge")?;
+            let context = input_bytes(&context, "context")?;
+            let answer = self.key.answer_account_challenge(&challenge, &context);
+            Ok(js_sys::Uint8Array::from(&answer[..]))
+        })
+    }
+}
+
+/// Builds an account challenge for the holder of a 1568-byte view public key and
+/// the answer it gives for `context`. Accept each challenge once, and compare
+/// answers in constant time. Throws an `MlKem1024DeliveryError`.
+#[wasm_bindgen(
+    js_name = mlkem1024AccountChallenge,
+    unchecked_return_type = "MlKem1024AccountChallenge"
+)]
+pub fn mlkem1024_account_challenge(
+    #[wasm_bindgen(js_name = viewPublicKey)] view_public_key: js_sys::Uint8Array,
+    context: js_sys::Uint8Array,
+) -> Result<JsValue, JsValue> {
+    let holder = view_public_key_from_js(&view_public_key)?;
+    let context = input_bytes(&context, "context")?;
+    let sent = mlkem_delivery::account_challenge(&holder, &context)
+        .map_err(|error| randomness_error(&error.to_string()))?;
+    let object = js_sys::Object::new();
+    set_bytes(&object, "challenge", &sent.challenge);
+    set_bytes(&object, "answer", &sent.answer[..]);
+    Ok(object.into())
 }
 
 /// Encapsulates to a recipient's 1568-byte view public key and builds a

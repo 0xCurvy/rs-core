@@ -734,6 +734,23 @@ fn main() {
         .iter()
         .map(|record| unhex(record["portalRecord"].as_str().unwrap()))
         .collect();
+    // The ciphertext of a portal record stands in for an account challenge.
+    let challenge = &records[0][..1568];
+    let context = b"service|login|record|id|expiry";
+    report.insert(
+        "mlkem1024_answer_account_challenge_vector_portal_record_0_key_0".into(),
+        hex(&take_bytes(|out| unsafe {
+            curvy_mlkem1024_view_key_answer_account_challenge(
+                view_key,
+                challenge.as_ptr(),
+                challenge.len(),
+                context.as_ptr(),
+                context.len(),
+                out,
+            )
+        }))
+        .into(),
+    );
     let record_lengths: Vec<usize> = records.iter().map(Vec::len).collect();
     let records = records.concat();
     report.insert(
