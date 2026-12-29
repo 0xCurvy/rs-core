@@ -19,9 +19,9 @@ use std::fmt::Write as _;
 
 use curvy_core::account_secret::MLKEM_SEED_LEN;
 use curvy_core::mlkem_delivery::{
-    self, InvalidAmount, MlKem1024ViewKey, MlKem1024ViewPublicKey, NoteSlot, PaymentOutput,
-    PaymentSecret, ReceivedOutput, ReceivedPayment, SHORT_RECORD_LEN, ScanMode, SendError,
-    SessionKey, ShortRecords, SpendContext, VIEW_PUBLIC_KEY_LEN, amount_from_dec,
+    self, ACCOUNT_CHALLENGE_LEN, InvalidAmount, MlKem1024ViewKey, MlKem1024ViewPublicKey, NoteSlot,
+    PaymentOutput, PaymentSecret, ReceivedOutput, ReceivedPayment, SHORT_RECORD_LEN, ScanMode,
+    SendError, SessionKey, ShortRecords, SpendContext, VIEW_PUBLIC_KEY_LEN, amount_from_dec,
 };
 use zeroize::Zeroizing;
 
@@ -484,6 +484,45 @@ pub unsafe extern "C" fn curvy_mlkem1024_view_key_scan_portal_records(
     })
 }
 
+/// Writes the 32-byte answer of this view key to a 1568-byte account challenge
+/// for `context`, which may be empty: proof that the caller holds the view key,
+/// not the spend key. Build `context` from what the user approves, not from
+/// bytes the verifier supplies. A challenge made for another key gets a wrong
+/// answer, not an error. `curvy_bytes_free` erases the output.
+/// # Safety
+/// `challenge` is readable for `challenge_len` bytes; `context` is readable for
+/// `context_len` bytes, or null when `context_len` is 0; `out` points to writable
+/// `CurvyBytes`. Free output with `curvy_bytes_free`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn curvy_mlkem1024_view_key_answer_account_challenge(
+    handle: u64,
+    challenge: *const u8,
+    challenge_len: usize,
+    context: *const u8,
+    context_len: usize,
+    out: *mut CurvyBytes,
+) -> CurvyStatus {
+    guard(|| {
+        if out.is_null() {
+            return null_output();
+        }
+        let challenge = match unsafe {
+            fixed_in::<ACCOUNT_CHALLENGE_LEN>(challenge, challenge_len, "challenge")
+        } {
+            Ok(challenge) => challenge,
+            Err(status) => return status,
+        };
+        let context = match unsafe { bytes_in(context, context_len) } {
+            Ok(context) => context,
+            Err(status) => return status,
+        };
+        with_view_key(handle, |key| {
+            let answer = key.answer_account_challenge(&challenge, context);
+            bytes_out(answer.to_vec(), out)
+        })
+    })
+}
+
 /// Encapsulates to a recipient's 1568-byte view public key and builds an
 /// announcement carrying a decimal `amount` and a `token_id`. Writes the
 /// 1592-byte announcement to `out_announcement`, the 32-byte note secret to
@@ -574,6 +613,51 @@ pub unsafe extern "C" fn curvy_mlkem1024_send_portal_record(
             return status;
         }
         bytes_out(sent.portal_record.to_vec(), out_portal_record)
+    })
+}
+
+/// Builds an account challenge for the holder of a 1568-byte view public key and
+/// the answer it gives for `context`, which may be empty. Writes the 1568-byte
+/// challenge to send to `out_challenge` and the 32-byte answer to expect to
+/// `out_answer`. Keep the answer secret until the challenge is used up, accept
+/// each challenge once, and compare answers in constant time.
+/// # Safety
+/// `view_public_key` is readable for `view_public_key_len` bytes; `context` is
+/// readable for `context_len` bytes, or null when `context_len` is 0; the outputs
+/// point to writable `CurvyBytes`. Free outputs with `curvy_bytes_free`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn curvy_mlkem1024_account_challenge(
+    view_public_key: *const u8,
+    view_public_key_len: usize,
+    context: *const u8,
+    context_len: usize,
+    out_challenge: *mut CurvyBytes,
+    out_answer: *mut CurvyBytes,
+) -> CurvyStatus {
+    guard(|| {
+        if out_challenge.is_null() || out_answer.is_null() {
+            return null_output();
+        }
+        let holder = match unsafe { view_public_key_in(view_public_key, view_public_key_len) } {
+            Ok(holder) => holder,
+            Err(status) => return status,
+        };
+        let context = match unsafe { bytes_in(context, context_len) } {
+            Ok(context) => context,
+            Err(status) => return status,
+        };
+        let sent = match mlkem_delivery::account_challenge(&holder, context) {
+            Ok(sent) => sent,
+            Err(error) => {
+                set_last_error(error.to_string());
+                return CurvyStatus::Error;
+            }
+        };
+        let status = bytes_out(sent.answer.to_vec(), out_answer);
+        if status != CurvyStatus::Ok {
+            return status;
+        }
+        bytes_out(sent.challenge.to_vec(), out_challenge)
     })
 }
 

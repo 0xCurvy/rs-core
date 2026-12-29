@@ -280,6 +280,8 @@ Instances have `phrase()`, `wrapForPasskey(prf)` (73-byte blob),
 | `mlkem1024SendPayment(viewPublicKey, output)` | `{ announcement, noteSecret, paymentSecret }` |
 | `mlkem1024SendPortalRecord(viewPublicKey)` | `{ portalRecord, portalOwnerBlinding }` |
 | `mlkem1024ViewPublicKeyHash(viewPublicKey)` | SHA3-256 of a checked view public key |
+| `mlkem1024AccountChallenge(viewPublicKey, context)` | `{ challenge, answer }`: a 1568-byte challenge only the view key holder can answer, and its 32-byte answer |
+| `answerAccountChallenge(challenge, context)` | the answer of this view key |
 
 - `output` is `{ amount, tokenId }`: `amount` a decimal string from 1 to
   `2 ** 96 - 1`, `tokenId` an integer from 0 to `2 ** 32 - 1`. Scans return
@@ -287,6 +289,9 @@ Instances have `phrase()`, `wrapForPasskey(prf)` (73-byte blob),
 - Note secrets and portal owner blindings are 32 big-endian bytes, 254-bit
   values. Erase them and payment secrets (`fill(0)`) after use.
 - A scan passes over a record of another length without an error.
+- An account challenge proves possession of the view key, not of the spend key.
+  Put the service, the action, its parameters and the challenge's id and expiry
+  in `context`. Accept each challenge once and compare answers in constant time.
 - A scan result is a candidate: recompute the note id from `noteSecret`,
   `amount` and `tokenId` and compare it with the note id on chain.
 - Scan on the user's own device. Let nothing observable outside the device

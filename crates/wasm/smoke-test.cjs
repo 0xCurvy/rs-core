@@ -738,6 +738,17 @@ console.log("Calldata binding and bound pending-commitment vectors passed");
   const portal = wasm.mlkem1024SendPortalRecord(recipient.viewPublicKey());
   same(hex(recipient.scanPortalRecord(portal.portalRecord)), hex(portal.portalOwnerBlinding), "portal round trip");
 
+  const context = new TextEncoder().encode("service|login|record|id|expiry");
+  const asked = wasm.mlkem1024AccountChallenge(recipient.viewPublicKey(), context);
+  same([asked.challenge.length, asked.answer.length].join(), "1568,32", "account challenge lengths");
+  same(hex(recipient.answerAccountChallenge(asked.challenge, context)), hex(asked.answer), "account challenge round trip");
+  assert.notEqual(hex(other.answerAccountChallenge(asked.challenge, context)), hex(asked.answer));
+  assert.notEqual(hex(recipient.answerAccountChallenge(asked.challenge, context.slice(1))), hex(asked.answer));
+  for (const length of [0, 1567, 1569]) {
+    assert.throws(() => recipient.answerAccountChallenge(new Uint8Array(length), context));
+    deliveryChecks++;
+  }
+
   // Error codes and exact-length inputs.
   const badKey = recipient.viewPublicKey();
   badKey[0] = 0xff;

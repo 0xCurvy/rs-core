@@ -184,6 +184,13 @@ report.mlkem1024_scan_portal_records_vector_page_key_0 = JSON.stringify(
     .scanPortalRecords(delivery.portalRecords.map((record) => unhex(record.portalRecord)))
     .flatMap((match) => [String(match.index), hex(match.portalOwnerBlinding)]),
 );
+// The ciphertext of a portal record stands in for an account challenge.
+report.mlkem1024_answer_account_challenge_vector_portal_record_0_key_0 = hex(
+  viewKey.answerAccountChallenge(
+    unhex(delivery.portalRecords[0].portalRecord).slice(0, 1568),
+    new TextEncoder().encode("service|login|record|id|expiry"),
+  ),
+);
 viewKey.setScanMode("fast");
 report.mlkem1024_scan_announcements_vector_page_key_0_fast = JSON.stringify(
   viewKey

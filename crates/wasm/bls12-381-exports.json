@@ -43,6 +43,7 @@
     "englishWordlist",
     "englishWordsByPrefix",
     "initThreadPool",
+    "mlkem1024AccountChallenge",
     "mlkem1024SendPayment",
     "mlkem1024SendPortalRecord",
     "mlkem1024SessionKey",
