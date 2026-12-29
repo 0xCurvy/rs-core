@@ -7,7 +7,7 @@ use std::str::FromStr;
 use ark_ff::{AdditiveGroup, Field, PrimeField};
 use serde::Deserialize;
 
-use super::{Fr, constants, poseidon, poseidon_reference};
+use super::{Fr, constants, poseidon, poseidon_reference, poseidon_tagged};
 #[cfg(feature = "poseidon-optimized")]
 use super::{optimized_constants, poseidon_optimized};
 
@@ -29,12 +29,12 @@ fn vectors() -> Vec<Vector> {
 }
 
 fn direct(inputs: &[Fr]) -> Fr {
-    poseidon_reference(inputs, constants::params(inputs.len()))
+    poseidon_reference(Fr::ZERO, inputs, constants::params(inputs.len()))
 }
 
 #[cfg(feature = "poseidon-optimized")]
 fn optimized(inputs: &[Fr]) -> Fr {
-    poseidon_optimized(inputs, optimized_constants::params(inputs.len()))
+    poseidon_optimized(Fr::ZERO, inputs, optimized_constants::params(inputs.len()))
 }
 
 /// Deterministic xorshift64 stream of canonical field elements.
@@ -221,5 +221,19 @@ mod optimized_tests {
             "optimized Poseidon mismatch at arity {}",
             inputs.len(),
         );
+    }
+}
+
+#[test]
+fn a_tag_is_the_first_element_of_the_initial_state() {
+    let mut stream = Stream::new();
+    for arity in 1..=16 {
+        let inputs = stream.elements(arity);
+        assert_eq!(poseidon_tagged(Fr::ZERO, &inputs), poseidon(&inputs));
+        for tag in [Fr::ONE, -Fr::ONE, stream.element()] {
+            let expected = poseidon_reference(tag, &inputs, constants::params(arity));
+            assert_eq!(poseidon_tagged(tag, &inputs), expected, "arity {arity}");
+            assert_ne!(expected, poseidon(&inputs));
+        }
     }
 }

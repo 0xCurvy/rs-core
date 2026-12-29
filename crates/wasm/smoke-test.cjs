@@ -1830,6 +1830,13 @@ function checkBls12381() {
     const seedBytes = () => Uint8Array.from(Buffer.from(eddsa.seedSignatures[1].seed, "hex"));
     const scalarBytes = () => leBytes(eddsa.scalarSignatures[1].secret);
     const signerSummary = (signer) => signer.publicKey();
+    const notesMmrLeaves = (count) => bytes(...Array.from({ length: count }, (_, i) => i + 1));
+    const notesMmr = (count = 5) => {
+      const tree = new wasm.Bls12381NotesMmr();
+      tree.append(notesMmrLeaves(count));
+      return tree;
+    };
+    const notesMmrSummary = (tree) => [tree.noteCount, tree.rootAt(tree.noteCount), tree.heldBlocks()];
     const ownershipAccount = wasm.AccountSecret.fromDeviceCopy(new Uint8Array(32).fill(9));
     const addressRecord = new Uint8Array(Buffer.from(require(path.join(TD, "v4_delivery.json")).accounts.payee.addressRecord, "hex"));
     const cases = {
@@ -1890,6 +1897,14 @@ function checkBls12381() {
       "Bls12381ShardedNotesTree.witness": { make: () => { const tree = shardedRestored(); tree.adoptFrozenWitness(...frozenWitness); return tree; }, summary: shardedSummary, valid: () => [frozenNote.noteId] },
       "Bls12381ShardedNotesTree.rewindLiveTo": { make: () => shardedRestored(), summary: shardedSummary, valid: () => [22] },
       "Bls12381ShardedNotesTree.completedShardRoot": { make: () => shardedRestored(), summary: shardedSummary, valid: () => [0] },
+      bls12381NotePathRoot: { valid: () => [notesMmr().path(0, 5), bytes(1)] },
+      "Bls12381NotesMmr.fromBlocks": { valid: () => [bytes(3), bytes(4, 5)] },
+      "Bls12381NotesMmr.append": { make: () => notesMmr(), summary: notesMmrSummary, valid: () => [bytes(9)] },
+      "Bls12381NotesMmr.rootAt": { make: () => notesMmr(), summary: notesMmrSummary, valid: () => [3] },
+      "Bls12381NotesMmr.path": { make: () => notesMmr(), summary: notesMmrSummary, valid: () => [2, 5] },
+      "Bls12381NotesMmr.noteIds": { make: () => notesMmr(), summary: notesMmrSummary, valid: () => [0] },
+      "Bls12381NotesMmr.addBlock": { make: () => notesMmr(70), summary: notesMmrSummary, valid: () => [0, notesMmrLeaves(64)] },
+      "Bls12381NotesMmr.dropBlock": { make: () => notesMmr(), summary: notesMmrSummary, valid: () => [0] },
       bls12381DeliveryWord: { valid: () => [bytes(7)] },
       bls12381EncodeAddressRecord: { valid: () => [1, "2", addressRecord.slice(38)] },
       bls12381DecodeAddressRecord: { valid: () => [addressRecord.slice()] },
@@ -2005,6 +2020,53 @@ function checkBls12381() {
         else delete ArrayBuffer.prototype.detached;
       }
     }
+  }
+
+  // The notes tree: the published roots and paths, a tree restored from block roots, and
+  // refused calls.
+  {
+    const v = require(path.join(TD, "v4_notes_mmr.json"));
+    const leaves = (from, to) => {
+      const out = new Uint8Array(32 * (to - from));
+      for (let i = from; i < to; i++) new DataView(out.buffer).setUint32(32 * (i - from) + 28, i + 1);
+      return out;
+    };
+    const big = (field) => BigInt(`0x${Buffer.from(field).toString("hex")}`).toString();
+    const tree = new wasm.Bls12381NotesMmr();
+    beq(tree.append(leaves(0, 4000)), 0, "first leaf");
+    beq(tree.append(leaves(4000, 4097)), 4000, "first leaf of a later append");
+    beq(tree.noteCount, 4097, "note count");
+    for (const { count, root } of v.roots) beq(big(tree.rootAt(count)), root, `root at ${count}`);
+    for (const { count, leaf, node, upper, chain } of v.paths) {
+      const bytes = tree.path(leaf, count);
+      let at = 3;
+      const field = () => big(bytes.slice(at, (at += 32)));
+      const binary = () => [bytes[at++], field()];
+      bdeep([...bytes.slice(0, 3)], [node.length, upper.length, chain.length], "path run lengths");
+      bdeep(node.map(binary), node, "node steps");
+      bdeep(upper.map(() => [bytes[at++], [field(), field(), field()]]), upper, "upper steps");
+      bdeep(chain.map(binary), chain, "chain steps");
+      beq(at, bytes.length, "path length");
+      beq(big(wasm.bls12381NotePathRoot(bytes, leaves(leaf, leaf + 1))), big(tree.rootAt(count)), "the path climbs to the root");
+    }
+    const restored = wasm.Bls12381NotesMmr.fromBlocks(tree.blockRoots(), tree.noteIds(64));
+    bdeep(restored.rootAt(4097), tree.rootAt(4097), "restored root");
+    beq(restored.noteIds(3), undefined, "a block that is not held");
+    refusedWith(() => restored.path(200, 4097), /block 3 are not held/);
+    refusedWith(() => restored.addBlock(3, leaves(193, 257)), /not those of block 3/);
+    restored.addBlock(3, leaves(192, 256));
+    bdeep(restored.path(200, 4097), tree.path(200, 4097), "a path once its block is held");
+    bdeep([...restored.heldBlocks()], [3], "held blocks");
+    beq(restored.dropBlock(3), true, "a dropped block");
+    beq(restored.dropBlock(3), false, "a block dropped twice");
+    refusedWith(() => tree.append(new Uint8Array(32)), /note id is 0/);
+    refusedWith(() => tree.append(new Uint8Array(33)), /noteIds/);
+    refusedWith(() => tree.rootAt(4098), /never had 4098 notes/);
+    refusedWith(() => tree.path(4097, 4097), /note 4097 is not under this root/);
+    refusedWith(() => wasm.bls12381NotePathRoot(new Uint8Array(2), leaves(0, 1)), /not a note path/);
+    beq(tree.noteCount, 4097, "refused calls change nothing");
+    restored.free();
+    tree.free();
   }
 
   // Address records and delivery words: the published test values and the error codes.

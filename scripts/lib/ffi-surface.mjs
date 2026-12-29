@@ -60,6 +60,7 @@ const required = {
     bls12381DecodeAddressRecord: "curvy_bls12_381_decode_address_record",
     bls12381DeliveryWord: "curvy_bls12_381_delivery_word",
     bls12381EncodeAddressRecord: "curvy_bls12_381_encode_address_record",
+    bls12381NotePathRoot: "curvy_bls12_381_note_path_root",
     bls12381HashOwnershipDeliveredNote: "curvy_bls12_381_hash_ownership_delivered_note",
     bls12381HashOwnershipDomainTags: "curvy_bls12_381_hash_ownership_domain_tags",
     bls12381HashOwnershipNoteId: "curvy_bls12_381_hash_ownership_note_id",
@@ -318,6 +319,20 @@ const required = {
     Bls12381NullifierKey: {
       free: "curvy_bls12_381_nullifier_key_free",
       nullifier: "curvy_bls12_381_nullifier_key_nullifier",
+    },
+    Bls12381NotesMmr: {
+      constructor: "curvy_bls12_381_notes_mmr_new",
+      free: "curvy_bls12_381_notes_mmr_free",
+      addBlock: "curvy_bls12_381_notes_mmr_add_block",
+      append: "curvy_bls12_381_notes_mmr_append",
+      blockRoots: "curvy_bls12_381_notes_mmr_block_roots",
+      dropBlock: "curvy_bls12_381_notes_mmr_drop_block",
+      fromBlocks: "curvy_bls12_381_notes_mmr_from_blocks",
+      heldBlocks: "curvy_bls12_381_notes_mmr_held_blocks",
+      noteCount: "curvy_bls12_381_notes_mmr_note_count",
+      noteIds: "curvy_bls12_381_notes_mmr_note_ids",
+      path: "curvy_bls12_381_notes_mmr_path",
+      rootAt: "curvy_bls12_381_notes_mmr_root_at",
     },
     Bls12381MerkleTree: {
       constructor: "curvy_bls12_381_merkle_new",

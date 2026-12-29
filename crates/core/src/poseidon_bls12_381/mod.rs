@@ -21,7 +21,7 @@ mod constants;
 mod optimized_constants;
 
 use ark_ed_on_bls12_381::Fq;
-use ark_ff::BigInt;
+use ark_ff::{AdditiveGroup, BigInt};
 use crypto_bigint::{U256, const_monty_params, modular::ConstMontyForm};
 use zeroize::Zeroizing;
 
@@ -86,6 +86,12 @@ fn mix_into(state: &[Element], m: &[Vec<Element>], out: &mut [Element]) {
 ///
 /// Panics on `0` or `> 16` inputs, like [`crate::poseidon::poseidon`].
 pub fn poseidon(inputs: &[Fr]) -> Fr {
+    poseidon_tagged(Fr::ZERO, inputs)
+}
+
+/// [`poseidon`] with `tag` as the first element of the initial state, which
+/// [`poseidon`] sets to 0. Hashes with different tags are different functions.
+pub fn poseidon_tagged(tag: Fr, inputs: &[Fr]) -> Fr {
     let arity = inputs.len();
     assert!(arity >= 1, "poseidon: at least 1 input required");
     assert!(
@@ -94,19 +100,20 @@ pub fn poseidon(inputs: &[Fr]) -> Fr {
     );
 
     #[cfg(feature = "poseidon-optimized")]
-    return poseidon_optimized(inputs, optimized_constants::params(arity));
+    return poseidon_optimized(tag, inputs, optimized_constants::params(arity));
     #[cfg(not(feature = "poseidon-optimized"))]
-    poseidon_reference(inputs, constants::params(arity))
+    poseidon_reference(tag, inputs, constants::params(arity))
 }
 
 /// The direct schedule: the canonical `C` and `M` applied round by round.
 #[cfg(any(not(feature = "poseidon-optimized"), test))]
-fn poseidon_reference(inputs: &[Fr], p: &constants::Params) -> Fr {
+fn poseidon_reference(tag: Fr, inputs: &[Fr], p: &constants::Params) -> Fr {
     let t = p.t; // == arity + 1
     let n_rounds_p = p.n_rounds_p;
 
     let mut state_storage = Zeroizing::new([Element::ZERO; 17]);
     let mut mixed_storage = Zeroizing::new([Element::ZERO; 17]);
+    state_storage[0] = from_ark(tag);
     for (state, input) in state_storage[1..t].iter_mut().zip(inputs) {
         *state = from_ark(*input);
     }
@@ -133,10 +140,11 @@ fn poseidon_reference(inputs: &[Fr], p: &constants::Params) -> Fr {
 /// The optimized schedule: folded constants, a dense transition matrix, and one
 /// sparse matrix per partial round.
 #[cfg(feature = "poseidon-optimized")]
-fn poseidon_optimized(inputs: &[Fr], p: &optimized_constants::Params) -> Fr {
+fn poseidon_optimized(tag: Fr, inputs: &[Fr], p: &optimized_constants::Params) -> Fr {
     let t = p.t;
     let mut state_storage = Zeroizing::new([Element::ZERO; 17]);
     let mut mixed_storage = Zeroizing::new([Element::ZERO; 17]);
+    state_storage[0] = from_ark(tag);
     for (state, input) in state_storage[1..t].iter_mut().zip(inputs) {
         *state = from_ark(*input);
     }

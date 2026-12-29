@@ -1132,6 +1132,50 @@ fn bls12_381(report: &mut Report) {
         .into(),
     );
 
+    // The notes tree of leaves 1 to 1500 at three counts, and a path to each root.
+    let leaves: Vec<u8> = (1..=1500_u32)
+        .flat_map(|leaf| [[0_u8; 28].as_slice(), &leaf.to_be_bytes()].concat())
+        .collect();
+    let mut notes = 0_u64;
+    let mut first = 0_u32;
+    unsafe {
+        assert_eq!(curvy_bls12_381_notes_mmr_new(&mut notes), CurvyStatus::Ok);
+        let status =
+            curvy_bls12_381_notes_mmr_append(notes, leaves.as_ptr(), leaves.len(), &mut first);
+        assert_eq!(status, CurvyStatus::Ok);
+    }
+    report.insert(
+        "bls12_381_notes_mmr_block_roots_1500".into(),
+        hex(&take_bytes(|out| unsafe {
+            curvy_bls12_381_notes_mmr_block_roots(notes, out)
+        }))
+        .into(),
+    );
+    let roots_and_paths = [(700_u32, 3_u32), (1024, 1023), (1500, 1490)].map(|(count, leaf)| {
+        let root =
+            take_bytes(|out| unsafe { curvy_bls12_381_notes_mmr_root_at(notes, count, out) });
+        let path =
+            take_bytes(|out| unsafe { curvy_bls12_381_notes_mmr_path(notes, leaf, count, out) });
+        let note_id = &leaves[32 * leaf as usize..][..32];
+        let climbed = take_bytes(|out| unsafe {
+            curvy_bls12_381_note_path_root(
+                path.as_ptr(),
+                path.len(),
+                note_id.as_ptr(),
+                note_id.len(),
+                out,
+            )
+        });
+        [hex(&root), hex(&path), hex(&climbed)]
+    });
+    report.insert(
+        "bls12_381_notes_mmr_roots_and_paths_1500".into(),
+        serde_json::to_string(&roots_and_paths)
+            .expect("encode roots and paths")
+            .into(),
+    );
+    curvy_bls12_381_notes_mmr_free(notes);
+
     // Hash note ownership: the published test values.
     let ownership: serde_json::Value = serde_json::from_str(include_str!(
         "../../../../crates/core/testdata/v4_ownership.json"

@@ -284,6 +284,30 @@ payer. `curvy_mlkem1024_short_records_free` erases the key.
 - Opened outputs are candidates: recompute the note id and compare it with the
   note id on chain.
 
+## Notes tree
+
+`curvy_bls12_381_notes_mmr_*` mirrors the WASM `Bls12381NotesMmr`, the v4 pool's
+append-only notes tree. Note ids and roots are 32 big-endian bytes, several of them
+concatenated; `curvy_bls12_381_notes_mmr_free` frees a handle.
+
+| Function | Output |
+|---|---|
+| `curvy_bls12_381_notes_mmr_new` / `_from_blocks` | handle of an empty tree / of the tree with these full blocks and the at most 63 notes after them |
+| `curvy_bls12_381_notes_mmr_append` | `uint32_t` leaf index of the first note; skip the 0 of an empty note slot |
+| `curvy_bls12_381_notes_mmr_note_count` | `uint32_t` number of notes |
+| `curvy_bls12_381_notes_mmr_root_at` | `CurvyBytes`: the root when the tree had that many notes |
+| `curvy_bls12_381_notes_mmr_path` | `CurvyBytes`: the path of a note to that root, for a spend proof |
+| `curvy_bls12_381_notes_mmr_block_roots` | `CurvyBytes`: the root of every full block, for storage |
+| `curvy_bls12_381_notes_mmr_note_ids` / `_add_block` / `_drop_block` / `_held_blocks` | reads / adds / drops / lists the blocks whose note ids are held |
+| `curvy_bls12_381_note_path_root` | `CurvyBytes`: the root a path climbs to |
+
+- A path needs the note ids of the note's own block and of the block the note count
+  ends in. A block that fills stays held until it is dropped.
+- After `_from_blocks`, compare the root with one the pool holds. Trust a path only
+  when it climbs to one.
+- A malformed input returns `InvalidArgument`; an operation the tree refuses returns
+  `Error` and changes nothing.
+
 ## Address records
 
 | Function | Output |

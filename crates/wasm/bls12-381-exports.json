@@ -64,6 +64,8 @@
     "bls12381DeliveryWord",
     "bls12381EncodeAddressRecord",
     "bls12381DecodeAddressRecord",
+    "Bls12381NotesMmr",
+    "bls12381NotePathRoot",
     "Bls12381SpendKey",
     "Bls12381NullifierKey",
     "bls12381HashOwnershipDomainTags",

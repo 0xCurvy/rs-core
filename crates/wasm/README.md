@@ -80,6 +80,7 @@ declarations name.
 | `bls12381NewMeta`, `bls12381GetMeta`, `bls12381Send`, `bls12381Scan`, `bls12381ViewerScan`, `bls12381IsValidG1Point` | stealth addressing: secp256k1 spending keys, BLS12-381 G1 viewing and ephemeral keys |
 | `bls12381PaddingAnnouncement` | `[R, viewTag]` for a note that has no recipient, distributed as `bls12381Send`'s for a random recipient |
 | `Bls12381SpendKey`, `Bls12381NullifierKey`, `bls12381HashOwnershipOwnerHash`, `bls12381HashOwnershipNoteId`, `bls12381HashOwnershipDeliveredNote`, `bls12381HashOwnershipDomainTags` | hash note ownership |
+| `Bls12381NotesMmr`, `bls12381NotePathRoot` | the v4 pool's notes tree |
 | `bls12381EncodeAddressRecord`, `bls12381DecodeAddressRecord`, `bls12381DeliveryWord` | address records and the delivery word of a record |
 
 The result classes `Bls12381NotesFrontierAppend`, `Bls12381NotesFrontierCompletedShard`,
@@ -318,6 +319,27 @@ recipient that already shares a key with the payer. `free()` erases its key.
 - `pool` is the pool's 20-byte address; `firstNullifier` and `noteId` are 32
   big-endian bytes; `chainId` is a number.
 - Opened outputs are candidates, like scan results: check the note id on chain.
+
+### Notes tree
+
+With the feature `bls12-381`, `Bls12381NotesMmr` is the v4 pool's append-only notes
+tree. Note ids and roots are 32 big-endian bytes, several of them concatenated.
+
+| Call | Returns |
+|---|---|
+| `new Bls12381NotesMmr()` / `Bls12381NotesMmr.fromBlocks(blockRoots, unfinishedNoteIds)` | an empty tree / the tree with these full blocks and the at most 63 notes after them |
+| `append(noteIds)` | the leaf index of the first note; skip the 0 of an empty note slot |
+| `noteCount` | the number of notes |
+| `rootAt(noteCount)` | the root when the tree had that many notes |
+| `path(leaf, noteCount)` | the path of a note to that root, for a spend proof |
+| `blockRoots()` | the root of every full block, for storage |
+| `noteIds(block)` / `addBlock(block, noteIds)` / `dropBlock(block)` / `heldBlocks()` | reads / adds / drops / lists the blocks whose note ids are held |
+| `bls12381NotePathRoot(path, noteId)` | the root a path climbs to |
+
+- A path needs the note ids of the note's own block and of the block the note count
+  ends in. A block that fills stays held until `dropBlock`.
+- After `fromBlocks`, compare `rootAt` with a root the pool holds. Trust a path only
+  when it climbs to one.
 
 ### Address records
 

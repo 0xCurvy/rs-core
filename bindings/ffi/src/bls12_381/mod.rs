@@ -5,6 +5,7 @@
 mod crypto;
 mod delivery;
 mod hash_ownership;
+mod notes_mmr;
 mod prover;
 mod signers;
 mod trees;
@@ -12,6 +13,7 @@ mod trees;
 pub use crypto::*;
 pub use delivery::*;
 pub use hash_ownership::*;
+pub use notes_mmr::*;
 pub use prover::*;
 pub use signers::*;
 pub use trees::*;

@@ -33,6 +33,8 @@ candidates could break APIs from one candidate to the next.
 - C ABI: `curvy_mlkem1024_*` functions; the scan mode is a checked `uint32_t`.
 - `curvy_core::bls12_381::hash_ownership` (feature `poseidon-bls12-381`): `SpendKey` (`from_account_secret`, `pk_hash`, `nullifier_key`), `NullifierKey` (`nullifier`), `owner_hash`, `note_id`, `delivered_note`, `domain_tag` and `domain_tags`. No call returns a key; amounts, token ids and shared secrets out of range are refused.
 - `mlkem_delivery::ShortRecords`: 24-byte records from `MlKem1024ViewKey::self_records`, `PaymentSecret::linked_records` and `SessionKey::records`; `MlKem1024ViewKey::self_record_tags` for scans.
+- `bls12_381::notes_mmr` (feature `poseidon-bls12-381`): `NotesMmr`, the v4 pool's notes tree, with roots and `NotePath`s at every note count; `poseidon_tagged`.
+- `Bls12381NotesMmr` and `bls12381NotePathRoot` in WASM (`--bls12-381`); `curvy_bls12_381_notes_mmr_*` and `curvy_bls12_381_note_path_root` in the C ABI.
 - `bls12_381::delivery` (feature `poseidon-bls12-381`): `AddressRecord` with its `code`, and `delivery_word`.
 - `@0xcurvy/rs-core-wasm`: the `MlKem1024ShortRecords` class, `MlKem1024ViewKey.selfRecords` and `selfRecordTags`, and `mlkem1024SessionKey`.
 - `@0xcurvy/rs-core-wasm` (`--bls12-381`): `bls12381EncodeAddressRecord`, `bls12381DecodeAddressRecord` and `bls12381DeliveryWord`.
