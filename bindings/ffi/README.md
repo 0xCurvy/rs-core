@@ -226,9 +226,6 @@ inputs and write a handle; `curvy_account_secret_free` erases the secret.
 - `curvy_account_secret_mlkem1024_view_key_seed` returns the 64-byte ML-KEM-1024
   seed `d ‖ z` (FIPS 203) of the view key for a `uint32_t` key version. It is
   secret; `curvy_bytes_free` erases it.
-- `curvy_account_secret_spend_secret` returns the account's 32-byte spend secret
-  (big-endian, a 254-bit value). It spends every note the account owns;
-  `curvy_bytes_free` erases it.
 - `curvy_account_secret_english_wordlist` and
   `curvy_account_secret_english_words_by_prefix` return JSON string arrays.
 
@@ -294,27 +291,28 @@ writes a handle; `curvy_mlkem1024_channel_key_free` erases the key.
 
 | Function | Output |
 |---|---|
-| `curvy_spend_secret_from_account_secret` / `_from_bytes` | spend secret handle; `curvy_spend_secret_free` erases it |
-| `curvy_spend_secret_to_bytes` | `CurvyBytes`: `sk`, 32 bytes big-endian |
-| `curvy_spend_secret_pk_hash` | decimal `pkHash = Poseidon(SK_DOMAIN, sk)` |
-| `curvy_spend_secret_nullifier_key` | nullifier key handle for `nk = Poseidon(NK_DOMAIN, sk)` |
-| `curvy_nullifier_key_from_bytes` / `_to_bytes` | imports / exports `nk`; `curvy_nullifier_key_free` erases it |
-| `curvy_nullifier_key_nullifier` | decimal `Poseidon(NULLIFIER_DOMAIN, nk, noteId)` |
-| `curvy_hash_ownership_owner_hash` | decimal `Poseidon(OWNER_DOMAIN, pkHash, sharedSecret)` |
-| `curvy_hash_ownership_note_id` | decimal `Poseidon(NOTE_ID_DOMAIN, ownerHash, amount, token)` |
-| `curvy_hash_ownership_delivered_note` | JSON `[sharedSecret, ownerHash, noteId]` of a delivered output |
-| `curvy_hash_ownership_domain_tags` | JSON `[spendSecret, nullifierKey, owner, noteId, nullifier]` domain tags |
+| `curvy_bls12_381_spend_key_from_account_secret` | spend key handle; `curvy_bls12_381_spend_key_free` erases it |
+| `curvy_bls12_381_spend_key_pk_hash` | decimal `pkHash = Poseidon(OWNER_KEY, spendKey)` |
+| `curvy_bls12_381_spend_key_nullifier_key` | nullifier key handle for `nk = Poseidon(NK, spendKey)`; `curvy_bls12_381_nullifier_key_free` erases it |
+| `curvy_bls12_381_nullifier_key_nullifier` | decimal `Poseidon(NULLIFIER, nk, noteId)` |
+| `curvy_bls12_381_hash_ownership_owner_hash` | decimal `Poseidon(OWNER, pkHash, sharedSecret)` |
+| `curvy_bls12_381_hash_ownership_note_id` | decimal `Poseidon(NOTE_ID, ownerHash, amount, token)` |
+| `curvy_bls12_381_hash_ownership_delivered_note` | JSON `[sharedSecret, ownerHash, noteId]` of a delivered output |
+| `curvy_bls12_381_hash_ownership_domain_tags` | JSON `[spend, ownerKey, nullifierKey, owner, noteId, nullifier]` |
 
-- Each function has a BLS12-381 counterpart, `curvy_bls12_381_spend_secret_*`,
-  `curvy_bls12_381_nullifier_key_*` and `curvy_bls12_381_hash_ownership_*`, with
-  its own handles; the BN254 functions are deprecated. The spend secret bytes of
-  an account are the same for both curves; `pkHash`, `nk` and every hash are not.
-- Field elements are canonical decimal strings below the BN254 order, or the
-  BLS12-381 scalar modulus for the `curvy_bls12_381_*` functions; key bytes are
-  canonical 32-byte big-endian field elements. Other values return
+- Field elements are canonical decimal strings below the BLS12-381 scalar modulus;
+  the shared secret and note secret are 32 bytes. Other values return
   `InvalidArgument`.
-- `curvy_hash_ownership_delivered_note` takes a delivery's 32-byte note secret
-  (the first two bytes zero), a decimal amount below 2^128 and the token's field
-  element. A received output is a note only when its `noteId` equals the note
-  id on chain.
-- `nk` recognizes the account's spent notes and cannot spend; `sk` spends.
+- The recovery phrase restores every key. No call returns `sk`, `spendKey` or
+  `nk`, and each is erased on drop.
+- `sk` is `HKDF(account_secret, "spend-secret")` with the top two bits cleared and
+  the salt `curvy/account/v1`.
+- `sharedSecret` is the 32-byte note secret of the note's delivery record, or a
+  portal record's owner blinding: a big-endian value below 2^254.
+- An amount is a decimal from 1 to 2^96 - 1, a token id a 32-bit integer. Other
+  inputs are refused.
+- Domain tags are `SHA-256(label) mod r` of `curvy.owner.spend.v1`,
+  `curvy.owner.pk.v1`, `curvy.owner.nk.v1`, `curvy.note.owner.v1`,
+  `curvy.note.id.v1` and `curvy.note.nullifier.v1`.
+- `nk` recognizes the account's spent notes and cannot spend.
+- A received output is a note only when its `noteId` equals the note id on chain.

@@ -1,8 +1,9 @@
 //! Development-only operations for timing and secret-taint assessment.
 
+use crate::bls12_381::{field as bls_field, hash_ownership};
 use crate::{
-    account_secret, babyjubjub, blake512, eddsa, encoding, field, hash_ownership, mlkem_delivery,
-    poseidon, secret_arithmetic,
+    account_secret, babyjubjub, blake512, eddsa, encoding, field, mlkem_delivery, poseidon,
+    secret_arithmetic,
 };
 use num_bigint::BigUint;
 use std::hint::black_box;
@@ -229,27 +230,22 @@ pub fn run(case: usize, input: &[u8; 96]) -> [u8; 96] {
         14 => {
             let account_secret =
                 account_secret::AccountSecret::from_device_copy(scalar).expect("a nonzero secret");
-            let spend_secret = hash_ownership::SpendSecret::from_account_secret(&account_secret);
-            output[..32].copy_from_slice(&field::fr_to_be_32(&spend_secret.pk_hash()));
-            output[32..64].copy_from_slice(&spend_secret.nullifier_key().to_bytes()[..]);
+            let spend_key = hash_ownership::SpendKey::from_account_secret(&account_secret);
+            output[..32].copy_from_slice(&bls_field::fr_to_be_32(&spend_key.pk_hash()));
+            let nullifier = spend_key.nullifier_key().nullifier(1_u8.into());
+            output[32..64].copy_from_slice(&bls_field::fr_to_be_32(&nullifier));
             None
         }
         15 => {
-            let nullifier_key = hash_ownership::NullifierKey::from_bytes(scalar).unwrap();
-            let nullifier = nullifier_key.nullifier(field::Fr::from(42_u8));
-            output[..32].copy_from_slice(&field::fr_to_be_32(&nullifier));
+            let nullifier_key = hash_ownership::NullifierKey::leakage_from_bytes(scalar);
+            let nullifier = nullifier_key.nullifier(42_u8.into());
+            output[..32].copy_from_slice(&bls_field::fr_to_be_32(&nullifier));
             None
         }
         16 => {
             let amount = u128::from_be_bytes(input[32..48].try_into().unwrap());
-            let note = hash_ownership::delivered_note(
-                field::Fr::from(7_u8),
-                scalar,
-                amount,
-                field::Fr::from(1_u8),
-            )
-            .unwrap();
-            output[..32].copy_from_slice(&field::fr_to_be_32(&note.note_id));
+            let note = hash_ownership::delivered_note(7_u8.into(), scalar, amount, 1).unwrap();
+            output[..32].copy_from_slice(&bls_field::fr_to_be_32(&note.note_id));
             None
         }
         17 => {

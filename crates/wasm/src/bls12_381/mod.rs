@@ -45,7 +45,7 @@ pub use eddsa::{
 };
 pub use ephemeral::{decode_ephemeral_key, encode_ephemeral_key};
 pub use hash_ownership::{
-    Bls12381NullifierKey, Bls12381SpendSecret, hash_ownership_delivered_note,
+    Bls12381NullifierKey, Bls12381SpendKey, hash_ownership_delivered_note,
     hash_ownership_domain_tags, hash_ownership_note_id, hash_ownership_owner_hash,
 };
 pub use notes::{note_id, nullifier, owner_hash, poseidon};

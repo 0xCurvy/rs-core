@@ -14,7 +14,6 @@
 //! | decimal, untrusted | [`CanonicalFr::try_from_dec`] | rejected |
 //! | 32-byte big-endian | [`from_be_32_checked`], [`from_be_32_packed`] | rejected |
 //! | big-endian bytes of any length | [`from_be_bytes_mod`] | reduced modulo the field |
-//! | 32 big-endian secret bytes | [`ProtocolField::from_be_32_reduced`] | reduced modulo the field, in fixed width |
 
 use core::fmt;
 
@@ -54,10 +53,6 @@ pub trait ProtocolField: PrimeField<BigInt = BigInt<4>> + sealed::Sealed {
     /// The canonical 32-byte little-endian encoding.
     fn to_le_bytes_canonical(self) -> [u8; 32];
 
-    /// Read 32 big-endian bytes as an integer reduced modulo the field.
-    /// Fixed-width: the work does not depend on the value.
-    fn from_be_32_reduced(bytes: &[u8; 32]) -> Self;
-
     /// Parse ASCII decimal digits with an optional leading `-`, reducing modulo
     /// the field. Fixed-width: the work depends on the digit count only.
     fn from_decimal_bytes(digits: &[u8]) -> Result<Self, CanonicalFieldError>;
@@ -66,10 +61,6 @@ pub trait ProtocolField: PrimeField<BigInt = BigInt<4>> + sealed::Sealed {
     /// leaf is zero.
     #[doc(hidden)]
     fn zero_root_table() -> &'static [Self];
-
-    /// The five hash-ownership domain tags of this field.
-    #[doc(hidden)]
-    fn hash_ownership_tags() -> &'static super::hash_ownership::DomainTags<Self>;
 }
 
 /// Failure to parse a decimal field element.
@@ -291,12 +282,6 @@ mod fixed {
         fn negate_residue(value: Residue<Self::Params>) -> Residue<Self::Params>;
     }
 
-    /// A 32-byte big-endian integer reduced into the field in fixed width.
-    pub(super) fn from_be_32_reduced<F: Fixed>(bytes: &[u8; 32]) -> F {
-        let integer = Zeroizing::new(U256::from_be_slice(bytes));
-        F::from_residue(Residue::<F::Params>::new(&integer))
-    }
-
     /// Decimal digits with an optional leading `-`, reduced into the field in
     /// fixed width: the work depends on the digit count only.
     pub(super) fn from_decimal_bytes<F: Fixed>(s: &[u8]) -> Result<F, CanonicalFieldError> {
@@ -385,22 +370,12 @@ impl ProtocolField for ark_bn254::Fr {
         crate::secret_field::to_le_bytes(self)
     }
 
-    fn from_be_32_reduced(bytes: &[u8; 32]) -> Self {
-        fixed::from_be_32_reduced(bytes)
-    }
-
     fn from_decimal_bytes(digits: &[u8]) -> Result<Self, CanonicalFieldError> {
         fixed::from_decimal_bytes(digits)
     }
 
     fn zero_root_table() -> &'static [Self] {
         &BN254_ZERO_ROOTS
-    }
-
-    fn hash_ownership_tags() -> &'static super::hash_ownership::DomainTags<Self> {
-        static TAGS: std::sync::LazyLock<super::hash_ownership::DomainTags<ark_bn254::Fr>> =
-            std::sync::LazyLock::new(super::hash_ownership::DomainTags::compute);
-        &TAGS
     }
 }
 
@@ -459,22 +434,12 @@ mod bls12_381 {
             secret::to_le_bytes(self)
         }
 
-        fn from_be_32_reduced(bytes: &[u8; 32]) -> Self {
-            fixed::from_be_32_reduced(bytes)
-        }
-
         fn from_decimal_bytes(digits: &[u8]) -> Result<Self, CanonicalFieldError> {
             fixed::from_decimal_bytes(digits)
         }
 
         fn zero_root_table() -> &'static [Self] {
             &ZERO_ROOTS
-        }
-
-        fn hash_ownership_tags() -> &'static crate::protocol::hash_ownership::DomainTags<Self> {
-            static TAGS: std::sync::LazyLock<crate::protocol::hash_ownership::DomainTags<Fq>> =
-                std::sync::LazyLock::new(crate::protocol::hash_ownership::DomainTags::compute);
-            &TAGS
         }
     }
 }
@@ -534,17 +499,6 @@ mod tests {
             Err(PackedFieldsError::NonCanonical(1))
         );
         assert!(F::from_le_bytes_canonical(&[0xff; 32]).is_none());
-        let mut around_the_modulus = [0_u8; 32];
-        around_the_modulus.copy_from_slice(&F::MODULUS.to_bytes_be());
-        for last in [0x00, 0x01, 0x02] {
-            around_the_modulus[31] = last;
-            for bytes in [around_the_modulus, [0; 32], [0x3f; 32], [0xff; 32]] {
-                assert_eq!(
-                    F::from_be_32_reduced(&bytes),
-                    from_biguint(&BigUint::from_bytes_be(&bytes))
-                );
-            }
-        }
     }
 
     fn canonical_parser_rejects_reduction<F: ProtocolField>() {

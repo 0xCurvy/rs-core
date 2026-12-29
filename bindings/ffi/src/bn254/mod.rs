@@ -5,8 +5,6 @@
 
 mod crypto;
 
-mod hash_ownership;
-
 mod signers;
 
 mod prover;
@@ -14,7 +12,6 @@ mod prover;
 mod trees;
 
 pub use crypto::*;
-pub use hash_ownership::*;
 pub use prover::*;
 pub use signers::*;
 pub use trees::*;
@@ -24,7 +21,6 @@ use curvy_core::field::{Fr, try_fr_from_dec};
 use curvy_core::stealth;
 
 use crate::curve::{Curve, Stealth};
-use crate::ops::hash_ownership::HashOwnershipRegistries;
 use crate::ops::prover::ProverRegistries;
 use crate::ops::trees::TreeRegistries;
 
@@ -34,7 +30,6 @@ pub(crate) struct Bn254;
 
 static TREES: TreeRegistries<Fr> = TreeRegistries::new();
 static PROVERS: ProverRegistries<ark_bn254::Bn254> = ProverRegistries::new();
-static HASH_OWNERSHIP: HashOwnershipRegistries<Fr> = HashOwnershipRegistries::new();
 
 /// Longest decimal accepted for a field-element argument.
 const MAX_FIELD_DECIMAL_LEN: usize = 4096;
@@ -42,7 +37,6 @@ const MAX_FIELD_DECIMAL_LEN: usize = 4096;
 impl Curve for Bn254 {
     type Field = Fr;
     type Pairing = ark_bn254::Bn254;
-    const NAME: &'static str = "BN254";
 
     /// A signed decimal of at most 4096 characters, reduced modulo the field.
     fn field_input(s: &str) -> Result<Fr, String> {
@@ -58,9 +52,6 @@ impl Curve for Bn254 {
 
     fn provers() -> &'static ProverRegistries<ark_bn254::Bn254> {
         &PROVERS
-    }
-    fn hash_ownership() -> &'static HashOwnershipRegistries<Fr> {
-        &HASH_OWNERSHIP
     }
 }
 

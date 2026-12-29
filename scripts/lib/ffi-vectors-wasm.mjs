@@ -231,41 +231,6 @@ viewKey0.free();
 channel.free();
 viewKey.free();
 
-// Hash note ownership: the committed hash ownership vectors. The C ABI returns
-// the domain tags and a delivered note as JSON string arrays.
-const ownership = JSON.parse(
-  readFileSync(new URL("../../crates/core/testdata/hash_ownership_vectors.json", import.meta.url), "utf8"),
-);
-const tags = core.hashOwnershipDomainTags();
-report.hash_ownership_domain_tags = JSON.stringify([
-  tags.spendSecret,
-  tags.nullifierKey,
-  tags.owner,
-  tags.noteId,
-  tags.nullifier,
-]);
-const ownerAccount = core.AccountSecret.fromPasskeyPrf(counting);
-report.account_secret_spend_secret_from_passkey_prf_0_to_31 = hex(ownerAccount.spendSecret());
-const spendSecret = core.SpendSecret.fromAccountSecret(ownerAccount);
-report.spend_secret_pk_hash_from_passkey_prf_0_to_31 = spendSecret.pkHash();
-const nullifierKey = spendSecret.nullifierKey();
-report.nullifier_key_from_passkey_prf_0_to_31 = hex(nullifierKey.toBytes());
-report.nullifier_key_nullifier_from_passkey_prf_0_to_31_note_42 = nullifierKey.nullifier("42");
-nullifierKey.free();
-spendSecret.free();
-ownerAccount.free();
-const importedSecret = core.SpendSecret.fromBytes(unhex(ownership.importedSpendSecrets[2].spendSecret));
-report.spend_secret_pk_hash_imported_vector_2 = importedSecret.pkHash();
-importedSecret.free();
-report.hash_ownership_owner_hash_1_2 = core.hashOwnershipOwnerHash("1", "2");
-report.hash_ownership_note_id_1_2_3 = core.hashOwnershipNoteId("1", "2", "3");
-report.hash_ownership_delivered_notes_vector = JSON.stringify(
-  ownership.deliveredNotes.map((note) => {
-    const delivered = core.hashOwnershipDeliveredNote(note.pkHash, unhex(note.noteSecret), note.amount, note.token);
-    return [delivered.sharedSecret, delivered.ownerHash, delivered.noteId];
-  }),
-);
-
 // BLS12-381
 const G1_X =
   "3685416753713387016781088315183077757961620795782546409894578378688607592378376318836054947676345821548104185464507";
@@ -370,36 +335,34 @@ report.bls12_381_frontier_bound_pending_commitment_batch4_ids10to12 = boundCommi
   blsFrontier.buildBoundPendingCommitment(4, packFields([10, 11, 12])),
 );
 
-// Hash note ownership over the BLS12-381 scalar field: the committed BLS12-381
-// hash ownership vectors, as the BN254 keys above.
-const blsOwnership = JSON.parse(
-  readFileSync(new URL("../../crates/core/testdata/hash_ownership_bls12_381_vectors.json", import.meta.url), "utf8"),
+// Hash note ownership: the published test values. The C ABI returns the domain
+// tags and a delivered note as JSON string arrays.
+const ownership = JSON.parse(
+  readFileSync(new URL("../../crates/core/testdata/v4_ownership.json", import.meta.url), "utf8"),
 );
-const blsTags = core.bls12381HashOwnershipDomainTags();
+const tags = core.bls12381HashOwnershipDomainTags();
 report.bls12_381_hash_ownership_domain_tags = JSON.stringify([
-  blsTags.spendSecret,
-  blsTags.nullifierKey,
-  blsTags.owner,
-  blsTags.noteId,
-  blsTags.nullifier,
+  tags.spend,
+  tags.ownerKey,
+  tags.nullifierKey,
+  tags.owner,
+  tags.noteId,
+  tags.nullifier,
 ]);
-const blsOwnerAccount = core.AccountSecret.fromPasskeyPrf(counting);
-const blsSpendSecret = core.Bls12381SpendSecret.fromAccountSecret(blsOwnerAccount);
-report.bls12_381_spend_secret_pk_hash_from_passkey_prf_0_to_31 = blsSpendSecret.pkHash();
-const blsNullifierKey = blsSpendSecret.nullifierKey();
-report.bls12_381_nullifier_key_from_passkey_prf_0_to_31 = hex(blsNullifierKey.toBytes());
-report.bls12_381_nullifier_key_nullifier_from_passkey_prf_0_to_31_note_42 = blsNullifierKey.nullifier("42");
-blsNullifierKey.free();
-blsSpendSecret.free();
-blsOwnerAccount.free();
-const blsImportedSecret = core.Bls12381SpendSecret.fromBytes(unhex(blsOwnership.importedSpendSecrets[2].spendSecret));
-report.bls12_381_spend_secret_pk_hash_imported_vector_2 = blsImportedSecret.pkHash();
-blsImportedSecret.free();
-report.bls12_381_hash_ownership_owner_hash_1_2 = core.bls12381HashOwnershipOwnerHash("1", "2");
-report.bls12_381_hash_ownership_note_id_1_2_3 = core.bls12381HashOwnershipNoteId("1", "2", "3");
-report.bls12_381_hash_ownership_delivered_notes_vector = JSON.stringify(
-  blsOwnership.deliveredNotes.map((note) => {
-    const delivered = core.bls12381HashOwnershipDeliveredNote(note.pkHash, unhex(note.noteSecret), note.amount, note.token);
+const ownerAccount = core.AccountSecret.fromPasskeyPrf(counting);
+const spendKey = core.Bls12381SpendKey.fromAccountSecret(ownerAccount);
+report.bls12_381_spend_key_pk_hash_from_passkey_prf_0_to_31 = spendKey.pkHash();
+const nullifierKey = spendKey.nullifierKey();
+report.bls12_381_nullifier_key_nullifier_from_passkey_prf_0_to_31_note_42 = nullifierKey.nullifier("42");
+nullifierKey.free();
+spendKey.free();
+ownerAccount.free();
+const sharedSecret = new Uint8Array(32).fill(0x2a);
+report.bls12_381_hash_ownership_owner_hash_1_0x2a = core.bls12381HashOwnershipOwnerHash("1", sharedSecret);
+report.bls12_381_hash_ownership_note_id_1_1_3 = core.bls12381HashOwnershipNoteId("1", "1", 3);
+report.bls12_381_hash_ownership_delivered_notes_0x2a = JSON.stringify(
+  ownership.notes.map((note) => {
+    const delivered = core.bls12381HashOwnershipDeliveredNote(note.pkHash, sharedSecret, note.amount, Number(note.token));
     return [delivered.sharedSecret, delivered.ownerHash, delivered.noteId];
   }),
 );

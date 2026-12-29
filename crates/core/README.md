@@ -86,8 +86,8 @@ BIP-39 seed, passphrase or BIP-32 derivation. `export_for_device_copy` hands out
 the secret bytes; the caller must erase every copy after use.
 `mlkem1024_view_key_seed(key_version)` derives the 64-byte ML-KEM-1024 view key
 seed `d ‖ z` (FIPS 203), which the phrase restores for every version.
-`spend_secret()` derives the account's 254-bit spend secret, which has no key
-version.
+The account's spend key comes from it with
+`bls12_381::hash_ownership::SpendKey::from_account_secret`.
 
 ```rust
 use curvy_core::account_secret::AccountSecret;
@@ -178,40 +178,34 @@ note id on chain.
 
 ## Hash note ownership
 
-`protocol::hash_ownership` owns notes by `pkHash = Poseidon(SK_DOMAIN, sk)` over a
-`ProtocolField`. `bls12_381::hash_ownership` (feature `poseidon-bls12-381`) is its
-BLS12-381 instance; `hash_ownership` is its BN254 instance and is deprecated.
-`SpendSecret` holds `sk`, `NullifierKey` holds `nk = Poseidon(NK_DOMAIN, sk)`;
-both are erased on drop. `owner_hash` and `note_id` build a note's commitments,
-and `delivered_note` reads a delivery's 240-bit note secret as `sharedSecret`
-and returns the owner hash and note id to compare with the chain.
+`bls12_381::hash_ownership` (feature `poseidon-bls12-381`) owns notes by a
+Poseidon hash of the account's spend key. `SpendKey` gives the public `pkHash` and
+the `NullifierKey`; both keys are erased on drop and no call returns them.
+`owner_hash` and `note_id` build a note's commitments, and `delivered_note` gives
+the owner hash and note id of a delivered output, to compare with the chain.
 
 ```rust
-# #![allow(deprecated)]
+# #[cfg(feature = "poseidon-bls12-381")] {
 use curvy_core::account_secret::AccountSecret;
-use curvy_core::field::Fr;
-use curvy_core::hash_ownership::{SpendSecret, delivered_note};
+use curvy_core::bls12_381::hash_ownership::{SpendKey, delivered_note};
 use curvy_core::mlkem_delivery::{MlKem1024ViewKey, PaymentOutput, send_payment};
 
 let (secret, _origin) = AccountSecret::generate()?;
-let spend_secret = SpendSecret::from_account_secret(&secret);
-let pk_hash = spend_secret.pk_hash(); // published with the view public key
+let spend_key = SpendKey::from_account_secret(&secret);
+let pk_hash = spend_key.pk_hash(); // published with the view public key
 let view_key = MlKem1024ViewKey::from_account_secret(&secret, 0);
 
-let token = Fr::from(1_u64);
 let sent = send_payment(view_key.view_public_key(), &[PaymentOutput { amount: 5, token_id: 1 }])?;
-let payer_note = delivered_note(pk_hash, &sent.note_secrets[0], 5, token)?;
+let payer_note = delivered_note(pk_hash, &sent.note_secrets[0], 5, 1)?;
 
 let received = view_key.scan_announcement(&sent.announcement)?.expect("addressed");
 let output = &received.outputs[0];
-let note = delivered_note(pk_hash, &output.note_secret, output.amount, token)?;
+let note = delivered_note(pk_hash, &output.note_secret, output.amount, output.token_id)?;
 assert_eq!(note.note_id, payer_note.note_id); // compare with the note id on chain
-let _nullifier = spend_secret.nullifier_key().nullifier(note.note_id);
+let _nullifier = spend_key.nullifier_key().nullifier(note.note_id);
+# }
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
-
-Domain tags are `SHA-256(label) mod r` of fixed labels (`hash_ownership::domain_tag`
-gives them in any prime field). The `token` field element is the caller's.
 
 ## Features
 

@@ -29,9 +29,8 @@
 //!
 //! The spend secret is 32 big-endian bytes, a 254-bit value: below the BLS12-381
 //! scalar field modulus, so it is an element of that field without reduction. It
-//! may be at or above BN254's, which reduces it
-//! ([`crate::protocol::hash_ownership::SpendSecret::from_account_secret`]). It has
-//! no key version.
+//! has no key version. No public call returns it; hash note ownership turns it
+//! into the account's spend key (`curvy_core::bls12_381::hash_ownership`).
 //!
 //! The recovery phrase is only an encoding of the secret bytes: no BIP-39 seed
 //! (PBKDF2), passphrase or BIP-32 derivation is involved, and only 24 English
@@ -79,6 +78,7 @@ const LABEL_ACCOUNT_SECRET: &[u8] = b"account-secret";
 const LABEL_PASSKEY_WRAP_KEY: &[u8] = b"passkey-wrap-key";
 const LABEL_ACCOUNT_CHECK_ID: &[u8] = b"account-check-id";
 const LABEL_MLKEM1024_VIEW_KEY: &[u8] = b"mlkem1024-view-key";
+#[cfg(any(test, feature = "poseidon-bls12-381"))]
 const LABEL_SPEND_SECRET: &[u8] = b"spend-secret";
 
 /// Where an account secret came from. The origin is public; the SDK records it
@@ -383,11 +383,9 @@ impl AccountSecret {
         seed
     }
 
-    /// The account's spend secret: 32 big-endian bytes, a 254-bit value. The
-    /// recovery phrase restores it.
-    /// It is the spend credential of every note the account owns; the caller
-    /// must erase every copy after use.
-    pub fn spend_secret(&self) -> Zeroizing<[u8; 32]> {
+    /// The account's spend secret: 32 big-endian bytes, a 254-bit value.
+    #[cfg(any(test, feature = "poseidon-bls12-381"))]
+    pub(crate) fn spend_secret(&self) -> Zeroizing<[u8; 32]> {
         let mut spend_secret = Zeroizing::new([0_u8; 32]);
         hkdf_into(&self.0[..], &[LABEL_SPEND_SECRET], &mut spend_secret[..]);
         clear_to_254_bits(&mut spend_secret);
@@ -551,6 +549,31 @@ mod tests {
             let expected = bytes(vector["wrapKey"].as_str().unwrap());
             assert_eq!(*wrap_key(&prf), expected);
         }
+    }
+
+    #[test]
+    fn spend_secrets_match_the_published_accounts() {
+        let vectors: serde_json::Value =
+            serde_json::from_str(include_str!("../testdata/v4_account.json")).unwrap();
+        let bytes = |text: &str| -> [u8; 32] {
+            core::array::from_fn(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16).unwrap())
+        };
+        for account in vectors["accounts"].as_array().unwrap() {
+            let secret = bytes(account["accountSecret"].as_str().unwrap());
+            let secret = AccountSecret::from_device_copy(&secret).unwrap();
+            let expected = bytes(account["spendSecret"].as_str().unwrap());
+            assert_eq!(*secret.spend_secret(), expected);
+        }
+    }
+
+    #[test]
+    fn spend_secrets_use_254_bits() {
+        // Over 64 accounts bit 253 is used and the two above it never are.
+        let first_bytes = (1..=64_u8).fold(0, |seen, seed| {
+            let secret = AccountSecret::from_device_copy(&[seed; 32]).unwrap();
+            seen | secret.spend_secret()[0]
+        });
+        assert_eq!(first_bytes, 0x3f);
     }
 
     #[test]

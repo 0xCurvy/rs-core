@@ -43,7 +43,6 @@
 //! | [`stealth`] | **Domain A** stealth addressing (pairing) | Go `curvy-core` |
 //! | [`account_secret`] | 32-byte account secret: passkey PRF, recovery phrase, passkey wrap, ML-KEM-1024 view key seed | - |
 //! | [`mlkem_delivery`] | ML-KEM-1024 view keys, payment announcements, portal records, scanning and channels | - |
-//! | [`hash_ownership`] | spend secret, `pkHash`, nullifier key, owner hash, note id and nullifier of hash-owned notes at the BN254 field | - |
 //! | [`protocol`] | the field, note, tree, calldata and pending-notes items of the modules above, generic over a BN254 or BLS12-381 scalar field | - |
 //! | `poseidon_bls12_381` (feature `poseidon-bls12-381`) | Poseidon over the BLS12-381 scalar field | `zk-circuits` BLS12-381 circuits |
 //! | `bls12_381` (feature `poseidon-bls12-381`) | the protocol over BLS12-381: `field`, `note`, `imt`, `calldata`, `witness` (pending-notes builders and ephemeral-key encoding), `stealth`, `cipher` | `zk-circuits` BLS12-381 circuits |
@@ -52,7 +51,7 @@
 //! Every module except [`encoding`], [`blake512`], [`hash_utils`], [`protocol`],
 //! [`account_secret`], [`mlkem_delivery`], `jubjub`, `poseidon_bls12_381` and
 //! `bls12_381` is BN254-specific and deprecated; see "Deprecated: BN254" above. [`field`], [`note`], [`calldata`],
-//! [`imt`], [`hash_ownership`] and the pending-commitment items of [`witness`]
+//! [`imt`] and the pending-commitment items of [`witness`]
 //! are the BN254 instances of [`protocol`]; the BLS12-381 counterparts of [`eddsa`],
 //! [`cipher`], [`stealth`] and the aggregation and withdrawal builders of
 //! [`witness`] are `bls12_381::eddsa`, `bls12_381::cipher`,
@@ -202,13 +201,6 @@ pub mod account_secret;
 
 // ── ML-KEM-1024 note delivery: view keys, announcements and portal records ─────
 pub mod mlkem_delivery;
-
-// ── Hash note ownership: spend secret, pkHash, nullifier key, note ids ──────────
-#[deprecated(
-    note = "BN254 is removed in a future release; use `curvy_core::bls12_381::hash_ownership`"
-)]
-#[allow(deprecated)]
-pub mod hash_ownership;
 
 // Re-exports of the deprecated BN254 items keep the deprecation of their module.
 #[allow(deprecated)]

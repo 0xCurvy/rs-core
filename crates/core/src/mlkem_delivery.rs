@@ -157,6 +157,16 @@ const LABEL_SELF_CHANNEL_KEY: &[u8] = b"self-channel-key";
 const LABEL_CHANNEL_LOOKUP_TAG: &[u8] = b"channel-lookup-tag";
 const LABEL_CHANNEL_OUTPUT_KEYS: &[u8] = b"channel-output-keys";
 
+/// Parses the amount of a note: ASCII digits without a leading zero, from 1 to
+/// [`MAX_AMOUNT`]. Anything else gives `None`.
+pub fn amount_from_dec(text: &str) -> Option<u128> {
+    let digits = !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+    if !digits || text.starts_with('0') {
+        return None;
+    }
+    text.parse().ok().filter(|amount| *amount <= MAX_AMOUNT)
+}
+
 const AMOUNT_LEN: usize = 12;
 const NOTE_SECRET_LEN: usize = 30;
 
