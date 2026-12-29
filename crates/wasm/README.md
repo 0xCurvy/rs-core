@@ -81,6 +81,7 @@ declarations name.
 | `bls12381PaddingAnnouncement` | `[R, viewTag]` for a note that has no recipient, distributed as `bls12381Send`'s for a random recipient |
 | `Bls12381SpendKey`, `Bls12381NullifierKey`, `bls12381HashOwnershipOwnerHash`, `bls12381HashOwnershipNoteId`, `bls12381HashOwnershipDeliveredNote`, `bls12381HashOwnershipDomainTags` | hash note ownership |
 | `Bls12381NotesMmr`, `bls12381NotePathRoot` | the v4 pool's notes tree |
+| `Bls12381SpendBuilder`, `Bls12381Spend`, `Bls12381PortalRecovery`, `bls12381ProofPoints` | the v4 pool's spends and portal recoveries |
 | `bls12381EncodeAddressRecord`, `bls12381DecodeAddressRecord`, `bls12381DeliveryWord` | address records and the delivery word of a record |
 
 The result classes `Bls12381NotesFrontierAppend`, `Bls12381NotesFrontierCompletedShard`,
@@ -369,7 +370,7 @@ BLS12-381 scalar field. These calls need the feature `bls12-381`.
 | `bls12381HashOwnershipOwnerHash(pkHash, sharedSecret)` | `Poseidon(OWNER, pkHash, sharedSecret)` |
 | `bls12381HashOwnershipNoteId(ownerHash, amount, tokenId)` | `Poseidon(NOTE_ID, ownerHash, amount, token)` |
 | `bls12381HashOwnershipDeliveredNote(pkHash, noteSecret, amount, tokenId)` | `{ sharedSecret, ownerHash, noteId }` of a delivered output |
-| `bls12381HashOwnershipDomainTags()` | `{ spend, ownerKey, nullifierKey, owner, noteId, nullifier }` |
+| `bls12381HashOwnershipDomainTags()` | `{ spend, ownerKey, nullifierKey, owner, noteId, nullifier, padding }` |
 
 - Field elements are canonical decimal strings below the BLS12-381 scalar modulus;
   `sharedSecret` and `noteSecret` are 32-byte `Uint8Array`s, `tokenId` a number.
@@ -386,6 +387,58 @@ BLS12-381 scalar field. These calls need the feature `bls12-381`.
   inputs are refused.
 - Domain tags are `SHA-256(label) mod r` of `curvy.owner.spend.v1`,
   `curvy.owner.pk.v1`, `curvy.owner.nk.v1`, `curvy.note.owner.v1`,
-  `curvy.note.id.v1` and `curvy.note.nullifier.v1`.
+  `curvy.note.id.v1`, `curvy.note.nullifier.v1` and `curvy.note.padding.v1`.
 - `nk` recognizes the account's spent notes and cannot spend.
 - A received output is a note only when its `noteId` equals the note id on chain.
+
+## Spends
+
+`Bls12381SpendBuilder` builds the v4 pool's spends from the account's notes. These calls
+need the feature `bls12-381`.
+
+```js
+const root = tree.rootAt(tree.noteCount);
+const builder = new Bls12381SpendBuilder(spendKey, chainId, pool, 1, 2, tokenId, root);
+for (const { secret, amount, leaf } of notes) builder.addInput(secret, amount, tree.path(leaf, tree.noteCount));
+
+const paid = mlkem1024SendPayment(payeeViewKey, { amount: "300000", tokenId });
+builder.setOutput(0, payeePkHash, paid.noteSecret, "300000");
+builder.setRecord(0, paid.announcement);
+const fee = builder.protocolFee(feeRate);
+const change = (BigInt(builder.total) - 300000n - BigInt(fee)).toString();
+const own = viewKey.selfRecords(chainId, pool, builder.firstNullifier);
+const noteId = builder.setOutput(1, spendKey.pkHash(), own.noteSecret(1), change);
+builder.setRecord(1, own.seal(1, { amount: change, tokenId }, noteId));
+if (fee !== "0") {
+  const feeNote = mlkem1024SendPayment(feeViewKey, { amount: fee, tokenId });
+  builder.setFeeNote(feeNote.noteSecret);
+  builder.setRecord(3, feeNote.announcement);
+}
+const spend = builder.aggregation(feeRate, feePkHash);
+const { proof } = JSON.parse(prover.prove(spend.circuitInput()));
+const args = [spend.nullifiers(), spend.effects(), spend.proofBytes(JSON.stringify(proof), 0, 0)];
+```
+
+| Call | Returns |
+|---|---|
+| `new Bls12381SpendBuilder(spendKey, chainId, pool, version, size, tokenId, notesRoot)` | a builder for a circuit with `size` input slots: 2, 5 or 10 |
+| `addInput(noteSecret, amount, path)` | adds a note; the first goes into slot 0 |
+| `firstNullifier`, `total` | slot 0's nullifier, for `selfRecords`; the sum of the inputs |
+| `setOutput(slot, pkHash, noteSecret, amount)` | the note id of the note in slot 0, 1 or 2 |
+| `protocolFee(feeRate)` | the fee on the outputs set so far; those to the spender pay none |
+| `setFeeNote(noteSecret)`, `setRecord(slot, record)` | sets the fee note of slot 3, needed exactly when the fee is not 0, and a slot's record |
+| `aggregation(feeRate, feePkHash)`, `withdrawal(destination, networkFee, payoutGas)` | the `Bls12381Spend` |
+| `spend.circuitInput()` | the circuit's input as JSON, for a prover |
+| `spend.nullifiers()`, `spend.effects()`, `spend.proofBytes(proofJson, rootKind, rootIndex)` | the arguments of the pool call |
+| `spend.spendId()`, `spend.publicSignals()` | the spend id; `[commitment, y, x]` |
+| `new Bls12381PortalRecovery(spendKey, blinding, chainId, portal, token, to)` | a recovery of all of `token` from a portal, with `circuitInput()`, `ownerHash()` and `publicSignals()` |
+| `bls12381ProofPoints(proofJson)` | the 512 bytes of a proof's points for the EIP-2537 precompiles |
+
+- Every rule of the circuit is checked before a proof is attempted. A broken one throws
+  an error whose `code` names it and changes nothing.
+- `rootKind` 0 names the current root (`rootIndex` 0), 1 the root of a ring period and 2
+  a kept root. The proof does not cover the name.
+- When a payment is proved again, add the first attempt's first note first, until a
+  final block holds its nullifier. Two attempts can then never both land.
+- `circuitInput()` holds the spend key and the notes' secrets: keep it on the device, and
+  never store it. `free()` erases a builder, a spend and a recovery.

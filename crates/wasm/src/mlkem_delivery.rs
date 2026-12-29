@@ -6,8 +6,8 @@ use curvy_core::mlkem_delivery::{
 };
 use wasm_bindgen::prelude::*;
 
-use crate::account_secret::{WasmAccountSecret, coded_error, fixed_bytes, key_version_from_js};
-use crate::common::{input_bytes, integer_in_range};
+use crate::account_secret::{WasmAccountSecret, coded_error, key_version_from_js};
+use crate::common::{fixed_bytes, input_bytes, integer_in_range};
 
 #[wasm_bindgen(typescript_custom_section)]
 const TS_TYPES: &'static str = r#"

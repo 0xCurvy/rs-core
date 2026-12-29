@@ -9,6 +9,7 @@
 
 use std::ffi::{CStr, CString, c_char, c_int};
 
+use curvy_core::bls12_381::field::{Bls12381Fr, fr_to_be_32};
 use curvy_ffi::*;
 
 /// Calls an FFI function and takes ownership of its string output.
@@ -71,6 +72,168 @@ fn take_bytes(call: impl FnOnce(*mut CurvyBytes) -> CurvyStatus) -> Vec<u8> {
 }
 
 type Report = serde_json::Map<String, serde_json::Value>;
+
+/// A payment and a withdrawal of two notes of an account in a tree of its own, and a
+/// recovery of a portal of the account.
+fn spend_vectors(report: &mut Report) {
+    fn handle(call: impl FnOnce(*mut u64) -> CurvyStatus) -> u64 {
+        let mut handle = 0;
+        assert_eq!(call(&mut handle), CurvyStatus::Ok);
+        handle
+    }
+    let ok = |status| assert_eq!(status, CurvyStatus::Ok);
+    let proof = c(
+        r#"{"pi_a":["1","2","1"],"pi_b":[["3","4"],["5","6"],["1","0"]],"pi_c":["7","8","1"],"protocol":"groth16","curve":"bls12381"}"#,
+    );
+    let (pool, to) = ([0x44_u8; 20], [0xc0_u8; 20]);
+    let secrets = [[1_u8; 32], [2_u8; 32]];
+    let amounts = [c("400"), c("600")];
+
+    let account =
+        handle(|out| unsafe { curvy_account_secret_from_device_copy([9; 32].as_ptr(), 32, out) });
+    let key = handle(|out| unsafe { curvy_bls12_381_spend_key_from_account_secret(account, out) });
+    let own = c(&take_string(|out| unsafe {
+        curvy_bls12_381_spend_key_pk_hash(key, out)
+    }));
+    let tree = handle(|out| unsafe { curvy_bls12_381_notes_mmr_new(out) });
+    for (secret, amount) in secrets.iter().zip(&amounts) {
+        let owner = c(&take_string(|out| unsafe {
+            curvy_bls12_381_hash_ownership_owner_hash(own.as_ptr(), secret.as_ptr(), 32, out)
+        }));
+        let note_id = take_string(|out| unsafe {
+            curvy_bls12_381_hash_ownership_note_id(owner.as_ptr(), amount.as_ptr(), 7, out)
+        });
+        let note_id = Bls12381Fr::try_from_dec(&note_id).expect("a note id");
+        let note_id = fr_to_be_32(note_id.as_fr());
+        let mut first = 0;
+        ok(unsafe { curvy_bls12_381_notes_mmr_append(tree, note_id.as_ptr(), 32, &mut first) });
+    }
+    let root = take_bytes(|out| unsafe { curvy_bls12_381_notes_mmr_root_at(tree, 2, out) });
+    let build = |size| {
+        let builder = handle(|out| unsafe {
+            curvy_bls12_381_spend_builder_new(
+                key,
+                11_155_111,
+                pool.as_ptr(),
+                pool.len(),
+                1,
+                size,
+                7,
+                root.as_ptr(),
+                root.len(),
+                out,
+            )
+        });
+        for ((secret, amount), leaf) in secrets.iter().zip(&amounts).zip(0..) {
+            let path =
+                take_bytes(|out| unsafe { curvy_bls12_381_notes_mmr_path(tree, leaf, 2, out) });
+            ok(unsafe {
+                curvy_bls12_381_spend_builder_add_input(
+                    builder,
+                    secret.as_ptr(),
+                    secret.len(),
+                    amount.as_ptr(),
+                    path.as_ptr(),
+                    path.len(),
+                )
+            });
+        }
+        builder
+    };
+    let described = |spend| {
+        vec![
+            hex(&take_bytes(|out| unsafe {
+                curvy_bls12_381_spend_nullifiers(spend, out)
+            })),
+            hex(&take_bytes(|out| unsafe {
+                curvy_bls12_381_spend_effects(spend, out)
+            })),
+            hex(&take_bytes(|out| unsafe {
+                curvy_bls12_381_spend_id(spend, out)
+            })),
+            hex(&take_bytes(|out| unsafe {
+                curvy_bls12_381_spend_public_signals(spend, out)
+            })),
+            hex(&take_bytes(|out| unsafe {
+                curvy_bls12_381_spend_proof_bytes(spend, proof.as_ptr(), 1, 77, out)
+            })),
+            take_string(|out| unsafe { curvy_bls12_381_spend_circuit_input(spend, out) }),
+        ]
+    };
+    let list = |values: Vec<String>| serde_json::to_string(&values).expect("encode strings");
+
+    let payment = build(5);
+    let payee = c("42");
+    for (slot, owner, fill, amount) in [(0, &payee, 3_u8, "500"), (2, &own, 4, "499")] {
+        let amount = c(amount);
+        take_bytes(|out| unsafe {
+            curvy_bls12_381_spend_builder_set_output(
+                payment,
+                slot,
+                owner.as_ptr(),
+                [fill; 32].as_ptr(),
+                32,
+                amount.as_ptr(),
+                out,
+            )
+        });
+    }
+    ok(unsafe { curvy_bls12_381_spend_builder_set_fee_note(payment, [5; 32].as_ptr(), 32) });
+    for (slot, len) in [(0_u32, 24), (2, 1592), (3, 7)] {
+        let record = vec![slot as u8; len];
+        ok(unsafe {
+            curvy_bls12_381_spend_builder_set_record(payment, slot, record.as_ptr(), len)
+        });
+    }
+    let mut values = vec![take_string(|out| unsafe {
+        curvy_bls12_381_spend_builder_protocol_fee(payment, 2, out)
+    })];
+    let fee_owner = c("43");
+    values.extend(described(handle(|out| unsafe {
+        curvy_bls12_381_spend_builder_aggregation(payment, 2, fee_owner.as_ptr(), out)
+    })));
+    report.insert("bls12_381_spend_payment".into(), list(values).into());
+
+    let network_fee = c("5");
+    let withdrawal = handle(|out| unsafe {
+        curvy_bls12_381_spend_builder_withdrawal(
+            build(2),
+            to.as_ptr(),
+            to.len(),
+            network_fee.as_ptr(),
+            50_000,
+            out,
+        )
+    });
+    report.insert(
+        "bls12_381_spend_withdrawal".into(),
+        list(described(withdrawal)).into(),
+    );
+
+    let recovery = handle(|out| unsafe {
+        curvy_bls12_381_portal_recovery_new(
+            key,
+            [3; 32].as_ptr(),
+            32,
+            42161,
+            [0x12; 20].as_ptr(),
+            20,
+            [0xee; 20].as_ptr(),
+            20,
+            [0xbe; 20].as_ptr(),
+            20,
+            out,
+        )
+    });
+    let values = vec![
+        take_string(|out| unsafe { curvy_bls12_381_portal_recovery_owner_hash(recovery, out) }),
+        hex(&take_bytes(|out| unsafe {
+            curvy_bls12_381_portal_recovery_public_signals(recovery, out)
+        })),
+        take_string(|out| unsafe { curvy_bls12_381_portal_recovery_circuit_input(recovery, out) }),
+    ];
+    report.insert("bls12_381_portal_recovery".into(), list(values).into());
+}
 
 fn main() {
     let mut report = Report::new();
@@ -1175,6 +1338,7 @@ fn bls12_381(report: &mut Report) {
             .into(),
     );
     curvy_bls12_381_notes_mmr_free(notes);
+    spend_vectors(report);
 
     // Hash note ownership: the published test values.
     let ownership: serde_json::Value = serde_json::from_str(include_str!(

@@ -1,6 +1,6 @@
 //! Development-only operations for timing and secret-taint assessment.
 
-use crate::bls12_381::{field as bls_field, hash_ownership};
+use crate::bls12_381::{field as bls_field, hash_ownership, spend};
 use crate::{
     account_secret, babyjubjub, blake512, eddsa, encoding, field, mlkem_delivery, poseidon,
     secret_arithmetic,
@@ -90,6 +90,7 @@ pub const CASES: &[&str] = &[
     "nullifier",
     "delivered_note",
     "short_record",
+    "spend_input",
     #[cfg(feature = "jubjub")]
     "jubjub_mul_secret",
 ];
@@ -264,8 +265,17 @@ pub fn run(case: usize, input: &[u8; 96]) -> [u8; 96] {
             output[32..48].copy_from_slice(&opened.amount.to_be_bytes());
             None
         }
-        #[cfg(feature = "jubjub")]
         18 => {
+            let amount = u128::from_be_bytes(input[32..48].try_into().unwrap());
+            let secret = bls_field::fr_from_be_32_checked(scalar).unwrap();
+            let text = spend::leakage_input(&secret, amount);
+            output[..32].copy_from_slice(&text.as_bytes()[1..33]);
+            let fee = spend::protocol_fee(amount, 2).unwrap();
+            output[32..48].copy_from_slice(&fee.to_be_bytes());
+            None
+        }
+        #[cfg(feature = "jubjub")]
+        19 => {
             use crate::jubjub::{JubjubPoint, JubjubSecretScalar, secret::ct_fq_to_le_bytes};
             let key = JubjubSecretScalar::try_from_le_bytes(scalar).unwrap();
             let point = JubjubPoint::generator().mul_secret(&key);

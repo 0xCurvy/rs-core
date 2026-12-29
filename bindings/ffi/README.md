@@ -330,7 +330,7 @@ view public key return `InvalidArgument`. A payer ignores features it does not k
 | `curvy_bls12_381_hash_ownership_owner_hash` | decimal `Poseidon(OWNER, pkHash, sharedSecret)` |
 | `curvy_bls12_381_hash_ownership_note_id` | decimal `Poseidon(NOTE_ID, ownerHash, amount, token)` |
 | `curvy_bls12_381_hash_ownership_delivered_note` | JSON `[sharedSecret, ownerHash, noteId]` of a delivered output |
-| `curvy_bls12_381_hash_ownership_domain_tags` | JSON `[spend, ownerKey, nullifierKey, owner, noteId, nullifier]` |
+| `curvy_bls12_381_hash_ownership_domain_tags` | JSON `[spend, ownerKey, nullifierKey, owner, noteId, nullifier, padding]` |
 
 - Field elements are canonical decimal strings below the BLS12-381 scalar modulus;
   the shared secret and note secret are 32 bytes. Other values return
@@ -345,6 +345,33 @@ view public key return `InvalidArgument`. A payer ignores features it does not k
   inputs are refused.
 - Domain tags are `SHA-256(label) mod r` of `curvy.owner.spend.v1`,
   `curvy.owner.pk.v1`, `curvy.owner.nk.v1`, `curvy.note.owner.v1`,
-  `curvy.note.id.v1` and `curvy.note.nullifier.v1`.
+  `curvy.note.id.v1`, `curvy.note.nullifier.v1` and `curvy.note.padding.v1`.
 - `nk` recognizes the account's spent notes and cannot spend.
 - A received output is a note only when its `noteId` equals the note id on chain.
+
+## Spends
+
+`curvy_bls12_381_spend_builder_*`, `curvy_bls12_381_spend_*` and
+`curvy_bls12_381_portal_recovery_*` mirror the WASM `Bls12381SpendBuilder`,
+`Bls12381Spend` and `Bls12381PortalRecovery`. Each `_free` function erases its object.
+
+| Function | Output |
+|---|---|
+| `curvy_bls12_381_spend_builder_new` | handle of a builder for a circuit with 2, 5 or 10 input slots |
+| `curvy_bls12_381_spend_builder_add_input` | adds a note; the first goes into slot 0 |
+| `curvy_bls12_381_spend_builder_first_nullifier` / `_total` | `CurvyBytes`: slot 0's nullifier / the sum of the inputs, decimal |
+| `curvy_bls12_381_spend_builder_set_output` | `CurvyBytes`: the note id of the note in slot 0, 1 or 2 |
+| `curvy_bls12_381_spend_builder_protocol_fee` | the fee on the outputs set so far, decimal |
+| `curvy_bls12_381_spend_builder_set_fee_note` / `_set_record` | sets the fee note of slot 3, needed exactly when the fee is not 0 / a slot's record |
+| `curvy_bls12_381_spend_builder_aggregation` / `_withdrawal` | handle of the spend |
+| `curvy_bls12_381_spend_circuit_input` | the circuit's input as JSON, for `curvy_bls12_381_resident_prover_*` |
+| `curvy_bls12_381_spend_nullifiers` / `_effects` / `_proof_bytes` | `CurvyBytes`: the arguments of the pool call |
+| `curvy_bls12_381_spend_id` / `_public_signals` | `CurvyBytes`: the spend id / `[commitment, y, x]` |
+| `curvy_bls12_381_portal_recovery_new` | handle of the recovery of all of one token from a portal |
+| `curvy_bls12_381_portal_recovery_circuit_input` / `_owner_hash` / `_public_signals` | as for a spend; the portal's owner hash, decimal |
+| `curvy_bls12_381_proof_points` | `CurvyBytes`: a proof's points for the EIP-2537 precompiles |
+
+- A malformed input returns `InvalidArgument`. A call that breaks a rule of the circuit
+  returns `Error`, names the rule in `curvy_last_error` and changes nothing.
+- The circuit input holds the spend key and the notes' secrets: keep it on the device,
+  and never store it. `curvy_string_free` erases it.

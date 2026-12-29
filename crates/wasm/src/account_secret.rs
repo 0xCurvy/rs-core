@@ -19,6 +19,8 @@ pub(crate) fn key_version_from_js(value: &JsValue) -> Result<u32, JsError> {
 use wasm_bindgen::prelude::*;
 use zeroize::Zeroizing;
 
+use crate::common::fixed_bytes;
+
 #[wasm_bindgen(typescript_custom_section)]
 const TS_TYPES: &'static str = r#"
 /** Where an account secret came from. Not secret. */
@@ -51,20 +53,6 @@ export interface AccountSecretError extends Error {
   wordCount?: number;
 }
 "#;
-
-pub(crate) fn fixed_bytes<const N: usize>(
-    input: &js_sys::Uint8Array,
-    what: &str,
-) -> Result<Zeroizing<[u8; N]>, JsError> {
-    if !input.is_instance_of::<js_sys::Uint8Array>() || input.length() as usize != N {
-        return Err(JsError::new(&format!(
-            "{what} must be a Uint8Array containing exactly {N} bytes"
-        )));
-    }
-    let mut bytes = Zeroizing::new([0_u8; N]);
-    input.copy_to(&mut bytes[..]);
-    Ok(bytes)
-}
 
 pub(crate) fn coded_error(message: &str, code: &str, fields: &[(&str, usize)]) -> JsValue {
     let error = js_sys::Error::new(message);

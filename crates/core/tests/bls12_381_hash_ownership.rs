@@ -9,8 +9,8 @@ use curvy_core::bls12_381::field::{
 };
 use curvy_core::bls12_381::hash_ownership::{
     InvalidNote, NOTE_ID_DOMAIN_LABEL, NULLIFIER_DOMAIN_LABEL, NULLIFIER_KEY_DOMAIN_LABEL,
-    OWNER_DOMAIN_LABEL, OWNER_KEY_DOMAIN_LABEL, SPEND_DOMAIN_LABEL, SpendKey, delivered_note,
-    domain_tag, domain_tags, note_id, owner_hash,
+    OWNER_DOMAIN_LABEL, OWNER_KEY_DOMAIN_LABEL, PADDING_DOMAIN_LABEL, SPEND_DOMAIN_LABEL, SpendKey,
+    delivered_note, domain_tag, domain_tags, note_id, owner_hash,
 };
 use curvy_core::mlkem_delivery::MAX_AMOUNT;
 
@@ -45,6 +45,11 @@ fn domain_tags_match() {
         assert_eq!(fr_to_dec(&value), text(&v["tags"][name], "value"));
         assert_eq!(domain_tag(label), value);
     }
+    let spends: serde_json::Value =
+        serde_json::from_str(include_str!("../testdata/v4_spend_encoding.json")).unwrap();
+    let padding = &spends["tags"]["PADDING"];
+    assert_eq!(PADDING_DOMAIN_LABEL, text(padding, "label"));
+    assert_eq!(fr_to_dec(&tags.padding), text(padding, "value"));
 }
 
 #[test]

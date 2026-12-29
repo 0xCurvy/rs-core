@@ -59,3 +59,7 @@ required-features = ["parallel"]
 [[bin]]
 name = "bls12_381_vs_arkworks"
 required-features = ["bls12-381"]
+
+[[bin]]
+name = "v4_proofs"
+required-features = ["bls12-381"]

@@ -8,6 +8,7 @@ mod hash_ownership;
 mod notes_mmr;
 mod prover;
 mod signers;
+mod spend;
 mod trees;
 
 pub use crypto::*;
@@ -16,6 +17,7 @@ pub use hash_ownership::*;
 pub use notes_mmr::*;
 pub use prover::*;
 pub use signers::*;
+pub use spend::*;
 pub use trees::*;
 
 use curvy_core::bls12_381::field::{Bls12381Fr, Fr};

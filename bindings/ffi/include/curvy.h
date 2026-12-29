@@ -635,8 +635,8 @@ enum CurvyStatus curvy_bls12_381_nullifier_key_nullifier(uint64_t handle,
                                                          char **out);
 
 /**
- * Writes the six domain tags as a JSON array of decimal strings:
- * `[spend, ownerKey, nullifierKey, owner, noteId, nullifier]`.
+ * Writes the domain tags as a JSON array of decimal strings:
+ * `[spend, ownerKey, nullifierKey, owner, noteId, nullifier, padding]`.
  * # Safety
  * `out` points to writable string-pointer storage. Free output with
  * `curvy_string_free`.
@@ -1041,6 +1041,262 @@ enum CurvyStatus curvy_bls12_381_seed_signer_sign(uint64_t handle, const char *m
 enum CurvyStatus curvy_bls12_381_scalar_signer_sign(uint64_t handle,
                                                     const char *message,
                                                     char **out);
+
+/**
+ * Creates a builder of one spend of the v4 pool and writes its handle. The spend is of
+ * notes of `token_id` that `spend_key` owns, in the pool at the 20-byte address `pool`
+ * on chain `chain_id`, for the circuit `version` with `size` input slots: 2, 5 or 10.
+ * Every path leads to the 32-byte `notes_root`.
+ *
+ * Add the input notes, then finish with `curvy_bls12_381_spend_builder_withdrawal`, or
+ * set the output notes and their records and finish with
+ * `curvy_bls12_381_spend_builder_aggregation`. A call that breaks a rule of the circuit
+ * returns `Error` and changes nothing.
+ * # Safety
+ * `pool` and `notes_root` are readable for their lengths; `out` points to writable
+ * handle storage.
+ */
+enum CurvyStatus curvy_bls12_381_spend_builder_new(uint64_t spend_key,
+                                                   uint64_t chain_id,
+                                                   const uint8_t *pool,
+                                                   uintptr_t pool_len,
+                                                   uint32_t version,
+                                                   uint32_t size,
+                                                   uint32_t token_id,
+                                                   const uint8_t *notes_root,
+                                                   uintptr_t notes_root_len,
+                                                   uint64_t *out);
+
+/**
+ * Erases and frees a spend builder after its active operation completes.
+ */
+enum CurvyStatus curvy_bls12_381_spend_builder_free(uint64_t handle);
+
+/**
+ * Adds a note to spend, from its 32-byte note secret and decimal amount, with its
+ * `curvy_bls12_381_notes_mmr_path` to the notes root. The first note goes into slot 0:
+ * when a payment is proved again, add the first attempt's first note first, until a
+ * final block holds its nullifier.
+ * # Safety
+ * `note_secret` and `path` are readable for their lengths; `amount` is a NUL-terminated
+ * UTF-8 string.
+ */
+enum CurvyStatus curvy_bls12_381_spend_builder_add_input(uint64_t handle,
+                                                         const uint8_t *note_secret,
+                                                         uintptr_t note_secret_len,
+                                                         const char *amount,
+                                                         const uint8_t *path,
+                                                         uintptr_t path_len);
+
+/**
+ * Writes the 32-byte nullifier of the first note added, for
+ * `curvy_mlkem1024_view_key_self_records`. `Error` before it.
+ * # Safety
+ * `out` points to writable `CurvyBytes`. Free output with `curvy_bytes_free`.
+ */
+enum CurvyStatus curvy_bls12_381_spend_builder_first_nullifier(uint64_t handle,
+                                                               struct CurvyBytes *out);
+
+/**
+ * Writes the sum of the input notes as a decimal string.
+ * # Safety
+ * `out` points to writable string-pointer storage. Free output with
+ * `curvy_string_free`.
+ */
+enum CurvyStatus curvy_bls12_381_spend_builder_total(uint64_t handle, char **out);
+
+/**
+ * Sets the note of `slot`, 0 to 2, for the owner `pk_hash`, from the 32-byte note secret
+ * of the slot's record and a decimal amount, and writes its 32-byte note id. A slot set
+ * before is replaced.
+ * # Safety
+ * `pk_hash` and `amount` are NUL-terminated UTF-8 strings; `note_secret` is readable for
+ * its length; `out_note_id` points to writable `CurvyBytes`. Free output with
+ * `curvy_bytes_free`.
+ */
+enum CurvyStatus curvy_bls12_381_spend_builder_set_output(uint64_t handle,
+                                                          uint32_t slot,
+                                                          const char *pk_hash,
+                                                          const uint8_t *note_secret,
+                                                          uintptr_t note_secret_len,
+                                                          const char *amount,
+                                                          struct CurvyBytes *out_note_id);
+
+/**
+ * Sets the 32-byte note secret of the protocol fee note, from the record of slot 3. Its
+ * amount is `curvy_bls12_381_spend_builder_protocol_fee`; leave it unset when that is 0.
+ * # Safety
+ * `note_secret` is readable for `len` bytes.
+ */
+enum CurvyStatus curvy_bls12_381_spend_builder_set_fee_note(uint64_t handle,
+                                                            const uint8_t *note_secret,
+                                                            uintptr_t len);
+
+/**
+ * Sets the record that delivers the note of `slot`, 0 to 3.
+ * # Safety
+ * `record` is readable for `len` bytes.
+ */
+enum CurvyStatus curvy_bls12_381_spend_builder_set_record(uint64_t handle,
+                                                          uint32_t slot,
+                                                          const uint8_t *record,
+                                                          uintptr_t len);
+
+/**
+ * Writes the protocol fee on the outputs set so far as a decimal string, at `fee_rate`
+ * parts per thousand. Outputs to the spender's own `pkHash` pay none.
+ * # Safety
+ * `out` points to writable string-pointer storage. Free output with
+ * `curvy_string_free`.
+ */
+enum CurvyStatus curvy_bls12_381_spend_builder_protocol_fee(uint64_t handle,
+                                                            uint32_t fee_rate,
+                                                            char **out);
+
+/**
+ * Finishes an aggregation at the pool's current fee rate and fee owner, and writes the
+ * handle of the spend. The builder stays usable.
+ * # Safety
+ * `fee_pk_hash` is a NUL-terminated UTF-8 decimal string; `out` points to writable
+ * handle storage.
+ */
+enum CurvyStatus curvy_bls12_381_spend_builder_aggregation(uint64_t handle,
+                                                           uint32_t fee_rate,
+                                                           const char *fee_pk_hash,
+                                                           uint64_t *out);
+
+/**
+ * Finishes a withdrawal of every input note, whole, to the 20-byte address
+ * `destination`, and writes the handle of the spend. The pool takes the decimal
+ * `network_fee`, from 0 to 2^96 - 1, and its own fee out of the amount. The builder
+ * stays usable.
+ * # Safety
+ * `destination` is readable for its length; `network_fee` is a NUL-terminated UTF-8
+ * string; `out` points to writable handle storage.
+ */
+enum CurvyStatus curvy_bls12_381_spend_builder_withdrawal(uint64_t handle,
+                                                          const uint8_t *destination,
+                                                          uintptr_t destination_len,
+                                                          const char *network_fee,
+                                                          uint32_t payout_gas,
+                                                          uint64_t *out);
+
+/**
+ * Erases and frees a spend after its active operation completes.
+ */
+enum CurvyStatus curvy_bls12_381_spend_free(uint64_t handle);
+
+/**
+ * Writes the input of the circuit as JSON, for a prover. It holds the spend key and the
+ * notes' secrets: keep it on this device, and never store it.
+ * # Safety
+ * `out` points to writable string-pointer storage. Free output with
+ * `curvy_string_free`, which erases it.
+ */
+enum CurvyStatus curvy_bls12_381_spend_circuit_input(uint64_t handle, char **out);
+
+/**
+ * Writes the nullifier of every input slot, 32 bytes each, in order.
+ * # Safety
+ * `out` points to writable `CurvyBytes`. Free output with `curvy_bytes_free`.
+ */
+enum CurvyStatus curvy_bls12_381_spend_nullifiers(uint64_t handle, struct CurvyBytes *out);
+
+/**
+ * Writes the effects bytes: 326 for an aggregation, 108 for a withdrawal.
+ * # Safety
+ * `out` points to writable `CurvyBytes`. Free output with `curvy_bytes_free`.
+ */
+enum CurvyStatus curvy_bls12_381_spend_effects(uint64_t handle, struct CurvyBytes *out);
+
+/**
+ * Writes the 32-byte spend id.
+ * # Safety
+ * `out` points to writable `CurvyBytes`. Free output with `curvy_bytes_free`.
+ */
+enum CurvyStatus curvy_bls12_381_spend_id(uint64_t handle, struct CurvyBytes *out);
+
+/**
+ * Writes the proof's public signals `[commitment, y, x]`, 32 bytes each.
+ * # Safety
+ * `out` points to writable `CurvyBytes`. Free output with `curvy_bytes_free`.
+ */
+enum CurvyStatus curvy_bls12_381_spend_public_signals(uint64_t handle, struct CurvyBytes *out);
+
+/**
+ * Writes the pool's proof argument, from a prover's proof JSON and the name of the notes
+ * root: `root_kind` 0 is the current root, whose `root_index` is 0, 1 the root of ring
+ * period `root_index`, and 2 kept root `root_index`. The proof does not cover the name,
+ * so one proof can be sent again under another name of the same root.
+ * # Safety
+ * `proof_json` is a NUL-terminated UTF-8 string; `out` points to writable `CurvyBytes`.
+ * Free output with `curvy_bytes_free`.
+ */
+enum CurvyStatus curvy_bls12_381_spend_proof_bytes(uint64_t handle,
+                                                   const char *proof_json,
+                                                   uint32_t root_kind,
+                                                   uint32_t root_index,
+                                                   struct CurvyBytes *out);
+
+/**
+ * Writes the points A, B and C of a proof in 512 bytes, as the EIP-2537 precompiles read
+ * them.
+ * # Safety
+ * `proof_json` is a NUL-terminated UTF-8 string; `out` points to writable `CurvyBytes`.
+ * Free output with `curvy_bytes_free`.
+ */
+enum CurvyStatus curvy_bls12_381_proof_points(const char *proof_json, struct CurvyBytes *out);
+
+/**
+ * Prepares the recovery of all of one token from a portal that `spend_key` owns, and
+ * writes its handle. `blinding` is the 32-byte note secret of the portal's record;
+ * `portal`, `token` and `to` are 20-byte addresses, `token` as the portal's call names
+ * it. The proof stays valid for this portal, token and recipient, and anyone who has
+ * read it can send it again.
+ * # Safety
+ * Every pointer is readable for its length; `out` points to writable handle storage.
+ */
+enum CurvyStatus curvy_bls12_381_portal_recovery_new(uint64_t spend_key,
+                                                     const uint8_t *blinding,
+                                                     uintptr_t blinding_len,
+                                                     uint64_t chain_id,
+                                                     const uint8_t *portal,
+                                                     uintptr_t portal_len,
+                                                     const uint8_t *token,
+                                                     uintptr_t token_len,
+                                                     const uint8_t *to,
+                                                     uintptr_t to_len,
+                                                     uint64_t *out);
+
+/**
+ * Erases and frees a portal recovery after its active operation completes.
+ */
+enum CurvyStatus curvy_bls12_381_portal_recovery_free(uint64_t handle);
+
+/**
+ * Writes the input of the circuit as JSON, for a prover. It holds the spend key: keep it
+ * on this device, and never store it.
+ * # Safety
+ * `out` points to writable string-pointer storage. Free output with
+ * `curvy_string_free`, which erases it.
+ */
+enum CurvyStatus curvy_bls12_381_portal_recovery_circuit_input(uint64_t handle, char **out);
+
+/**
+ * Writes the portal's owner hash as a decimal string.
+ * # Safety
+ * `out` points to writable string-pointer storage. Free output with
+ * `curvy_string_free`.
+ */
+enum CurvyStatus curvy_bls12_381_portal_recovery_owner_hash(uint64_t handle, char **out);
+
+/**
+ * Writes the proof's public signals `[commitment, y, x]`, 32 bytes each.
+ * # Safety
+ * `out` points to writable `CurvyBytes`. Free output with `curvy_bytes_free`.
+ */
+enum CurvyStatus curvy_bls12_381_portal_recovery_public_signals(uint64_t handle,
+                                                                struct CurvyBytes *out);
 
 /**
  * Verifies a packed inclusion proof against a tree of the expected `depth`.

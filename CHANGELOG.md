@@ -41,7 +41,10 @@ candidates could break APIs from one candidate to the next.
 - C ABI: `curvy_mlkem1024_short_records_*`, `curvy_mlkem1024_session_key`, `curvy_bls12_381_encode_address_record`, `curvy_bls12_381_decode_address_record` and `curvy_bls12_381_delivery_word`.
 - `@0xcurvy/rs-core-wasm` (`--bls12-381`): `Bls12381SpendKey`, `Bls12381NullifierKey`, `bls12381HashOwnershipDomainTags`, `bls12381HashOwnershipOwnerHash`, `bls12381HashOwnershipNoteId` and `bls12381HashOwnershipDeliveredNote`.
 - C ABI: `curvy_bls12_381_spend_key_*`, `curvy_bls12_381_nullifier_key_*` and `curvy_bls12_381_hash_ownership_*`.
-- Leakage cases `spend_key`, `nullifier`, `delivered_note` and `short_record`.
+- `bls12_381::spend` (feature `poseidon-bls12-381`): `SpendBuilder` prepares v4 aggregations and withdrawals, their circuit input and the pool's arguments; `prepare_portal_recovery`, `bind_spend`, `proof_points` and `protocol_fee`; `NullifierKey::padding_nullifier`.
+- `Bls12381SpendBuilder`, `Bls12381Spend`, `Bls12381PortalRecovery` and `bls12381ProofPoints` in WASM (`--bls12-381`); `curvy_bls12_381_spend_builder_*`, `curvy_bls12_381_spend_*`, `curvy_bls12_381_portal_recovery_*` and `curvy_bls12_381_proof_points` in the C ABI.
+- `v4_proofs` in `curvy-benchmarks` proves a payment, a withdrawal and a portal recovery with the seven v4 circuits.
+- Leakage cases `spend_key`, `nullifier`, `delivered_note`, `short_record` and `spend_input`.
 - `crates/signet/scripts/build-graph.sh` reads `CIRCOM_PRIME` (`bn128`, the default, or `bls12381`)
   and prints `prime=`. A `bls12381` graph needs a `curvy-signet-ir-builder` with `--prime`
   (circom-witness-rs 0.2.0 or later), which `ir-builder.pin` names.
@@ -201,6 +204,8 @@ candidates could break APIs from one candidate to the next.
 
 ### Fixed
 
+- A fixed-size byte argument of `@0xcurvy/rs-core-wasm` whose length cannot be read throws an `Error` and
+  leaves the object usable.
 - The tree and signer exports of `@0xcurvy/rs-core-wasm` throw an `Error` for a `Uint8Array` whose buffer
   is detached or out of bounds, and the tree stays usable.
 - `NotesFrontier.append` and the `IndexedMerkleTree` constructor of `@0xcurvy/rs-core-node` count a JSON

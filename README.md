@@ -253,9 +253,36 @@ The WASM calls need the feature `bls12-381`. The Node.js binding has none.
   inputs are refused.
 - Domain tags are `SHA-256(label) mod r` of `curvy.owner.spend.v1`,
   `curvy.owner.pk.v1`, `curvy.owner.nk.v1`, `curvy.note.owner.v1`,
-  `curvy.note.id.v1` and `curvy.note.nullifier.v1`.
+  `curvy.note.id.v1`, `curvy.note.nullifier.v1` and `curvy.note.padding.v1`.
 - `nk` recognizes the account's spent notes and cannot spend.
 - A received output is a note only when its `noteId` equals the note id on chain.
+
+## Spends
+
+`bls12_381::spend` (`Bls12381SpendBuilder`, `curvy_bls12_381_spend_builder_*`) builds
+the v4 pool's spends from the account's notes, and gives the circuit input and the
+arguments of the pool call.
+
+1. Start a builder with the pool, the circuit version and size (2, 5 or 10 inputs), the
+   token and a notes root.
+2. Add each note with its secret, amount and path. The first one goes into slot 0, and
+   its nullifier keys the account's own records.
+3. For a withdrawal, finish with `withdrawal`.
+4. For an aggregation, set up to three outputs and their records, and the fee note when
+   `protocol_fee` is not 0, then finish with `aggregation`.
+5. Prove `circuit_input`, and send `nullifiers`, `effects` and `proof_bytes`.
+
+- Every rule of the circuit is checked before a proof is attempted. The slots left over
+  are padding, which looks like any other slot on chain.
+- When a payment is proved again, add the first attempt's first note first, until a
+  final block holds its nullifier. Two attempts can then never both land.
+- `circuit_input` holds the spend key and the notes' secrets: keep it on the device, and
+  never store it.
+- The proof does not cover how the notes root is named, so one proof can be sent again
+  under another name of the same root.
+- `prepare_portal_recovery` (`Bls12381PortalRecovery`,
+  `curvy_bls12_381_portal_recovery_*`) does the same for moving all of one token out of
+  a portal of the account.
 
 ## Witness evaluation and proving
 
