@@ -1,7 +1,8 @@
 //! Hash note ownership: `Bls12381SpendKey`, `Bls12381NullifierKey` and the
 //! `bls12381HashOwnership*` functions.
 //!
-//! No call returns the spend key or the nullifier key. A field element is a
+//! Only `circuitInput()` of a spend or a recovery holds the spend key, and no call
+//! returns the nullifier key. A field element is a
 //! canonical decimal below the BLS12-381 scalar modulus; nothing is reduced. A
 //! refused field element, note secret or amount throws a `HashOwnershipError`. A
 //! parameter of another JavaScript type throws an `Error` that names it.
@@ -32,11 +33,9 @@ export interface HashOwnershipDomainTags {
 }
 
 /**
- * A delivered note's `sharedSecret`, `ownerHash` and `noteId`, as decimal
- * strings.
+ * A delivered note's `ownerHash` and `noteId`, as decimal strings.
  */
 export interface HashOwnershipDeliveredNote {
-  sharedSecret: string;
   ownerHash: string;
   noteId: string;
 }
@@ -205,7 +204,7 @@ pub fn hash_ownership_note_id(
         .map_err(invalid_note)
 }
 
-/// The `sharedSecret`, `ownerHash` and `noteId` of an output delivered to the
+/// The `ownerHash` and `noteId` of an output delivered to the
 /// holder of `pkHash`: `noteSecret` is the 32-byte note secret of its record,
 /// `amount` its decimal amount from 1 to `2 ** 96 - 1`, `tokenId` its token id.
 /// A received output is a note only when `noteId` equals the note id on chain.
@@ -230,7 +229,6 @@ pub fn hash_ownership_delivered_note(
     )
     .map_err(invalid_note)?;
     let object = js_sys::Object::new();
-    set(&object, "sharedSecret", &fr_to_dec(&note.shared_secret));
     set(&object, "ownerHash", &fr_to_dec(&note.owner_hash));
     set(&object, "noteId", &fr_to_dec(&note.note_id));
     Ok(object.into())

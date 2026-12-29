@@ -5,10 +5,10 @@
 use std::collections::HashMap;
 
 use ark_ff::Zero;
-use curvy_core::bls12_381::field::{Fr, fr_to_dec};
+use curvy_core::bls12_381::field::{Fr, fr_to_be_32, fr_to_dec};
 use curvy_core::bls12_381::notes_mmr::{
-    BLOCK_HEIGHT, BLOCK_NOTES, BinaryStep, InvalidNotePath, MAX_NOTES, NotePath, NotesMmr,
-    NotesMmrError, UPPER_LEVELS, UpperStep, node_tags,
+    BLOCK_HEIGHT, BLOCK_NOTES, InvalidNotePath, MAX_NOTES, NotePath, NotesMmr, NotesMmrError,
+    UPPER_LEVELS, node_tags,
 };
 use curvy_core::bls12_381::poseidon_tagged;
 use serde_json::Value;
@@ -36,24 +36,23 @@ fn index(value: &Value) -> u32 {
     value.as_u64().unwrap() as u32
 }
 
-fn binary_steps(value: &Value) -> Vec<BinaryStep> {
-    let steps = value.as_array().unwrap().iter();
-    steps
-        .map(|step| BinaryStep {
-            node_is_right: index(&step[0]) == 1,
-            sibling: field(&step[1]),
-        })
-        .collect()
-}
-
-fn upper_steps(value: &Value) -> Vec<UpperStep> {
-    let steps = value.as_array().unwrap().iter();
-    steps
-        .map(|step| UpperStep {
-            slot: index(&step[0]) as u8,
-            siblings: [0, 1, 2].map(|k| field(&step[1][k])),
-        })
-        .collect()
+/// A published path in the byte form: the three run lengths, then the steps.
+fn path_bytes(case: &Value) -> Vec<u8> {
+    let run = |name: &str| case[name].as_array().unwrap();
+    let names = ["node", "upper", "chain"];
+    let mut out: Vec<u8> = names.iter().map(|name| run(name).len() as u8).collect();
+    for step in names.iter().flat_map(|name| run(name)) {
+        out.push(index(&step[0]) as u8);
+        match &step[1] {
+            Value::Array(siblings) => {
+                siblings
+                    .iter()
+                    .for_each(|s| out.extend(fr_to_be_32(&field(s))));
+            }
+            sibling => out.extend(fr_to_be_32(&field(sibling))),
+        }
+    }
+    out
 }
 
 #[test]
@@ -79,13 +78,8 @@ fn published_tags_roots_and_paths_match() {
     let paths = v["paths"].as_array().unwrap();
     for case in paths {
         let (count, leaf) = (index(&case["count"]), index(&case["leaf"]));
-        let expected = NotePath {
-            node: binary_steps(&case["node"]),
-            upper: upper_steps(&case["upper"]),
-            chain: binary_steps(&case["chain"]),
-        };
         let path = grown.path(leaf, count).unwrap();
-        assert_eq!(path, expected, "leaf {leaf} of {count}");
+        assert_eq!(path.to_bytes(), path_bytes(case), "leaf {leaf} of {count}");
         assert_eq!(path.root(Fr::from(leaf + 1)), grown.root_at(count).unwrap());
         assert_eq!(NotePath::from_bytes(&path.to_bytes()), Ok(path));
     }
@@ -216,8 +210,9 @@ fn random_appends_agree_with_a_plain_rebuild() {
             }
             if let Some((leaf, count)) = append.path {
                 let path = tree.path(leaf, count).unwrap();
-                assert!(path.node.len() <= BLOCK_HEIGHT && path.chain.len() <= BLOCK_HEIGHT);
-                assert!(path.upper.len() <= UPPER_LEVELS);
+                let steps = path.to_bytes();
+                assert!(usize::from(steps[0].max(steps[2])) <= BLOCK_HEIGHT);
+                assert!(usize::from(steps[1]) <= UPPER_LEVELS);
                 roots.push(path.root(notes[leaf as usize]));
             }
         }
@@ -326,6 +321,8 @@ fn refused_calls_leave_the_tree_unchanged() {
         NotesMmr::from_blocks(&[], &block).unwrap_err(),
         NotesMmrError::UnfinishedBlock
     );
+    let empty = [Fr::zero(); BLOCK_NOTES as usize];
+    assert_eq!(tree.add_block(0, &empty), Err(NotesMmrError::ZeroNoteId));
 }
 
 #[test]

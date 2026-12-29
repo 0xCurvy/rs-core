@@ -10,7 +10,8 @@
 use std::ffi::c_char;
 
 use curvy_core::account_secret::{
-    self, AccountSecret, PASSKEY_BLOB_LEN, PRF_OUTPUT_LEN, PhraseError, SECRET_LEN, ZeroBytesError,
+    self, AccountSecret, PASSKEY_BLOB_LEN, PRF_OUTPUT_LEN, PhraseError, SECRET_LEN, UnwrapError,
+    ZeroBytesError,
 };
 use zeroize::Zeroizing;
 
@@ -247,7 +248,8 @@ pub unsafe extern "C" fn curvy_account_secret_from_device_copy(
 
 /// Opens a 73-byte passkey blob with the passkey's 32-byte `prf` output for the
 /// wrap PRF input. Returns `Error` when the blob has an unknown version, belongs
-/// to another passkey or was altered; the last error says which.
+/// to another passkey or was altered; the last error says which. An all-zero `prf` is
+/// `InvalidArgument`.
 /// # Safety
 /// `prf` is readable for `prf_len` bytes, `blob` for `blob_len` bytes; `out`
 /// points to writable handle storage.
@@ -273,6 +275,10 @@ pub unsafe extern "C" fn curvy_account_secret_unwrap_with_passkey(
         };
         match AccountSecret::unwrap_with_passkey(&prf, &blob) {
             Ok(secret) => insert(secret, out),
+            Err(error @ UnwrapError::ZeroPrfOutput) => {
+                set_last_error(error.to_string());
+                CurvyStatus::InvalidArgument
+            }
             Err(error) => {
                 set_last_error(error.to_string());
                 CurvyStatus::Error
@@ -343,8 +349,7 @@ pub unsafe extern "C" fn curvy_account_secret_account_check_id(
     })
 }
 
-/// Writes the secret 32 secret bytes for a device copy. This is the only call
-/// that exposes the secret; `curvy_bytes_free` erases the output.
+/// Writes the 32 secret bytes for a device copy. `curvy_bytes_free` erases the output.
 /// # Safety
 /// `out` points to writable `CurvyBytes`. Free output with `curvy_bytes_free`.
 #[unsafe(no_mangle)]

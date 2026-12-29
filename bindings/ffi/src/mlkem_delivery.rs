@@ -19,9 +19,9 @@ use std::fmt::Write as _;
 
 use curvy_core::account_secret::MLKEM_SEED_LEN;
 use curvy_core::mlkem_delivery::{
-    self, InvalidAmount, MlKem1024ViewKey, MlKem1024ViewPublicKey, NoteSlot, PORTAL_RECORD_LEN,
-    PaymentOutput, PaymentSecret, ReceivedOutput, ReceivedPayment, SHORT_RECORD_LEN, ScanMode,
-    SendError, SessionKey, ShortRecords, SpendContext, VIEW_PUBLIC_KEY_LEN, amount_from_dec,
+    self, InvalidAmount, MlKem1024ViewKey, MlKem1024ViewPublicKey, NoteSlot, PaymentOutput,
+    PaymentSecret, ReceivedOutput, ReceivedPayment, SHORT_RECORD_LEN, ScanMode, SendError,
+    SessionKey, ShortRecords, SpendContext, VIEW_PUBLIC_KEY_LEN, amount_from_dec,
 };
 use zeroize::Zeroizing;
 
@@ -252,7 +252,7 @@ pub unsafe extern "C" fn curvy_mlkem1024_view_key_view_public_key_hash(
 }
 
 /// Builds the records of the notes the account makes for itself in one spend,
-/// from the pool's chain id, its 20-byte address and the spend's 32-byte first
+/// from the pool's chain id (not 0), its 20-byte address and the spend's 32-byte first
 /// nullifier, and writes their handle.
 /// # Safety
 /// `pool` and `first_nullifier` are readable for their lengths; `out` points to
@@ -288,8 +288,9 @@ pub unsafe extern "C" fn curvy_mlkem1024_view_key_self_records(
 /// Writes the self record tags of many spends of one pool, for a scan.
 /// `first_nullifiers` holds 32 bytes for each spend; the output holds, for each
 /// spend in the same order, the 8-byte tags of its four note slots. A spend
-/// whose slot holds a 24-byte record that starts with that slot's tag is this
-/// account's.
+/// whose slot holds a 24-byte record that starts with that slot's tag is a
+/// candidate: open the record, and count it as this account's only when its note
+/// id is the one on chain. `chain_id` is not 0.
 /// # Safety
 /// `pool` and `first_nullifiers` are readable for their lengths; `out` points to
 /// writable `CurvyBytes`. Free output with `curvy_bytes_free`.
@@ -356,6 +357,36 @@ pub unsafe extern "C" fn curvy_mlkem1024_view_key_scan_announcement(
     })
 }
 
+/// The records laid end to end in `data`, record `i` holding `lengths[i]` bytes.
+///
+/// # Safety
+/// `lengths` is null or readable for `count` values.
+unsafe fn page_in(
+    data: &[u8],
+    lengths: *const usize,
+    count: usize,
+) -> Result<Vec<&[u8]>, CurvyStatus> {
+    if count > 0 && lengths.is_null() {
+        return Err(invalid_argument("null lengths argument"));
+    }
+    let mut page = Vec::new();
+    let mut rest = data;
+    for i in 0..count {
+        let len = unsafe { lengths.add(i).read_unaligned() };
+        let (record, after) = rest
+            .split_at_checked(len)
+            .ok_or_else(|| invalid_argument("record lengths exceed the data length"))?;
+        page.push(record);
+        rest = after;
+    }
+    if !rest.is_empty() {
+        return Err(invalid_argument(
+            "record lengths do not sum to the data length",
+        ));
+    }
+    Ok(page)
+}
+
 /// Scans a page of `count` announcements laid end to end in `data`, the
 /// length of each given in `lengths`. Writes `index, paymentSecret, amount,
 /// tokenId, noteSecret` for each match, in page order. Records of another length
@@ -378,22 +409,10 @@ pub unsafe extern "C" fn curvy_mlkem1024_view_key_scan_announcements(
             Ok(data) => data,
             Err(status) => return status,
         };
-        if count > 0 && lengths.is_null() {
-            return invalid_argument("null lengths argument");
-        }
-        let mut page = Vec::with_capacity(count);
-        let mut offset = 0_usize;
-        for i in 0..count {
-            let len = unsafe { lengths.add(i).read_unaligned() };
-            let Some(end) = offset.checked_add(len).filter(|end| *end <= data.len()) else {
-                return invalid_argument("announcement lengths exceed the data length");
-            };
-            page.push(&data[offset..end]);
-            offset = end;
-        }
-        if offset != data.len() {
-            return invalid_argument("announcement lengths do not sum to the data length");
-        }
+        let page = match unsafe { page_in(data, lengths, count) } {
+            Ok(page) => page,
+            Err(status) => return status,
+        };
         with_view_key(handle, |key| {
             let mut flat = Vec::new();
             for (index, payment) in key.scan_announcements(&page) {
@@ -430,16 +449,19 @@ pub unsafe extern "C" fn curvy_mlkem1024_view_key_scan_portal_record(
     })
 }
 
-/// Scans a page of 1576-byte portal records laid end to end in `data`.
-/// Writes `[index, portalOwnerBlinding, …]` for each match, in page order.
+/// Scans a page of portal records laid end to end in `data`, record `i` holding
+/// `lengths[i]` bytes; a record of another length than 1576 is skipped. Writes
+/// `[index, portalOwnerBlinding, …]` for each match, in page order.
 /// # Safety
-/// `data` is readable for `data_len` bytes, a multiple of 1576; `out` points to
-/// writable string-pointer storage. Free output with `curvy_string_free`.
+/// `data` is readable for `data_len` bytes, `lengths` for `count` values; `out` points
+/// to writable string-pointer storage. Free output with `curvy_string_free`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn curvy_mlkem1024_view_key_scan_portal_records(
     handle: u64,
     data: *const u8,
     data_len: usize,
+    lengths: *const usize,
+    count: usize,
     out: *mut *mut c_char,
 ) -> CurvyStatus {
     guard(|| {
@@ -447,14 +469,10 @@ pub unsafe extern "C" fn curvy_mlkem1024_view_key_scan_portal_records(
             Ok(data) => data,
             Err(status) => return status,
         };
-        let (records, remainder) = data.as_chunks::<PORTAL_RECORD_LEN>();
-        if !remainder.is_empty() {
-            return invalid_argument("portal record data is not a multiple of 1576 bytes");
-        }
-        let page: Vec<&[u8]> = records
-            .iter()
-            .map(<[u8; PORTAL_RECORD_LEN]>::as_slice)
-            .collect();
+        let page = match unsafe { page_in(data, lengths, count) } {
+            Ok(page) => page,
+            Err(status) => return status,
+        };
         with_view_key(handle, |key| {
             let mut flat = Vec::new();
             for (index, blinding) in key.scan_portal_records(&page) {

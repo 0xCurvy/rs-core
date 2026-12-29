@@ -346,6 +346,12 @@ impl NotesRootName {
 ///
 /// `None` if a record is longer than 65,535 bytes.
 pub fn encode_records(records: &[&[u8]; NOTE_SLOTS]) -> Option<Vec<u8>> {
+    if records
+        .iter()
+        .any(|record| record.len() > usize::from(u16::MAX))
+    {
+        return None;
+    }
     let mut out = Vec::with_capacity(records.iter().map(|record| 2 + record.len()).sum());
     for record in records {
         out.extend(u16::try_from(record.len()).ok()?.to_be_bytes());

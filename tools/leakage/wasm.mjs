@@ -99,6 +99,13 @@ try {
               bytes[31] = (bytes[31] & 1) | 2;
               bytes[63] &= 127;
               if (operation === 8 || operation === 11) bytes[0] &= 31;
+              if (operation === 15 || operation === 16 || operation === 18) bytes[0] &= 63;
+              if (operation === 16 || operation === 18) {
+                // A big-endian amount from 1 to 2 ** 96 - 1.
+                bytes.fill(0, 32, 36);
+                bytes[47] |= 1;
+              }
+              if (operation === 17) bytes[43] |= 1;
               if (operation === 9 || operation === 10) {
                 for (let j = 0; j < 78; j++) bytes[j] = 48 + bytes[j] % 10;
                 bytes[0] = bytes[1] = 48;

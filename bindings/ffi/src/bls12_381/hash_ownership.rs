@@ -2,7 +2,8 @@
 //! ids and delivered notes.
 //!
 //! A spend key or nullifier key lives behind a `u64` handle and is erased by its
-//! `*_free` function; no function returns either key. Field elements cross as
+//! `*_free` function. Only the circuit input of a spend or a recovery holds the spend
+//! key, and no function returns the nullifier key. Field elements cross as
 //! canonical decimal strings below the BLS12-381 scalar modulus; nothing is
 //! reduced. String outputs are freed with `curvy_string_free`, which erases them.
 
@@ -250,7 +251,7 @@ pub unsafe extern "C" fn curvy_bls12_381_hash_ownership_note_id(
     })
 }
 
-/// Writes `[sharedSecret, ownerHash, noteId]` as decimal strings for an output
+/// Writes `[ownerHash, noteId]` as decimal strings for an output
 /// delivered to the holder of `pk_hash`: `note_secret` is the 32-byte note
 /// secret of its record, `amount` its decimal amount from 1 to 2^96 - 1 and
 /// `token_id` its token id. A received output is a note only when `noteId` equals
@@ -283,7 +284,7 @@ pub unsafe extern "C" fn curvy_bls12_381_hash_ownership_delivered_note(
         };
         match hash_ownership::delivered_note(pk_hash, &note_secret, amount, token_id) {
             Ok(note) => str_vec_out(
-                [note.shared_secret, note.owner_hash, note.note_id]
+                [note.owner_hash, note.note_id]
                     .iter()
                     .map(fr_to_dec)
                     .collect(),

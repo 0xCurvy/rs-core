@@ -385,8 +385,8 @@ report.bls12_381_notes_mmr_roots_and_paths_1500 = JSON.stringify(
   const payment = build(5);
   payment.setOutput(0, "42", bytes(32, 3), "500");
   payment.setOutput(2, own, bytes(32, 4), "499");
-  payment.setFeeNote(bytes(32, 5));
-  [[0, 24], [2, 1592], [3, 7]].forEach(([slot, length]) => payment.setRecord(slot, bytes(length, slot)));
+  payment.setFeeNote(bytes(32, 5), "1");
+  [[0, 24], [2, 1592], [3, 1592]].forEach(([slot, length]) => payment.setRecord(slot, bytes(length, slot)));
   report.bls12_381_spend_payment = JSON.stringify([payment.protocolFee(2), ...described(payment.aggregation(2, "43"))]);
   report.bls12_381_spend_withdrawal = JSON.stringify(described(build(2).withdrawal(bytes(20, 0xc0), "5", 50000)));
   const recovery = new core.Bls12381PortalRecovery(
@@ -427,7 +427,7 @@ report.bls12_381_hash_ownership_note_id_1_1_3 = core.bls12381HashOwnershipNoteId
 report.bls12_381_hash_ownership_delivered_notes_0x2a = JSON.stringify(
   ownership.notes.map((note) => {
     const delivered = core.bls12381HashOwnershipDeliveredNote(note.pkHash, sharedSecret, note.amount, Number(note.token));
-    return [delivered.sharedSecret, delivered.ownerHash, delivered.noteId];
+    return [delivered.ownerHash, delivered.noteId];
   }),
 );
 

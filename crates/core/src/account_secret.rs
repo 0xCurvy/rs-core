@@ -195,8 +195,8 @@ impl std::error::Error for RandomnessError {}
 ///
 /// The bytes stay in one heap allocation that is erased on drop. The type is
 /// not `Clone`, and `Debug` prints no key material.
-/// [`AccountSecret::export_for_device_copy`] is the only call that hands the secret
-/// bytes to a caller.
+/// Only [`AccountSecret::export_for_device_copy`] and [`AccountSecret::phrase`] hand the
+/// secret to a caller.
 pub struct AccountSecret(Box<[u8; SECRET_LEN]>);
 
 impl AccountSecret {
@@ -392,9 +392,8 @@ impl AccountSecret {
         spend_secret
     }
 
-    /// Hands out the secret bytes for a device copy. This is the only call
-    /// that exposes the secret; the caller must store the bytes only under its own
-    /// protection and erase every copy after use.
+    /// Hands out the secret bytes for a device copy. The caller must store them only
+    /// under its own protection and erase every copy after use.
     pub fn export_for_device_copy(&self) -> Zeroizing<[u8; SECRET_LEN]> {
         Zeroizing::new(*self.0)
     }
