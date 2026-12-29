@@ -98,7 +98,7 @@ let restored = AccountSecret::from_phrase(&phrase)?;
 assert_eq!(restored.account_check_id(), secret.account_check_id());
 
 let prf_output = [7_u8; 32]; // from the wrapping passkey's PRF evaluation
-let blob = secret.wrap_for_passkey(&prf_output);
+let blob = secret.wrap_for_passkey(&prf_output)?;
 let opened = AccountSecret::unwrap_with_passkey(&prf_output, &blob)?;
 assert_eq!(opened.account_check_id(), secret.account_check_id());
 

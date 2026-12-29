@@ -100,7 +100,8 @@ fn view_keys_from_the_account_secret_match_webcrypto_key_generation() {
     let v: Value =
         serde_json::from_str(include_str!("../testdata/account_secret_vectors.json")).unwrap();
     for vector in v["mlkem1024ViewKey"].as_array().unwrap() {
-        let secret = AccountSecret::from_device_copy(&array(vector["secret"].as_str().unwrap()));
+        let secret =
+            AccountSecret::from_device_copy(&array(vector["secret"].as_str().unwrap())).unwrap();
         let version = vector["keyVersion"].as_u64().unwrap() as u32;
         let key = MlKem1024ViewKey::from_account_secret(&secret, version);
         assert_eq!(
@@ -238,10 +239,14 @@ fn a_page_scan_returns_matches_in_input_order() {
 
 #[test]
 fn sent_payments_and_portal_records_round_trip() {
-    let recipient =
-        MlKem1024ViewKey::from_account_secret(&AccountSecret::from_device_copy(&[7; 32]), 3);
-    let other =
-        MlKem1024ViewKey::from_account_secret(&AccountSecret::from_device_copy(&[7; 32]), 4);
+    let recipient = MlKem1024ViewKey::from_account_secret(
+        &AccountSecret::from_device_copy(&[7; 32]).unwrap(),
+        3,
+    );
+    let other = MlKem1024ViewKey::from_account_secret(
+        &AccountSecret::from_device_copy(&[7; 32]).unwrap(),
+        4,
+    );
     for count in 1..=5_u32 {
         let outputs: Vec<PaymentOutput> = (0..count)
             .map(|i| PaymentOutput {

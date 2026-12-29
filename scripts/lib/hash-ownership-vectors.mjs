@@ -75,12 +75,11 @@ const keys = (spendSecret) => ({
   nullifierKey: poseidon([tags.nullifierKey, spendSecret]),
 });
 
-// Account secrets: counting bytes, all ones, and the first official BIP-39
-// entropy of the account secret vectors.
+// Account secrets: counting bytes, all ones, and the smallest one allowed.
 const accountSecrets = [
   hex(Uint8Array.from({ length: 32 }, (_, i) => i)),
   "ff".repeat(32),
-  "0000000000000000000000000000000000000000000000000000000000000000",
+  "0000000000000000000000000000000000000000000000000000000000000001",
 ];
 const spendSecrets = [];
 for (const accountSecret of accountSecrets) {

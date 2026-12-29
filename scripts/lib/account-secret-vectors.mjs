@@ -63,7 +63,8 @@ async function mlkem1024EncapsulationKeyHash(seed) {
 
 async function aesKw(kek, keyData) {
   const wrapping = await subtle.importKey("raw", kek, "AES-KW", false, ["wrapKey"]);
-  const toWrap = await subtle.importKey("raw", keyData, "AES-GCM", true, ["encrypt"]);
+  // An HMAC key takes key data of any length.
+  const toWrap = await subtle.importKey("raw", keyData, { name: "HMAC", hash: "SHA-256" }, true, ["sign"]);
   return new Uint8Array(await subtle.wrapKey("raw", toWrap, wrapping, "AES-KW"));
 }
 
@@ -91,7 +92,7 @@ const prfOutputs = [
 ];
 const wrappedSecrets = [
   "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
-  "0000000000000000000000000000000000000000000000000000000000000000",
+  "0000000000000000000000000000000000000000000000000000000000000001",
   "9f6a2878b2520799a44ef18bc7df394e7061a224d2c33cd015b157d746869863",
 ];
 
@@ -99,25 +100,27 @@ const passkey = [];
 for (const [i, prfOutput] of prfOutputs.entries()) {
   const prf = unhex(prfOutput);
   const wrapKey = await hkdf(prf, info(LABELS.passkeyWrapKey));
+  const wrapped = unhex(wrappedSecrets[i]);
+  const checkId = await hkdf(wrapped, info(LABELS.accountCheckId));
   passkey.push({
     prfOutput,
     secret: hex(await hkdf(prf, info(LABELS.accountSecret))),
     wrapKey: hex(wrapKey),
     wrappedSecret: wrappedSecrets[i],
-    blob: hex(await aesKw(wrapKey, unhex(wrappedSecrets[i]))),
+    blob: `01${hex(await aesKw(wrapKey, new Uint8Array([...checkId, ...wrapped])))}`,
   });
 }
 
 const checkSecrets = [
   ...new Set([...passkey.map((v) => v.secret), ...bip39.map((v) => v.entropy), ...wrappedSecrets]),
-];
+].filter((secret) => !/^0+$/.test(secret));
 const accountCheck = [];
 for (const secret of checkSecrets) {
   accountCheck.push({ secret, accountCheckId: hex(await hkdf(unhex(secret), info(LABELS.accountCheckId))) });
 }
 
 const mlkem1024ViewKey = [];
-for (const secret of [passkey[0].secret, bip39[0].entropy, wrappedSecrets[0]]) {
+for (const secret of [passkey[0].secret, bip39[1].entropy, wrappedSecrets[0]]) {
   for (const keyVersion of [0, 1, 0xffffffff]) {
     const seed = await hkdf(unhex(secret), info(LABELS.mlkem1024ViewKey, be32(keyVersion)), 64);
     mlkem1024ViewKey.push({
@@ -131,7 +134,7 @@ for (const secret of [passkey[0].secret, bip39[0].entropy, wrappedSecrets[0]]) {
 
 const out = {
   _comment:
-    "Account secret vectors. bip39: the 256-bit English entropy/mnemonic pairs of the official BIP-39 test vectors (trezor/python-mnemonic vectors.json), seed column omitted. rfc3394: RFC 3394 4.6. passkey, accountCheck and mlkem1024ViewKey: HKDF-SHA-256 (salt labels.hkdfSalt; info = label, or label 0x00 be32(keyVersion)), AES-256-KW and ML-KEM-1024 key generation from the 64-byte seed, computed with WebCrypto by scripts/lib/account-secret-vectors.mjs. All byte strings are unprefixed lowercase hex.",
+    "Account secret vectors. bip39: the 256-bit English entropy/mnemonic pairs of the official BIP-39 test vectors (trezor/python-mnemonic vectors.json), seed column omitted; the first encodes the all-zero secret, which the crate refuses. rfc3394: RFC 3394 4.6. passkey, accountCheck and mlkem1024ViewKey: HKDF-SHA-256 (salt labels.hkdfSalt; info = label, or label 0x00 be32(keyVersion)), AES-256-KW (blob = 0x01 and the wrap of accountCheckId and secret) and ML-KEM-1024 key generation from the 64-byte seed, computed with WebCrypto by scripts/lib/account-secret-vectors.mjs. All byte strings are unprefixed lowercase hex.",
   labels: LABELS,
   bip39,
   rfc3394,

@@ -456,6 +456,11 @@ console.log("Calldata binding and bound pending-commitment vectors passed");
   same(Buffer.from(wasm.prfInputWrap()).toString("utf8"), vectors.labels.prfInputWrap, "prfInputWrap");
 
   for (const { entropy, mnemonic } of vectors.bip39) {
+    if (/^0+$/.test(entropy)) {
+      throwsCode(() => wasm.AccountSecret.fromPhrase(mnemonic), "zero-secret", {}, "phrase of zeros");
+      assert.throws(() => wasm.AccountSecret.fromDeviceCopy(bytes(entropy)), /all zero/);
+      continue;
+    }
     const secret = wasm.AccountSecret.fromPhrase(mnemonic);
     same(secretHex(secret), entropy, "fromPhrase");
     secret.free();
@@ -493,7 +498,7 @@ console.log("Calldata binding and bound pending-commitment vectors passed");
 
   const prf = new Uint8Array(32).fill(0x42);
   const blob = secret.wrapForPasskey(prf);
-  same(blob.length, 40, "blob length");
+  same(blob.length, 73, "blob length");
   const opened = wasm.AccountSecret.unwrapWithPasskey(prf, blob);
   same(secretHex(opened), secretHex(secret), "passkey round trip");
   opened.free();
@@ -501,8 +506,61 @@ console.log("Calldata binding and bound pending-commitment vectors passed");
   otherPrf[0] ^= 1;
   throwsCode(() => wasm.AccountSecret.unwrapWithPasskey(otherPrf, blob), "unwrap-failed", {}, "other passkey");
   const altered = blob.slice();
-  altered[39] ^= 0x80;
+  altered[72] ^= 0x80;
   throwsCode(() => wasm.AccountSecret.unwrapWithPasskey(prf, altered), "unwrap-failed", {}, "altered blob");
+
+  // The published accounts, and the blobs and phrases to refuse.
+  const published = require("../core/testdata/v4_account.json");
+  const wrapPrf = bytes(published.wrapPrfOutput);
+  const fromPrf = wasm.AccountSecret.fromPasskeyPrf(bytes(published.derivePrfOutput));
+  same(secretHex(fromPrf), published.accounts[0].accountSecret, "published derived account");
+  fromPrf.free();
+  for (const account of published.accounts) {
+    const opened = wasm.AccountSecret.unwrapWithPasskey(wrapPrf, bytes(account.passkeyBlob));
+    same(secretHex(opened), account.accountSecret, `${account.name}: blob`);
+    opened.free();
+    const restored = wasm.AccountSecret.fromPhrase(account.phrase);
+    same(secretHex(restored), account.accountSecret, `${account.name}: phrase`);
+    same(restored.phrase(), account.phrase, `${account.name}: words`);
+    same(hex(restored.accountCheckId()), account.checkId, `${account.name}: check id`);
+    same(hex(restored.wrapForPasskey(wrapPrf)), account.passkeyBlob, `${account.name}: wrap`);
+    for (const { version, seed } of account.viewKeys) {
+      same(hex(restored.mlkem1024ViewKeySeed(version)), seed, `${account.name}: view key ${version}`);
+    }
+    restored.free();
+  }
+  const blobCodes = ["unknown-version", "unwrap-failed", "unwrap-failed", null, "unwrap-failed"];
+  assert.strictEqual(published.refusedBlobs.length, blobCodes.length);
+  published.refusedBlobs.forEach((refused, i) => {
+    const open = () => wasm.AccountSecret.unwrapWithPasskey(wrapPrf, bytes(refused.blob));
+    if (blobCodes[i]) throwsCode(open, blobCodes[i], {}, refused.case);
+    else assert.throws(open, /exactly 73 bytes/, refused.case);
+  });
+  const phraseCodes = [
+    ["word-count", { wordCount: 23 }],
+    ["unknown-word", { position: 7 }],
+    ["checksum", {}],
+    ["zero-secret", {}],
+  ];
+  assert.strictEqual(published.refusedPhrases.length, phraseCodes.length);
+  published.refusedPhrases.forEach((refused, i) => {
+    throwsCode(() => wasm.AccountSecret.fromPhrase(refused.phrase), ...phraseCodes[i], refused.case);
+  });
+  const zeros = new Uint8Array(32);
+  assert.throws(() => wasm.AccountSecret.fromPasskeyPrf(zeros), /all zero/);
+  assert.throws(() => wasm.AccountSecret.fromHostRandom(zeros, "host"), /all zero/);
+  assert.throws(() => secret.wrapForPasskey(zeros), /all zero/);
+
+  // A generator that fails gives an error and no account.
+  const { getRandomValues } = globalThis.crypto;
+  globalThis.crypto.getRandomValues = () => {
+    throw new Error("no entropy");
+  };
+  try {
+    assert.throws(() => wasm.AccountSecret.generate(), /secure randomness unavailable/);
+  } finally {
+    globalThis.crypto.getRandomValues = getRandomValues;
+  }
 
   const copy = secret.exportForDeviceCopy();
   const restored = wasm.AccountSecret.fromDeviceCopy(copy);
@@ -520,8 +578,8 @@ console.log("Calldata binding and bound pending-commitment vectors passed");
   fromHost.secret.free();
 
   // Phrase errors carry a code and, for unknown words, the 1-based position.
-  const words = vectors.bip39[0].mnemonic.split(" ");
-  same(secretHex(wasm.AccountSecret.fromPhrase(`  ${words.join("\t ").toUpperCase()} \n`)), vectors.bip39[0].entropy, "normalized");
+  const words = vectors.bip39[1].mnemonic.split(" ");
+  same(secretHex(wasm.AccountSecret.fromPhrase(`  ${words.join("\t ").toUpperCase()} \n`)), vectors.bip39[1].entropy, "normalized");
   for (const count of [12, 23, 25]) {
     const phrase = Array.from({ length: count }, (_, i) => words[i % words.length]).join(" ");
     throwsCode(() => wasm.AccountSecret.fromPhrase(phrase), "word-count", { wordCount: count }, `${count} words`);
@@ -1817,7 +1875,7 @@ function checkBls12381() {
         ["an object that cannot convert", coerces], ["a Uint8Array", new Uint8Array(32)],
         ["an object on its prototype", Object.create(wasm.AccountSecret.prototype)],
         ["an instance of another class", wasm.Bls12381NullifierKey.fromBytes(new Uint8Array(32))],
-        ["a freed instance", (() => { const freed = wasm.AccountSecret.fromDeviceCopy(new Uint8Array(32)); freed.free(); return freed; })()],
+        ["a freed instance", (() => { const freed = wasm.AccountSecret.fromDeviceCopy(new Uint8Array(32).fill(1)); freed.free(); return freed; })()],
       ],
     };
 

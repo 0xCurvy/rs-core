@@ -4,11 +4,13 @@
 //! [`curvy_account_secret_free`]. Byte outputs are [`CurvyBytes`] (free with
 //! `curvy_bytes_free`, which erases them); string outputs are freed with
 //! `curvy_string_free`, which erases them.
+//!
+//! Every constructor refuses a secret or a `prf` output of all zeros.
 
 use std::ffi::c_char;
 
 use curvy_core::account_secret::{
-    self, AccountSecret, PASSKEY_BLOB_LEN, PRF_OUTPUT_LEN, PhraseError, SECRET_LEN,
+    self, AccountSecret, PASSKEY_BLOB_LEN, PRF_OUTPUT_LEN, PhraseError, SECRET_LEN, ZeroBytesError,
 };
 use zeroize::Zeroizing;
 
@@ -32,6 +34,8 @@ pub enum CurvyPhraseErrorCode {
     UnknownWord = 2,
     /// Every word is known but the checksum does not match.
     Checksum = 3,
+    /// A valid phrase of the all-zero secret.
+    ZeroSecret = 4,
 }
 
 /// Details of a rejected recovery phrase.
@@ -62,6 +66,11 @@ pub(crate) unsafe fn fixed_in<const N: usize>(
 fn unknown_handle() -> CurvyStatus {
     set_last_error("unknown or freed account secret handle");
     CurvyStatus::InvalidHandle
+}
+
+fn zero_bytes(error: ZeroBytesError) -> CurvyStatus {
+    set_last_error(error.to_string());
+    CurvyStatus::InvalidArgument
 }
 
 fn insert(secret: AccountSecret, out: *mut u64) -> CurvyStatus {
@@ -96,7 +105,10 @@ pub unsafe extern "C" fn curvy_account_secret_from_passkey_prf(
             return null_output();
         }
         match unsafe { fixed_in::<PRF_OUTPUT_LEN>(prf, len, "prf output") } {
-            Ok(prf) => insert(AccountSecret::from_passkey_prf(&prf), out),
+            Ok(prf) => match AccountSecret::from_passkey_prf(&prf) {
+                Ok(secret) => insert(secret, out),
+                Err(error) => zero_bytes(error),
+            },
             Err(status) => status,
         }
     })
@@ -156,7 +168,10 @@ pub unsafe extern "C" fn curvy_account_secret_from_host_random(
             Err(status) => return status,
         };
         match unsafe { fixed_in::<SECRET_LEN>(bytes, len, "host random bytes") } {
-            Ok(bytes) => insert(AccountSecret::from_host_random(&bytes, source).0, out),
+            Ok(bytes) => match AccountSecret::from_host_random(&bytes, source) {
+                Ok((secret, _)) => insert(secret, out),
+                Err(error) => zero_bytes(error),
+            },
             Err(status) => status,
         }
     })
@@ -197,6 +212,7 @@ pub unsafe extern "C" fn curvy_account_secret_from_phrase(
                         report(CurvyPhraseErrorCode::UnknownWord, position)
                     }
                     PhraseError::Checksum => report(CurvyPhraseErrorCode::Checksum, 0),
+                    PhraseError::ZeroSecret => report(CurvyPhraseErrorCode::ZeroSecret, 0),
                 }
                 set_last_error(rejected.to_string());
                 CurvyStatus::InvalidArgument
@@ -220,15 +236,18 @@ pub unsafe extern "C" fn curvy_account_secret_from_device_copy(
             return null_output();
         }
         match unsafe { fixed_in::<SECRET_LEN>(bytes, len, "device copy") } {
-            Ok(bytes) => insert(AccountSecret::from_device_copy(&bytes), out),
+            Ok(bytes) => match AccountSecret::from_device_copy(&bytes) {
+                Ok(secret) => insert(secret, out),
+                Err(error) => zero_bytes(error),
+            },
             Err(status) => status,
         }
     })
 }
 
-/// Opens a 40-byte passkey blob with the passkey's 32-byte `prf` output for the
-/// wrap PRF input. Returns `Error` when the blob belongs to another passkey or
-/// was altered.
+/// Opens a 73-byte passkey blob with the passkey's 32-byte `prf` output for the
+/// wrap PRF input. Returns `Error` when the blob has an unknown version, belongs
+/// to another passkey or was altered; the last error says which.
 /// # Safety
 /// `prf` is readable for `prf_len` bytes, `blob` for `blob_len` bytes; `out`
 /// points to writable handle storage.
@@ -286,7 +305,7 @@ pub unsafe extern "C" fn curvy_account_secret_phrase(
 }
 
 /// Wraps the secret for a passkey given its 32-byte `prf` output for the wrap
-/// PRF input; writes the 40-byte blob.
+/// PRF input; writes the 73-byte blob.
 /// # Safety
 /// `prf` is readable for `len` bytes; `out` points to writable `CurvyBytes`.
 /// Free output with `curvy_bytes_free`.
@@ -302,8 +321,9 @@ pub unsafe extern "C" fn curvy_account_secret_wrap_for_passkey(
             Ok(prf) => prf,
             Err(status) => return status,
         };
-        with_secret(handle, |secret| {
-            bytes_out(secret.wrap_for_passkey(&prf).to_vec(), out)
+        with_secret(handle, |secret| match secret.wrap_for_passkey(&prf) {
+            Ok(blob) => bytes_out(blob.to_vec(), out),
+            Err(error) => zero_bytes(error),
         })
     })
 }

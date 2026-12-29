@@ -22,7 +22,7 @@
 //! | account secret from a passkey | `HKDF(prf_output, "account-secret")` | 32 B |
 //! | recovery phrase | BIP-39 English encoding of the secret bytes | 24 words |
 //! | passkey wrap key | `HKDF(prf_output, "passkey-wrap-key")` | 32 B |
-//! | passkey blob | AES-256-KW (RFC 3394) of the secret under the wrap key | 40 B |
+//! | passkey blob | `0x01 ‖` AES-256-KW (RFC 3394) of `account check id ‖ secret` under the wrap key | 73 B |
 //! | account check id | `HKDF(secret, "account-check-id")` | 32 B |
 //! | ML-KEM-1024 view key seed | `HKDF(secret, "mlkem1024-view-key" ‖ 0x00 ‖ be32(key_version))` | 64 B (`d ‖ z`) |
 //! | spend secret | `HKDF(secret, "spend-secret")`, the top two bits cleared | 32 B (254 bits) |
@@ -36,6 +36,8 @@
 //! The recovery phrase is only an encoding of the secret bytes: no BIP-39 seed
 //! (PBKDF2), passphrase or BIP-32 derivation is involved, and only 24 English
 //! words are accepted.
+//!
+//! A secret or a `prf` output of all zeros is refused by every constructor.
 //!
 //! The salt, the labels and the PRF inputs are part of every key of every
 //! account created with them. They never change; a different scheme uses a new
@@ -54,7 +56,11 @@ pub const SECRET_LEN: usize = 32;
 /// Length of a WebAuthn `prf` output in bytes.
 pub const PRF_OUTPUT_LEN: usize = 32;
 /// Length of a passkey blob in bytes.
-pub const PASSKEY_BLOB_LEN: usize = 40;
+pub const PASSKEY_BLOB_LEN: usize = 73;
+/// The first byte of a passkey blob.
+pub const PASSKEY_BLOB_VERSION: u8 = 1;
+/// Length of an account check id in bytes.
+pub const CHECK_ID_LEN: usize = 32;
 /// Number of words in a recovery phrase.
 pub const PHRASE_WORDS: usize = 24;
 
@@ -108,6 +114,8 @@ pub enum PhraseError {
     },
     /// Every word is known but the BIP-39 checksum does not match.
     Checksum,
+    /// A valid phrase of the all-zero secret.
+    ZeroSecret,
 }
 
 impl fmt::Display for PhraseError {
@@ -126,20 +134,46 @@ impl fmt::Display for PhraseError {
                 )
             }
             Self::Checksum => f.write_str("recovery phrase checksum does not match"),
+            Self::ZeroSecret => f.write_str("recovery phrase encodes the all-zero secret"),
         }
     }
 }
 
 impl std::error::Error for PhraseError {}
 
-/// A passkey blob that does not open under the given `prf` output: the blob was
-/// wrapped by another passkey, or it was altered.
+/// An account secret or a `prf` output whose bytes are all zero.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct UnwrapError;
+pub struct ZeroBytesError;
+
+impl fmt::Display for ZeroBytesError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("the 32 bytes are all zero")
+    }
+}
+
+impl std::error::Error for ZeroBytesError {}
+
+/// A passkey blob that gives no account secret.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnwrapError {
+    /// The blob's first byte, held here, is not [`PASSKEY_BLOB_VERSION`].
+    UnknownVersion(u8),
+    /// The `prf` output is all zeros.
+    ZeroPrfOutput,
+    /// The blob was wrapped by another passkey, was altered, or does not hold a
+    /// secret with its own account check id.
+    Rejected,
+}
 
 impl fmt::Display for UnwrapError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("passkey blob does not open with this passkey")
+        match self {
+            Self::UnknownVersion(version) => {
+                write!(f, "passkey blob has unknown version {version}")
+            }
+            Self::ZeroPrfOutput => f.write_str("the passkey's prf output is all zero"),
+            Self::Rejected => f.write_str("passkey blob does not open with this passkey"),
+        }
     }
 }
 
@@ -170,19 +204,22 @@ impl AccountSecret {
         Self(Box::new([0_u8; SECRET_LEN]))
     }
 
-    fn from_bytes(bytes: &[u8; SECRET_LEN]) -> Self {
+    fn from_bytes(bytes: &[u8; SECRET_LEN]) -> Result<Self, ZeroBytesError> {
+        refuse_zero(bytes)?;
         let mut secret = Self::zeroed();
         secret.0.copy_from_slice(bytes);
-        secret
+        Ok(secret)
     }
 
     /// Derives the secret from the `prf` output the first passkey returned for
     /// [`PRF_INPUT_DERIVE`]. A different passkey gives a different secret; the
     /// account check id tells them apart.
-    pub fn from_passkey_prf(prf_output: &[u8; PRF_OUTPUT_LEN]) -> Self {
+    pub fn from_passkey_prf(prf_output: &[u8; PRF_OUTPUT_LEN]) -> Result<Self, ZeroBytesError> {
+        refuse_zero(prf_output)?;
         let mut secret = Self::zeroed();
         hkdf_into(prf_output, &[LABEL_ACCOUNT_SECRET], &mut secret.0[..]);
-        secret
+        refuse_zero(&secret.0)?;
+        Ok(secret)
     }
 
     /// Generates a secret from this target's system generator and reports which
@@ -190,56 +227,60 @@ impl AccountSecret {
     pub fn generate() -> Result<(Self, SecretOrigin), RandomnessError> {
         let mut secret = Self::zeroed();
         let source = fill_random(&mut secret.0[..])?;
+        refuse_zero(&secret.0).map_err(|error| RandomnessError(error.to_string()))?;
         Ok((secret, SecretOrigin::Generated { source }))
     }
 
     /// Builds a secret from 32 random bytes the host generated, and records the
     /// host's label for its generator. The caller owns `bytes` and should erase
     /// them after this call.
-    pub fn from_host_random(bytes: &[u8; SECRET_LEN], source: &str) -> (Self, SecretOrigin) {
-        (
-            Self::from_bytes(bytes),
+    pub fn from_host_random(
+        bytes: &[u8; SECRET_LEN],
+        source: &str,
+    ) -> Result<(Self, SecretOrigin), ZeroBytesError> {
+        Ok((
+            Self::from_bytes(bytes)?,
             SecretOrigin::HostSupplied {
                 source: source.to_owned(),
             },
-        )
+        ))
     }
 
     /// Restores a secret from its 24-word recovery phrase.
     ///
     /// The phrase is trimmed, ASCII-lowercased and split on any run of
-    /// whitespace before decoding. A phrase without exactly 24 words gives
-    /// [`PhraseError::WordCount`]; a word outside the English BIP-39 list,
-    /// including any word with non-ASCII characters, gives
-    /// [`PhraseError::UnknownWord`] with its 1-based position; a checksum
-    /// mismatch gives [`PhraseError::Checksum`].
+    /// Unicode whitespace before decoding. The first fault in this order is
+    /// reported: not exactly 24 words ([`PhraseError::WordCount`]); the first
+    /// word outside the English BIP-39 list ([`PhraseError::UnknownWord`], with
+    /// its 1-based position); a checksum mismatch ([`PhraseError::Checksum`]);
+    /// the all-zero secret ([`PhraseError::ZeroSecret`]).
     pub fn from_phrase(phrase: &str) -> Result<Self, PhraseError> {
         let count = phrase.split_whitespace().count();
         if count != PHRASE_WORDS {
             return Err(PhraseError::WordCount(count));
         }
-        if let Some(index) = phrase.split_whitespace().position(|word| !word.is_ascii()) {
-            return Err(PhraseError::UnknownWord {
-                position: index + 1,
-            });
-        }
 
+        // No longer than the phrase, so this never reallocates.
         let mut normalized = Zeroizing::new(String::with_capacity(phrase.len()));
-        for word in phrase.split_whitespace() {
-            if !normalized.is_empty() {
+        for (index, word) in phrase.split_whitespace().enumerate() {
+            if index > 0 {
                 normalized.push(' ');
             }
-            for ch in word.chars() {
-                normalized.push(ch.to_ascii_lowercase());
+            let start = normalized.len();
+            normalized.extend(word.chars().map(|ch| ch.to_ascii_lowercase()));
+            if english_wordlist()
+                .binary_search(&&normalized[start..])
+                .is_err()
+            {
+                return Err(PhraseError::UnknownWord {
+                    position: index + 1,
+                });
             }
         }
 
         let mnemonic =
             Mnemonic::parse_in_normalized(Language::English, &normalized).map_err(|error| {
                 match error {
-                    bip39::Error::UnknownWord(index) => PhraseError::UnknownWord {
-                        position: index + 1,
-                    },
                     bip39::Error::InvalidChecksum => PhraseError::Checksum,
                     other => unreachable!("24 English words cannot fail with {other}"),
                 }
@@ -250,28 +291,39 @@ impl AccountSecret {
         let mut secret = Self::zeroed();
         secret.0.copy_from_slice(&entropy[..SECRET_LEN]);
         entropy.zeroize();
+        refuse_zero(&secret.0).map_err(|_| PhraseError::ZeroSecret)?;
         Ok(secret)
     }
 
     /// Restores a secret from bytes previously returned by
     /// [`AccountSecret::export_for_device_copy`]. The caller owns `bytes` and
     /// should erase them after this call.
-    pub fn from_device_copy(bytes: &[u8; SECRET_LEN]) -> Self {
+    pub fn from_device_copy(bytes: &[u8; SECRET_LEN]) -> Result<Self, ZeroBytesError> {
         Self::from_bytes(bytes)
     }
 
-    /// Opens a 40-byte passkey blob with the `prf` output the wrapping passkey
-    /// returned for [`PRF_INPUT_WRAP`]. Fails with [`UnwrapError`] when the
-    /// blob was wrapped by another passkey or was altered.
+    /// Opens a 73-byte passkey blob with the `prf` output the wrapping passkey
+    /// returned for [`PRF_INPUT_WRAP`].
     pub fn unwrap_with_passkey(
         prf_output: &[u8; PRF_OUTPUT_LEN],
         blob: &[u8; PASSKEY_BLOB_LEN],
     ) -> Result<Self, UnwrapError> {
+        if blob[0] != PASSKEY_BLOB_VERSION {
+            return Err(UnwrapError::UnknownVersion(blob[0]));
+        }
+        refuse_zero(prf_output).map_err(|_| UnwrapError::ZeroPrfOutput)?;
         let kek = wrap_key(prf_output);
         let kw = KwAes256::new_from_slice(&kek[..]).expect("AES-256 key is 32 bytes");
+        let mut content = Zeroizing::new([0_u8; CHECK_ID_LEN + SECRET_LEN]);
+        kw.unwrap_key(&blob[1..], &mut content[..])
+            .map_err(|_| UnwrapError::Rejected)?;
+        let (check_id, bytes) = content.split_at(CHECK_ID_LEN);
         let mut secret = Self::zeroed();
-        kw.unwrap_key(blob, &mut secret.0[..])
-            .map_err(|_| UnwrapError)?;
+        secret.0.copy_from_slice(bytes);
+        refuse_zero(&secret.0).map_err(|_| UnwrapError::Rejected)?;
+        if secret.account_check_id()[..] != *check_id {
+            return Err(UnwrapError::Rejected);
+        }
         Ok(secret)
     }
 
@@ -290,21 +342,30 @@ impl AccountSecret {
         phrase
     }
 
-    /// Wraps the secret for a passkey: AES-256-KW under the wrap key derived from
-    /// the `prf` output that passkey returned for [`PRF_INPUT_WRAP`].
-    pub fn wrap_for_passkey(&self, prf_output: &[u8; PRF_OUTPUT_LEN]) -> [u8; PASSKEY_BLOB_LEN] {
+    /// Wraps the secret and its account check id for a passkey, under the wrap
+    /// key derived from the `prf` output that passkey returned for
+    /// [`PRF_INPUT_WRAP`].
+    pub fn wrap_for_passkey(
+        &self,
+        prf_output: &[u8; PRF_OUTPUT_LEN],
+    ) -> Result<[u8; PASSKEY_BLOB_LEN], ZeroBytesError> {
+        refuse_zero(prf_output)?;
         let kek = wrap_key(prf_output);
         let kw = KwAes256::new_from_slice(&kek[..]).expect("AES-256 key is 32 bytes");
+        let mut content = Zeroizing::new([0_u8; CHECK_ID_LEN + SECRET_LEN]);
+        content[..CHECK_ID_LEN].copy_from_slice(&self.account_check_id());
+        content[CHECK_ID_LEN..].copy_from_slice(&self.0[..]);
         let mut blob = [0_u8; PASSKEY_BLOB_LEN];
-        kw.wrap_key(&self.0[..], &mut blob)
-            .expect("32-byte key data wraps into 40 bytes");
-        blob
+        blob[0] = PASSKEY_BLOB_VERSION;
+        kw.wrap_key(&content[..], &mut blob[1..])
+            .expect("64-byte key data wraps into 72 bytes");
+        Ok(blob)
     }
 
     /// The public account check id. Equal secrets give equal ids; it reveals
     /// nothing else about the secret.
-    pub fn account_check_id(&self) -> [u8; 32] {
-        let mut id = [0_u8; 32];
+    pub fn account_check_id(&self) -> [u8; CHECK_ID_LEN] {
+        let mut id = [0_u8; CHECK_ID_LEN];
         hkdf_into(&self.0[..], &[LABEL_ACCOUNT_CHECK_ID], &mut id);
         id
     }
@@ -385,6 +446,13 @@ fn hkdf_into(ikm: &[u8], info_parts: &[&[u8]], okm: &mut [u8]) {
     Hkdf::<Sha256>::new(Some(HKDF_SALT), ikm)
         .expand_multi_info(info_parts, okm)
         .expect("HKDF-SHA-256 output length is valid");
+}
+
+fn refuse_zero(bytes: &[u8; 32]) -> Result<(), ZeroBytesError> {
+    if bytes.iter().fold(0, |any, byte| any | byte) == 0 {
+        return Err(ZeroBytesError);
+    }
+    Ok(())
 }
 
 /// Clears the top two bits of a big-endian integer. What is left is below
@@ -487,7 +555,7 @@ mod tests {
 
     #[test]
     fn debug_prints_no_key_material() {
-        let secret = AccountSecret::from_device_copy(&[0xab; 32]);
+        let secret = AccountSecret::from_device_copy(&[0xab; 32]).unwrap();
         assert_eq!(format!("{secret:?}"), "AccountSecret(..)");
     }
 

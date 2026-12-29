@@ -434,6 +434,7 @@ fn main() {
             CurvyPhraseErrorCode::WordCount => format!("word-count:{}", error.value),
             CurvyPhraseErrorCode::UnknownWord => format!("unknown-word:{}", error.value),
             CurvyPhraseErrorCode::Checksum => "checksum".into(),
+            CurvyPhraseErrorCode::ZeroSecret => "zero-secret".into(),
             CurvyPhraseErrorCode::None => panic!("rejected phrase without a reason"),
         }
     };

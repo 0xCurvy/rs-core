@@ -1,0 +1,122 @@
+{
+ "derivePrfOutput": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+ "wrapPrfOutput": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+ "wrapKey": "db869642b4de5fd4cb25ad3b87a717701ae501e4287ba119a089b72903385e0e",
+ "accounts": [
+  {
+   "name": "from passkey PRF output 00..1f",
+   "accountSecret": "3ed1a4dda23cc08ab7e65b082a23bc22fb4fa1e774ded38a0d8b82b6aed35473",
+   "checkId": "49f48442871c70bb74f38d0e79aacd455c4470fadf6e209a6a2c88b29eb4e1a2",
+   "phrase": "disagree minor danger dutch slot earn test slice amused extra upper echo reject special oven orange squeeze expire glass air helmet have fade glory",
+   "spendSecret": "3cee14db78a657d19d4d3cfb289a982bc27081ed32b69e2dad6d15127a2fb7ef",
+   "passkeyBlob": "01de11d975fca64b9670fb7d700fa6959238957a896db85e4bd27a12197cb5bbf5744bd9952092088985e80eec93f7acd07d80f9d40f7e67ed4e7a61a14de6d7cd32cc1935f6a23b8d",
+   "viewKeys": [
+    {
+     "version": 0,
+     "seed": "e5184969d14b470f93c1e66123fc5025592e83d9c365ed109f2e0626659938517072d70df8a9e30e1684985c20e2c799da89871adff570e93bb92989b5914946",
+     "encapsulationKeySha256": "6edcc609b5f0d82d099c9b5e2f0ca0f43fddefd7b4f39ebcd135f3c1edf56fd8"
+    },
+    {
+     "version": 1,
+     "seed": "bfda61363c5bfad6fbb113c2ef1ba81e3d1134faa3abe7c997c7083693d7cfdd62c7eb7f171df048d40182f884504aeccf57fbad5c2490ae9abb2e0c5a23eda6",
+     "encapsulationKeySha256": "42ea5b87613258d28f7f55a979afa72f3b30ce734159522a8d51671267d1c5b9"
+    },
+    {
+     "version": 4294967295,
+     "seed": "890874ab3e6615adf1aa765ed3448820dfecf3163caacb3fa45d59151a5cc79546c43c82397858085a4d99586997f7f9e4ee686cee32d20ca80eac0a169b3de9",
+     "encapsulationKeySha256": "fa776ab46f7bd53319b83052b0d637100a49295d2520d55595535864bf93aabc"
+    }
+   ]
+  },
+  {
+   "name": "first account of ownership-vectors",
+   "accountSecret": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "checkId": "46f6e87c9168b378b280e0e7ef09896a79cd779c18ed4aa7f98f7b4eb276c271",
+   "phrase": "abandon amount liar amount expire adjust cage candy arch gather drum bullet absurd math era live bid rhythm alien crouch range attend journey unaware",
+   "spendSecret": "33cab4abccf723e7a132ac64f5131741c29e724b234b8c85988aec4603969f0b",
+   "passkeyBlob": "0113d7e1721ea2e091b54a7dbcd04f81f68d32efcb6b931905fd13ebe12e396b99f1d6eee0c13a169cb87a631cf773821a0e9a75e912e60df04ef37fc7ad98678e3e6f48f9dcfecfb5",
+   "viewKeys": [
+    {
+     "version": 0,
+     "seed": "82f35785c94012641b81b99fa028477c2e8276027cbeddcf553d72e6d8b601dfeafbadf8bd5ba59551fc7734d71140fa0489929f387d16b776ed01bdbfbc7045",
+     "encapsulationKeySha256": "c20435c201eed599e408cfde8c002180d2ba00c27b7879a95ee636f671e476de"
+    },
+    {
+     "version": 1,
+     "seed": "1c10d030b8f53d58c79b884655c31ea2e999f2fa6e7f6e3fd33fdd429dd7451d56a07141a4f31fe84919a5dc38ad20da9c4b9e6787588b8dfa6403eb2b3683f5",
+     "encapsulationKeySha256": "b10796246f19f6231da6cf0c0b36973ab158a78192018dd36a5b8ae8c2cfdef2"
+    },
+    {
+     "version": 4294967295,
+     "seed": "c36a52b499004b6e1c7ce17c818d724ab40f24a2fe7a44b864255b3e83cf1002d13a87ee81dd89e8db3b71a051dc1a21a902ed89dbb8ca1381efee221cb11928",
+     "encapsulationKeySha256": "72081e3ec9359cd44a716aa555751658c8f7ada2ee4e00a12cf7228f17fce47a"
+    }
+   ]
+  },
+  {
+   "name": "largest secret",
+   "accountSecret": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+   "checkId": "dd7459e0e0ac4ef937c54bfb54ffeed973eae4b46a34f9e13170e9fe4e48f672",
+   "phrase": "zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo vote",
+   "spendSecret": "01309800aaf8b85587816962c922406b54172e77a6df1ee62ec1bb9654a542b1",
+   "passkeyBlob": "01ca0aae016c15b8df4034d4e24809023c26de0eab8957331d6616ab245280f983b23b355801bf82901136435ff21b01bc96675ee6cc2c20271463ffa056dada9e1b73890b45ea48e0",
+   "viewKeys": [
+    {
+     "version": 0,
+     "seed": "dcc3bfd3e06d616511960c8b4cce38ec8fb3da0bc4f17683b750359ebf37cb8095603073e7a6e807c982096fa130f921bbec8932fed43ea70f42a81fcfe434c0",
+     "encapsulationKeySha256": "12e8733fe6d0260a4d10977bb556c39df8139000de3a7e68b4843be5ca3204b0"
+    },
+    {
+     "version": 1,
+     "seed": "1cb9153e656bd009343979da1f60ab7c37926852189e346c45153b0239a60b37f359779eb0b0dd25faf2bf49f433d369da048ee1e8512e937f9206e4c0960023",
+     "encapsulationKeySha256": "7bc9934564c894a73e4cf417b36cf8837f0716536c7a1f9d5faae16169e643c8"
+    },
+    {
+     "version": 4294967295,
+     "seed": "a64d462054c78dafaa3a046485012b37a29e27226108d9cfb5a162f5b7e4c9ff2d1cf4bdc12178d77cc6971c05bf9879b3fc5c518221d7ea3d2a72b2409755f3",
+     "encapsulationKeySha256": "db835b50d3676b8167de0d2f867b3258046db93be5e7c80f09cdb026af5a4466"
+    }
+   ]
+  }
+ ],
+ "refusedBlobs": [
+  {
+   "case": "unknown version",
+   "blob": "0213d7e1721ea2e091b54a7dbcd04f81f68d32efcb6b931905fd13ebe12e396b99f1d6eee0c13a169cb87a631cf773821a0e9a75e912e60df04ef37fc7ad98678e3e6f48f9dcfecfb5"
+  },
+  {
+   "case": "one bit changed",
+   "blob": "0113d7e1721ea2e091b54a7dbcd04f81f68d32efcb6b931905fd13ebe12e396b99f1d6eee0c13a169db87a631cf773821a0e9a75e912e60df04ef37fc7ad98678e3e6f48f9dcfecfb5"
+  },
+  {
+   "case": "wrapped check id of another secret",
+   "blob": "01035ea72a4d18d12bd7101d7562f35be53caaf0e2618080a88468462dc6228408830f7c86fe067785a91f041d6d5aff5ea9e5396e9a0c0044b8ccaa95da09c248bedbdd094c76b2b7"
+  },
+  {
+   "case": "81 bytes, 8 more wrapped",
+   "blob": "01acb556de3b0e01403fcd161d9bc2aa2ba50e54cc73cdb2c143496231a7ad1ed9966206fbf7d707754b9629f33e4d2b5ba875efe6b349bd8edb8b5ad98db72085dfb43e3d94bc95855f420ee077fa6820"
+  },
+  {
+   "case": "the all-zero secret",
+   "blob": "01efe4d227b8d5ebb63d64e201d5b8b39dfff97333b22fd9520446d12b67b3534ee971ffe7d5b775100ad643c3f0d2aa370196e9338cdb724f227b5f35e5db0647cf69b529d8d5b797"
+  }
+ ],
+ "refusedPhrases": [
+  {
+   "case": "23 words",
+   "phrase": "abandon amount liar amount expire adjust cage candy arch gather drum bullet absurd math era live bid rhythm alien crouch range attend journey"
+  },
+  {
+   "case": "word 7 is not in the list",
+   "phrase": "abandon amount liar amount expire adjust curvy candy arch gather drum bullet absurd math era live bid rhythm alien crouch range attend journey unaware"
+  },
+  {
+   "case": "words 1 and 2 swapped: checksum",
+   "phrase": "amount abandon liar amount expire adjust cage candy arch gather drum bullet absurd math era live bid rhythm alien crouch range attend journey unaware"
+  },
+  {
+   "case": "the all-zero secret",
+   "phrase": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon art"
+  }
+ ]
+}

@@ -69,7 +69,8 @@ fn spend_secrets_match_the_vectors() {
     let vectors = v["spendSecrets"].as_array().unwrap();
     assert!(vectors.iter().any(|v| v["sk"] != v["spendSecret"]));
     for vector in v["spendSecrets"].as_array().unwrap() {
-        let account_secret = AccountSecret::from_device_copy(&unhex(text(vector, "accountSecret")));
+        let account_secret =
+            AccountSecret::from_device_copy(&unhex(text(vector, "accountSecret"))).unwrap();
         assert_eq!(
             hex(&account_secret.spend_secret()[..]),
             text(vector, "spendSecret")
@@ -129,7 +130,8 @@ fn owner_hashes_note_ids_and_nullifiers_match_the_vectors() {
 fn delivered_notes_match_the_vectors() {
     let v = vectors();
     let owner = &v["spendSecrets"][0];
-    let account_secret = AccountSecret::from_device_copy(&unhex(text(owner, "accountSecret")));
+    let account_secret =
+        AccountSecret::from_device_copy(&unhex(text(owner, "accountSecret"))).unwrap();
     let nullifier_key = SpendSecret::from_account_secret(&account_secret).nullifier_key();
     let notes = v["deliveredNotes"].as_array().unwrap();
     assert_eq!(notes.len(), 13);

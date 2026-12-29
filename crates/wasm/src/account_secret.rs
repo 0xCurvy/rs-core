@@ -1,5 +1,6 @@
 use curvy_core::account_secret::{
     self, AccountSecret, PASSKEY_BLOB_LEN, PRF_OUTPUT_LEN, PhraseError, SECRET_LEN, SecretOrigin,
+    UnwrapError,
 };
 
 /// A key version is a JavaScript number and only an integer from 0 to
@@ -35,10 +36,17 @@ export interface CreatedAccountSecret {
 /**
  * Error thrown by `AccountSecret.fromPhrase` and `AccountSecret.unwrapWithPasskey`.
  * `code` is `"word-count"` (with `wordCount`), `"unknown-word"` (with the
- * 1-based `position`), `"checksum"`, or `"unwrap-failed"`.
+ * 1-based `position`), `"checksum"`, `"zero-secret"`, `"unknown-version"` or
+ * `"unwrap-failed"`.
  */
 export interface AccountSecretError extends Error {
-  code: "word-count" | "unknown-word" | "checksum" | "unwrap-failed";
+  code:
+    | "word-count"
+    | "unknown-word"
+    | "checksum"
+    | "zero-secret"
+    | "unknown-version"
+    | "unwrap-failed";
   position?: number;
   wordCount?: number;
 }
@@ -106,6 +114,8 @@ fn created(secret: AccountSecret, origin: &SecretOrigin) -> JsValue {
 
 /// The 32-byte account secret. Call `free()` to erase it.
 ///
+/// Every constructor refuses a secret or a `prf` output of all zeros.
+///
 /// Byte outputs are fresh `Uint8Array`s and `phrase()` returns a JS string;
 /// the Rust copies are erased, the JS copies belong to the caller.
 #[wasm_bindgen(js_name = AccountSecret)]
@@ -120,7 +130,7 @@ impl WasmAccountSecret {
     pub fn from_passkey_prf(prf: js_sys::Uint8Array) -> Result<WasmAccountSecret, JsError> {
         let prf = fixed_bytes::<PRF_OUTPUT_LEN>(&prf, "prf output")?;
         Ok(Self {
-            secret: AccountSecret::from_passkey_prf(&prf),
+            secret: AccountSecret::from_passkey_prf(&prf)?,
         })
     }
 
@@ -137,13 +147,13 @@ impl WasmAccountSecret {
     #[wasm_bindgen(js_name = fromHostRandom, unchecked_return_type = "CreatedAccountSecret")]
     pub fn from_host_random(bytes: js_sys::Uint8Array, source: String) -> Result<JsValue, JsError> {
         let bytes = fixed_bytes::<SECRET_LEN>(&bytes, "host random bytes")?;
-        let (secret, origin) = AccountSecret::from_host_random(&bytes, &source);
+        let (secret, origin) = AccountSecret::from_host_random(&bytes, &source)?;
         Ok(created(secret, &origin))
     }
 
     /// Restores a secret from its 24-word recovery phrase. Throws an
-    /// `AccountSecretError` with `code` `"word-count"`, `"unknown-word"` or
-    /// `"checksum"`.
+    /// `AccountSecretError` with `code` `"word-count"`, `"unknown-word"`,
+    /// `"checksum"` or `"zero-secret"`.
     #[wasm_bindgen(js_name = fromPhrase)]
     pub fn from_phrase(phrase: String) -> Result<WasmAccountSecret, JsValue> {
         let phrase = Zeroizing::new(phrase);
@@ -159,6 +169,7 @@ impl WasmAccountSecret {
                         coded_error(&message, "unknown-word", &[("position", position)])
                     }
                     PhraseError::Checksum => coded_error(&message, "checksum", &[]),
+                    PhraseError::ZeroSecret => coded_error(&message, "zero-secret", &[]),
                 }
             })
     }
@@ -169,13 +180,14 @@ impl WasmAccountSecret {
     pub fn from_device_copy(bytes: js_sys::Uint8Array) -> Result<WasmAccountSecret, JsError> {
         let bytes = fixed_bytes::<SECRET_LEN>(&bytes, "device copy")?;
         Ok(Self {
-            secret: AccountSecret::from_device_copy(&bytes),
+            secret: AccountSecret::from_device_copy(&bytes)?,
         })
     }
 
-    /// Opens a 40-byte passkey blob with the passkey's `prf` output for
+    /// Opens a 73-byte passkey blob with the passkey's `prf` output for
     /// `prfInputWrap()`. Throws an `AccountSecretError` with `code`
-    /// `"unwrap-failed"` when the blob belongs to another passkey or was altered.
+    /// `"unknown-version"` when a newer format made the blob, or
+    /// `"unwrap-failed"` when it belongs to another passkey or was altered.
     #[wasm_bindgen(js_name = unwrapWithPasskey)]
     pub fn unwrap_with_passkey(
         prf: js_sys::Uint8Array,
@@ -185,7 +197,13 @@ impl WasmAccountSecret {
         let blob = fixed_bytes::<PASSKEY_BLOB_LEN>(&blob, "passkey blob")?;
         AccountSecret::unwrap_with_passkey(&prf, &blob)
             .map(|secret| Self { secret })
-            .map_err(|error| coded_error(&error.to_string(), "unwrap-failed", &[]))
+            .map_err(|error| {
+                let code = match error {
+                    UnwrapError::UnknownVersion(_) => "unknown-version",
+                    UnwrapError::ZeroPrfOutput | UnwrapError::Rejected => "unwrap-failed",
+                };
+                coded_error(&error.to_string(), code, &[])
+            })
     }
 
     /// The 24-word recovery phrase, words separated by single spaces.
@@ -194,11 +212,11 @@ impl WasmAccountSecret {
     }
 
     /// Wraps the secret for a passkey, given its 32-byte `prf` output for
-    /// `prfInputWrap()`. Returns the 40-byte blob.
+    /// `prfInputWrap()`. Returns the 73-byte blob.
     #[wasm_bindgen(js_name = wrapForPasskey)]
     pub fn wrap_for_passkey(&self, prf: js_sys::Uint8Array) -> Result<Vec<u8>, JsError> {
         let prf = fixed_bytes::<PRF_OUTPUT_LEN>(&prf, "prf output")?;
-        Ok(self.secret.wrap_for_passkey(&prf).to_vec())
+        Ok(self.secret.wrap_for_passkey(&prf)?.to_vec())
     }
 
     /// The public 32-byte account check id.

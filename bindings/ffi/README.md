@@ -212,7 +212,7 @@ inputs and write a handle; `curvy_account_secret_free` erases the secret.
 | `curvy_account_secret_generate` | none; also writes the generator label (`getrandom/<os>`) |
 | `curvy_account_secret_from_host_random` | 32 bytes from the host's generator and a label naming it |
 | `curvy_account_secret_from_phrase` | 24-word recovery phrase; an optional `CurvyPhraseError` receives the reason for a rejection |
-| `curvy_account_secret_unwrap_with_passkey` | 32-byte `prf` output for `curvy_account_secret_prf_input_wrap` and a 40-byte blob; `Error` when the blob does not open |
+| `curvy_account_secret_unwrap_with_passkey` | 32-byte `prf` output for `curvy_account_secret_prf_input_wrap` and a 73-byte blob; `Error` when the blob does not open |
 | `curvy_account_secret_from_device_copy` | 32 bytes from `curvy_account_secret_export_for_device_copy` |
 
 - `curvy_account_secret_phrase` returns the phrase (free with `curvy_string_free`).

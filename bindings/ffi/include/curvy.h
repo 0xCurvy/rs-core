@@ -69,6 +69,10 @@ typedef enum CurvyPhraseErrorCode {
    * Every word is known but the checksum does not match.
    */
   CurvyPhraseErrorCode_Checksum = 3,
+  /**
+   * A valid phrase of the all-zero secret.
+   */
+  CurvyPhraseErrorCode_ZeroSecret = 4,
 } CurvyPhraseErrorCode;
 
 /**
@@ -218,9 +222,9 @@ enum CurvyStatus curvy_account_secret_from_device_copy(const uint8_t *bytes,
                                                        uint64_t *out);
 
 /**
- * Opens a 40-byte passkey blob with the passkey's 32-byte `prf` output for the
- * wrap PRF input. Returns `Error` when the blob belongs to another passkey or
- * was altered.
+ * Opens a 73-byte passkey blob with the passkey's 32-byte `prf` output for the
+ * wrap PRF input. Returns `Error` when the blob has an unknown version, belongs
+ * to another passkey or was altered; the last error says which.
  * # Safety
  * `prf` is readable for `prf_len` bytes, `blob` for `blob_len` bytes; `out`
  * points to writable handle storage.
@@ -246,7 +250,7 @@ enum CurvyStatus curvy_account_secret_phrase(uint64_t handle, char **out);
 
 /**
  * Wraps the secret for a passkey given its 32-byte `prf` output for the wrap
- * PRF input; writes the 40-byte blob.
+ * PRF input; writes the 73-byte blob.
  * # Safety
  * `prf` is readable for `len` bytes; `out` points to writable `CurvyBytes`.
  * Free output with `curvy_bytes_free`.

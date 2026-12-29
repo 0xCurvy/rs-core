@@ -59,6 +59,16 @@ fn handles_match_the_committed_vectors() {
     let vectors: Value = serde_json::from_str(VECTORS).unwrap();
     for pair in vectors["bip39"].as_array().unwrap() {
         let (status, handle, error) = from_phrase(pair["mnemonic"].as_str().unwrap());
+        if pair["entropy"]
+            .as_str()
+            .unwrap()
+            .bytes()
+            .all(|digit| digit == b'0')
+        {
+            assert_eq!(status, CurvyStatus::InvalidArgument);
+            assert_eq!(error.code, CurvyPhraseErrorCode::ZeroSecret);
+            continue;
+        }
         assert_eq!(status, CurvyStatus::Ok);
         assert_eq!(error.code, CurvyPhraseErrorCode::None);
         assert_eq!(secret_bytes(handle), pair["entropy"].as_str().unwrap());
@@ -83,14 +93,14 @@ fn handles_match_the_committed_vectors() {
         assert_eq!(secret_bytes(handle), vector["secret"].as_str().unwrap());
         curvy_account_secret_free(handle);
 
-        let blob: [u8; 40] = unhex(vector["blob"].as_str().unwrap());
+        let blob: [u8; 73] = unhex(vector["blob"].as_str().unwrap());
         assert_eq!(
             unsafe {
                 curvy_account_secret_unwrap_with_passkey(
                     prf.as_ptr(),
                     32,
                     blob.as_ptr(),
-                    40,
+                    73,
                     &mut handle,
                 )
             },
@@ -218,9 +228,9 @@ fn generate_host_random_and_device_copy() {
 
 #[test]
 fn passkey_unwrap_rejects_other_passkeys_and_bad_lengths() {
-    let secret = AccountSecret::from_device_copy(&[9; 32]);
+    let secret = AccountSecret::from_device_copy(&[9; 32]).unwrap();
     let prf = [0x42_u8; 32];
-    let blob = secret.wrap_for_passkey(&prf);
+    let blob = secret.wrap_for_passkey(&prf).unwrap();
     let other = [0x43_u8; 32];
     let mut handle = 0;
     assert_eq!(
@@ -229,7 +239,7 @@ fn passkey_unwrap_rejects_other_passkeys_and_bad_lengths() {
                 other.as_ptr(),
                 32,
                 blob.as_ptr(),
-                40,
+                73,
                 &mut handle,
             )
         },
@@ -241,7 +251,7 @@ fn passkey_unwrap_rejects_other_passkeys_and_bad_lengths() {
                 prf.as_ptr(),
                 32,
                 blob.as_ptr(),
-                39,
+                72,
                 &mut handle,
             )
         },
@@ -314,4 +324,120 @@ fn mlkem1024_view_key_seeds_match_the_committed_vectors() {
             CurvyStatus::InvalidHandle
         );
     }
+}
+
+#[test]
+fn published_accounts_match() {
+    let v: Value = serde_json::from_str(include_str!(
+        "../../../crates/core/testdata/v4_account.json"
+    ))
+    .unwrap();
+    let text = |value: &Value, key: &str| value[key].as_str().unwrap().to_owned();
+    let derive: [u8; 32] = unhex(&text(&v, "derivePrfOutput"));
+    let wrap: [u8; 32] = unhex(&text(&v, "wrapPrfOutput"));
+    let mut handle = 0;
+    assert_eq!(
+        unsafe { curvy_account_secret_from_passkey_prf(derive.as_ptr(), 32, &mut handle) },
+        CurvyStatus::Ok
+    );
+    assert_eq!(
+        secret_bytes(handle),
+        text(&v["accounts"][0], "accountSecret")
+    );
+    curvy_account_secret_free(handle);
+
+    let accounts = v["accounts"].as_array().unwrap();
+    assert_eq!(accounts.len(), 3);
+    for account in accounts {
+        let (status, handle, _) = from_phrase(&text(account, "phrase"));
+        assert_eq!(status, CurvyStatus::Ok);
+        assert_eq!(secret_bytes(handle), text(account, "accountSecret"));
+        let mut phrase = ptr::null_mut();
+        assert_eq!(
+            unsafe { curvy_account_secret_phrase(handle, &mut phrase) },
+            CurvyStatus::Ok
+        );
+        assert_eq!(unsafe { take_string(phrase) }, text(account, "phrase"));
+        let id = take_bytes(|out| unsafe { curvy_account_secret_account_check_id(handle, out) });
+        assert_eq!(hex(&id), text(account, "checkId"));
+        let blob = take_bytes(|out| unsafe {
+            curvy_account_secret_wrap_for_passkey(handle, wrap.as_ptr(), 32, out)
+        });
+        assert_eq!(hex(&blob), text(account, "passkeyBlob"));
+        for view_key in account["viewKeys"].as_array().unwrap() {
+            let version = u32::try_from(view_key["version"].as_u64().unwrap()).unwrap();
+            let seed = take_bytes(|out| unsafe {
+                curvy_account_secret_mlkem1024_view_key_seed(handle, version, out)
+            });
+            assert_eq!(hex(&seed), text(view_key, "seed"));
+        }
+        curvy_account_secret_free(handle);
+    }
+
+    for (case, code) in v["refusedPhrases"].as_array().unwrap().iter().zip([
+        CurvyPhraseErrorCode::WordCount,
+        CurvyPhraseErrorCode::UnknownWord,
+        CurvyPhraseErrorCode::Checksum,
+        CurvyPhraseErrorCode::ZeroSecret,
+    ]) {
+        let (status, _, error) = from_phrase(&text(case, "phrase"));
+        assert_eq!((status, error.code), (CurvyStatus::InvalidArgument, code));
+    }
+    for case in v["refusedBlobs"].as_array().unwrap() {
+        let blob = text(case, "blob");
+        let blob: Vec<u8> = (0..blob.len())
+            .step_by(2)
+            .map(|at| u8::from_str_radix(&blob[at..at + 2], 16).unwrap())
+            .collect();
+        let status = unsafe {
+            curvy_account_secret_unwrap_with_passkey(
+                wrap.as_ptr(),
+                32,
+                blob.as_ptr(),
+                blob.len(),
+                &mut handle,
+            )
+        };
+        let expected = if blob.len() == 73 {
+            CurvyStatus::Error
+        } else {
+            CurvyStatus::InvalidArgument
+        };
+        assert_eq!(status, expected, "{}", case["case"]);
+    }
+}
+
+#[test]
+fn all_zero_bytes_are_refused() {
+    let zero = [0_u8; 32];
+    let label = CString::new("host").unwrap();
+    let mut handle = 0;
+    assert_eq!(
+        unsafe { curvy_account_secret_from_device_copy(zero.as_ptr(), 32, &mut handle) },
+        CurvyStatus::InvalidArgument
+    );
+    assert_eq!(
+        unsafe { curvy_account_secret_from_passkey_prf(zero.as_ptr(), 32, &mut handle) },
+        CurvyStatus::InvalidArgument
+    );
+    assert_eq!(
+        unsafe {
+            curvy_account_secret_from_host_random(zero.as_ptr(), 32, label.as_ptr(), &mut handle)
+        },
+        CurvyStatus::InvalidArgument
+    );
+    let secret = [9_u8; 32];
+    assert_eq!(
+        unsafe { curvy_account_secret_from_device_copy(secret.as_ptr(), 32, &mut handle) },
+        CurvyStatus::Ok
+    );
+    let mut out = CurvyBytes {
+        ptr: ptr::null_mut(),
+        len: 0,
+    };
+    assert_eq!(
+        unsafe { curvy_account_secret_wrap_for_passkey(handle, zero.as_ptr(), 32, &mut out) },
+        CurvyStatus::InvalidArgument
+    );
+    curvy_account_secret_free(handle);
 }
