@@ -300,6 +300,9 @@ jobs:
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      # Debug assertions and overflow checks stay on.
+      CARGO_PROFILE_DEV_OPT_LEVEL: "1"
     strategy:
       fail-fast: false
       matrix:

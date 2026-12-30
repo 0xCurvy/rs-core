@@ -110,6 +110,7 @@ Packages and tools:
   TypeScript, `CURVY_DEPRECATED` in C, and a warning on stderr from the command-line tools.
 - `@0xcurvy/rs-core-wasm` is built with `--sparrow --compact-zkey --bls12-381`.
 - Releases are published from GitHub Actions with trusted publishing and npm provenance.
+  Prereleases go to the npm `rc` tag and can be tagged on `v4-develop`.
 - `scripts/publish.sh` publishes only from the release workflow; `scripts/set-version.sh` replaces
   `publish.sh version`.
 - `scripts/check.sh` exits 77 for a missing build or tool, and `check.sh all` passes its options to `wasm`.

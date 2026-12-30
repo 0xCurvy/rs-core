@@ -28,7 +28,7 @@ env:
 
 jobs:
   gate:
-    name: Tag is on main and CI passed
+    name: Tag, versions and CI
     runs-on: ubuntu-latest
     timeout-minutes: 160
     permissions:

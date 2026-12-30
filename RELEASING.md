@@ -27,24 +27,31 @@ Nothing is published from a developer's computer.
 3. Check that the last run of
    [the leakage assessment](.github/workflows/leakage.yml) on this code passed,
    or start one (`gh workflow run leakage.yml --ref <branch>`).
-4. Merge to `main` and wait for CI to pass. The release refuses a commit whose
-   `main` run skipped the build and test jobs, as a documentation-only commit's
-   does: the commit to tag must change more than documentation.
+4. Merge to `main` and wait for CI to pass. A prerelease can be on `v4-develop`
+   instead. The release refuses a commit whose push run skipped the build and test
+   jobs, as a documentation-only commit's does: the commit to tag must change more
+   than documentation.
 
 ## 2. Tag
 
 On the merged commit:
 
 ```bash
+scripts/publish.sh check --dry-run          # prints a warning for each problem
 git tag -a v0.2.0 -m "rs-core 0.2.0"
 git push origin v0.2.0
 ```
 
+A pushed `v*` tag cannot be moved or deleted. When the tagged commit is refused,
+release the next version.
+
+A prerelease works the same way, with a version such as `0.2.0-rc.1`.
+
 ## 3. What the workflow does
 
-1. Refuses the tag unless it is annotated, names a commit on `main` whose `ci.yml`
-   push run passed, matches every package version and has its `CHANGELOG.md`
-   entry.
+1. Refuses the tag unless it is annotated, names a commit on `main` (a prerelease:
+   on `main` or `v4-develop`) whose `ci.yml` push run passed, matches every package
+   version and has its `CHANGELOG.md` entry.
 2. Builds the browser modules and proves with them in Chromium, Firefox and
    WebKit; packs the WASM package, installs it and proves with it.
 3. Builds the four Node binaries, assembles the npm packages, and runs the Node
@@ -52,7 +59,8 @@ git push origin v0.2.0
    x64.
 4. Publishes those tarballs to npm with provenance, and the crates to crates.io.
 
-A prerelease version goes to the npm `next` tag, a release to `latest`.
+A prerelease goes to the npm `rc` tag (`npm install @0xcurvy/rs-core-wasm@rc`), a
+release to `latest`.
 
 ## After a failure
 
