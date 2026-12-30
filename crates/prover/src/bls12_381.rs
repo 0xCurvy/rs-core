@@ -16,7 +16,7 @@
 //! ```
 //!
 //! [`Prover`] is [`crate::Groth16Prover`] over [`Bls12_381`], so it has the BN254
-//! [`crate::Prover`]'s whole-key loaders, assignment checks and
+//! `crate::Prover`'s whole-key loaders, assignment checks and
 //! self-verification, and proves with the same batch-affine G1/G2 MSM, Circom
 //! QAP reduction and host Rayon pool. Scalars and points are
 //! [`ark_bls12_381`] types.
@@ -36,10 +36,9 @@ use std::io::{Read, Seek};
 pub use ark_bls12_381::Bls12_381;
 use ark_bls12_381::Fr;
 use ark_groth16::ProvingKey;
-use ark_serialize::SerializationError;
 
 use crate::wtns::WtnsError;
-use crate::zkey::ZkeyMatrices;
+use crate::zkey::{ZkeyError, ZkeyMatrices};
 
 /// The BLS12-381 prover for one circuit.
 pub type Prover = crate::Groth16Prover<Bls12_381>;
@@ -62,12 +61,12 @@ pub type ManifestProofStream = crate::sparrow::manifest::ManifestGroth16ProofStr
 
 /// Read a snarkjs BLS12-381 zkey into an arkworks proving key.
 ///
-/// Like [`crate::zkey::read_zkey`], this performs **no authentication** and
+/// Like `crate::zkey::read_zkey`, this performs **no authentication** and
 /// constructs points unchecked; authenticate the bytes first, or validate the
 /// key with [`crate::zkey::validate_proving_key`].
 pub fn read_zkey<R: Read + Seek>(
     reader: &mut R,
-) -> Result<(ProvingKey<Bls12_381>, ZkeyMatrices<Fr>), SerializationError> {
+) -> Result<(ProvingKey<Bls12_381>, ZkeyMatrices<Fr>), ZkeyError> {
     crate::zkey::read_zkey_for::<Bls12_381, R>(reader)
 }
 

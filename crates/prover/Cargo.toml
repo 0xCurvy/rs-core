@@ -23,7 +23,7 @@ rustdoc-args = ["-D", "warnings"]
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-ark-bn254 = { workspace = true, default-features = false, features = ["curve"] }
+ark-bn254 = { workspace = true, optional = true, default-features = false, features = ["curve"] }
 ark-bls12-381 = { workspace = true, optional = true, default-features = false, features = ["curve"] }
 ark-ec = { workspace = true, default-features = false }
 ark-ff = { workspace = true, default-features = false }
@@ -33,7 +33,7 @@ ark-relations = { workspace = true, default-features = false }
 ark-serialize = { workspace = true, default-features = false }
 ark-std = { workspace = true, default-features = false, features = ["getrandom"] }
 byteorder.workspace = true
-curvy-witness = { version = "=0.1.5", path = "../witness" }
+curvy-witness = { version = "=0.1.5", path = "../witness", default-features = false }
 getrandom.workspace = true
 num-bigint.workspace = true
 rayon = { workspace = true, optional = true }
@@ -42,13 +42,20 @@ sha2.workspace = true
 thiserror.workspace = true
 zeroize.workspace = true
 wasm-bindgen = { workspace = true, optional = true }
+js-sys = { version = "=0.3.103", optional = true }
 wasm-bindgen-rayon = { workspace = true, optional = true }
 
 [dev-dependencies]
 serde_json.workspace = true
 
+[lints]
+workspace = true
+
 [features]
-default = ["std"]
+default = ["bn254", "std"]
+# Deprecated: proving over BN254 (`Prover`, `ResidentProver` and their
+# counterparts).
+bn254 = ["dep:ark-bn254", "curvy-witness/bn254"]
 bench = ["sparrow"]
 # BLS12-381 Groth16 proving from snarkjs zkeys and `.wtns` witnesses
 # (`curvy_prover::bls12_381`).
@@ -58,13 +65,13 @@ bls12-381 = ["dep:ark-bls12-381", "curvy-witness/bls12-381"]
 compact-matrix = []
 # Experimental caller-owned, bounded FFT and MSM-scalar buffers.
 scratch = ["compact-matrix"]
-# Parse the zkey in one forward pass over pre-authenticated chunks, with an
-# additional digest of every consumed byte. Prototype:
-# it requires the Groth header to precede the query sections it sizes. Section
-# ids need not ascend - the test fixture's do not.
+# `from_zkey_reader_single_pass`: parse the zkey in one forward pass over
+# pre-authenticated chunks, with an additional digest of every consumed byte.
+# Prototype: it requires the Groth header to precede the query sections it
+# sizes. Section ids need not ascend - the test fixture's do not.
 zkey-single-pass = []
 std = [
-  "ark-bn254/std",
+  "ark-bn254?/std",
   "ark-bls12-381?/std",
   "ark-ec/std",
   "ark-ff/std",
@@ -99,7 +106,7 @@ compact-zkey = ["dep:ruzstd"]
 # size. See src/simd_fft.
 wasm-simd-fft = []
 sparrow = ["signet-v2", "sage", "zkey-manifest"]
-wasm = ["dep:wasm-bindgen"]
+wasm = ["dep:js-sys", "dep:wasm-bindgen", "getrandom/js"]
 # Opt-in SIMD batch-affine MSM (G1/G2 of BN254 and, with `bls12-381`,
 # BLS12-381) for WASM builds. Takes effect only on wasm32 with `+simd128`;
 # every other build ignores it. See src/msm_simd.
@@ -117,7 +124,11 @@ wasm-threads = ["wasm", "parallel", "dep:wasm-bindgen-rayon"]
 [[bin]]
 name = "curvy-native-prover"
 path = "src/bin/curvy-native-prover.rs"
-required-features = ["std"]
+required-features = ["bn254", "std"]
+
+[[example]]
+name = "artifact_manifest_check"
+required-features = ["bn254"]
 
 [[example]]
 name = "derive_sage_cache"
@@ -125,7 +136,7 @@ required-features = ["sage"]
 
 [[example]]
 name = "phase_profile"
-required-features = ["bench"]
+required-features = ["bn254", "bench"]
 
 [[example]]
 name = "zkey_chunk_manifest"
@@ -133,7 +144,7 @@ required-features = ["zkey-manifest"]
 
 [[example]]
 name = "compact_zkey"
-required-features = ["compact-zkey"]
+required-features = ["bn254", "compact-zkey"]
 
 [[example]]
 name = "bls12_381_prove"

@@ -26,6 +26,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         _ => return Err("limits must be client or batch".into()),
     };
     match args.get(5).map_or("bn254", String::as_str) {
+        #[cfg(feature = "bn254")]
         "bn254" => derive::<ark_bn254::Fr>(&args, limits),
         #[cfg(feature = "bls12-381")]
         "bls12-381" => derive::<ark_bls12_381::Fr>(&args, limits),

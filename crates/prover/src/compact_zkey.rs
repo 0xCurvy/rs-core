@@ -70,8 +70,9 @@
 //! `roots`, which computes them with fewer arkworks field operations than
 //! arkworks' generic `sqrt` does. The square root also places every decoded
 //! point on the curve, so no point decoded from a compact zkey can be
-//! off-curve. G2 subgroup membership is not checked, as in the raw parser,
-//! because the bytes are authenticated before decoding.
+//! off-curve. Subgroup membership (G2 of both curves, G1 of BLS12-381) is not
+//! checked, as in the raw parser, because the bytes are authenticated before
+//! decoding.
 //!
 //! # Trust
 //!
@@ -87,10 +88,17 @@
 
 use std::io::{self, Read};
 
+#[cfg(feature = "bn254")]
 use ark_bn254::Bn254;
-use ark_ec::short_weierstrass::{SWCurveConfig, SWFlags};
+#[cfg(feature = "bn254")]
+use ark_ec::short_weierstrass::SWCurveConfig;
+#[cfg(feature = "bn254")]
+use ark_ec::short_weierstrass::SWFlags;
+#[cfg(feature = "bn254")]
 use ark_ff::{Field, Fp2, Fp2Config};
-use ark_serialize::{CanonicalDeserializeWithFlags, CanonicalSerialize};
+#[cfg(feature = "bn254")]
+use ark_serialize::CanonicalDeserializeWithFlags;
+use ark_serialize::CanonicalSerialize;
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
@@ -99,15 +107,17 @@ use rayon::prelude::*;
 
 use crate::CircomCurve;
 use crate::phase_timing::phase;
-#[cfg(test)]
+#[cfg(all(test, feature = "bn254"))]
 use crate::zkey::{deserialize_g1, deserialize_g2};
 use crate::zkey::{deserialize_g1_for, deserialize_g2_for};
 
 mod roots;
+#[cfg(feature = "bn254")]
 use roots::RootField;
 
 const BN254_MAGIC: &[u8; 8] = b"CVYZKC01";
 
+#[cfg(feature = "bn254")]
 /// The first eight bytes of a compact BN254 zkey file.
 #[deprecated(
     note = "BN254 is removed in a future release; use `curvy_prover::compact_zkey::BLS12_381_MAGIC`"
@@ -135,6 +145,7 @@ trait CompactCurve: CircomCurve {
     fn decode_g2(compact: &[u8], raw: &mut [u8]) -> bool;
 }
 
+#[cfg(feature = "bn254")]
 impl CompactCurve for Bn254 {
     const MAGIC: [u8; 8] = *BN254_MAGIC;
     const NAME: &'static str = "bn254";
@@ -276,6 +287,7 @@ mod zcash {
 /// The curves a compact file can hold, by magic.
 #[derive(Clone, Copy)]
 enum Curve {
+    #[cfg(feature = "bn254")]
     Bn254,
     #[cfg(feature = "bls12-381")]
     Bls12_381,
@@ -283,6 +295,7 @@ enum Curve {
 
 impl Curve {
     fn from_magic(magic: &[u8]) -> Option<Self> {
+        #[cfg(feature = "bn254")]
         if magic == BN254_MAGIC {
             return Some(Self::Bn254);
         }
@@ -302,6 +315,7 @@ impl Curve {
             .map(|bytes| u32_at(bytes, 0) as usize)
             .ok_or_else(|| CompactZkeyError::NotAZkey("no Groth16 header".to_owned()))?;
         match n8q {
+            #[cfg(feature = "bn254")]
             n if n == Bn254::FQ_BYTES => Ok(Self::Bn254),
             #[cfg(feature = "bls12-381")]
             n if n == ark_bls12_381::Bls12_381::FQ_BYTES => Ok(Self::Bls12_381),
@@ -337,15 +351,20 @@ const ZKEY_HEADER_BYTES: u64 = 12;
 const ZKEY_SECTION_HEADER_BYTES: u64 = 12;
 /// BN254 point widths, raw and compact.
 #[cfg(test)]
+#[cfg(feature = "bn254")]
 const G1_RAW: usize = 64;
 #[cfg(test)]
+#[cfg(feature = "bn254")]
 const G1_COMPACT: usize = 32;
 #[cfg(test)]
+#[cfg(feature = "bn254")]
 const G2_RAW: usize = 128;
 #[cfg(test)]
+#[cfg(feature = "bn254")]
 const G2_COMPACT: usize = 64;
 const COEFFICIENT_RAW: usize = 3 * 4 + 32;
 
+#[cfg(feature = "bn254")]
 /// Whether `compact` is arkworks' compressed point at infinity: zero `x` with
 /// bit 6 of the last byte set. arkworks ignores `x` once that flag is set;
 /// requiring zeros keeps one body per zkey.
@@ -450,6 +469,7 @@ pub fn encode(
 ) -> Result<Vec<u8>, CompactZkeyError> {
     let (version, layout) = zkey_layout(zkey)?;
     match Curve::of_zkey(&layout)? {
+        #[cfg(feature = "bn254")]
         Curve::Bn254 => encode_for::<Bn254>(zkey, version, &layout, compress),
         #[cfg(feature = "bls12-381")]
         Curve::Bls12_381 => {
@@ -510,6 +530,7 @@ pub fn inflate<R: Read>(mut file: R, max_zkey_bytes: u64) -> Result<Vec<u8>, Com
     let (curve, zkey_sha256, zkey_bytes) = read_file_header(&mut file, max_zkey_bytes)?;
     let mut decoder = zstd_decoder(file)?;
     let zkey = match curve {
+        #[cfg(feature = "bn254")]
         Curve::Bn254 => decode_body::<Bn254, _>(&mut decoder, zkey_sha256, zkey_bytes)?,
         #[cfg(feature = "bls12-381")]
         Curve::Bls12_381 => {
@@ -539,6 +560,7 @@ pub fn describe<R: Read>(mut file: R) -> Result<CompactZkeyHeader, CompactZkeyEr
     let (curve, zkey_sha256, zkey_bytes) = read_file_header(&mut file, u64::MAX)?;
     let mut body = zstd_decoder(file)?;
     let (name, (zkey_version, sections)) = match curve {
+        #[cfg(feature = "bn254")]
         Curve::Bn254 => (
             Bn254::NAME,
             read_body_header::<Bn254, _>(&mut body, zkey_bytes)?,
@@ -758,6 +780,15 @@ fn read_body_header<E: CompactCurve, R: Read>(
             SectionEncoding::G2 => E::G2_BYTES as u64,
             SectionEncoding::Raw | SectionEncoding::Coefficients => 1,
         };
+        if section.encoding == SectionEncoding::Coefficients
+            && (section.zkey_bytes < 4
+                || !(section.zkey_bytes - 4).is_multiple_of(COEFFICIENT_RAW as u64))
+        {
+            return Err(malformed(format!(
+                "section {}: {} bytes is not a coefficient section",
+                section.id, section.zkey_bytes
+            )));
+        }
         if !section.zkey_bytes.is_multiple_of(unit) {
             return Err(malformed(format!(
                 "section {}: {} bytes is not a whole number of points",
@@ -883,17 +914,18 @@ fn decode_points<R: Read>(
 }
 
 /// A BN254 G1 point; see [`decode_g1_point`].
-#[cfg(test)]
+#[cfg(all(test, feature = "bn254"))]
 fn decode_g1(compact: &[u8], raw: &mut [u8]) -> bool {
     <Bn254 as CompactCurve>::decode_g1(compact, raw)
 }
 
 /// A BN254 G2 point; see [`decode_g2_point`].
-#[cfg(test)]
+#[cfg(all(test, feature = "bn254"))]
 fn decode_g2(compact: &[u8], raw: &mut [u8]) -> bool {
     <Bn254 as CompactCurve>::decode_g2(compact, raw)
 }
 
+#[cfg(feature = "bn254")]
 /// One compressed G1 point to snarkjs's two Montgomery coordinates.
 ///
 /// The same point `G1Affine::deserialize_compressed_unchecked` returns, with
@@ -924,6 +956,7 @@ fn decode_g1_point<F: RootField, C: SWCurveConfig<BaseField = F>>(
     true
 }
 
+#[cfg(feature = "bn254")]
 /// One compressed G2 point to snarkjs's four Montgomery limbs: `x.c0`, `x.c1`,
 /// `y.c0`, `y.c1`.
 fn decode_g2_point<P: Fp2Config<Fp: RootField>, C: SWCurveConfig<BaseField = Fp2<P>>>(
@@ -951,6 +984,7 @@ fn decode_g2_point<P: Fp2Config<Fp: RootField>, C: SWCurveConfig<BaseField = Fp2
     true
 }
 
+#[cfg(feature = "bn254")]
 /// The root arkworks' compressed encoding names: the smaller of `y` and `-y`
 /// under arkworks' own ordering when the sign flag is clear, the larger when
 /// it is set. Both curves have `a = 0`, so `y^2 = x^3 + b`.
@@ -974,9 +1008,11 @@ fn decode_coefficients<R: Read>(
     region: &mut [u8],
     section: &CompactSection,
 ) -> Result<(), CompactZkeyError> {
-    read_exact(body, &mut region[..4])?;
-    let count = coefficient_count(section, Some(&region[..4]))?;
-    let records = &mut region[4..];
+    let (count_bytes, records) = region
+        .split_first_chunk_mut::<4>()
+        .ok_or_else(|| malformed("coefficient section without a record count"))?;
+    read_exact(body, count_bytes)?;
+    let count = coefficient_count(section, Some(count_bytes))?;
     let mut column = vec![0_u8; count.min(COEFFICIENTS_PER_BATCH) * 32];
     for (offset, width) in [(0, 4), (4, 4), (8, 4), (12, 32)] {
         for batch in records.chunks_mut(COEFFICIENTS_PER_BATCH * COEFFICIENT_RAW) {
@@ -1029,21 +1065,30 @@ fn u64_at(bytes: &[u8], offset: usize) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_curves::TestCurve;
+    #[cfg(feature = "bn254")]
     use ark_bn254::{Fq, Fq2, G1Affine, G2Affine};
 
     /// arkworks' compressed BN254 points at infinity.
+    #[cfg(feature = "bn254")]
     const G1_INFINITY: [u8; G1_COMPACT] = infinity();
+    #[cfg(feature = "bn254")]
     const G2_INFINITY: [u8; G2_COMPACT] = infinity();
 
+    #[cfg(feature = "bn254")]
     const fn infinity<const N: usize>() -> [u8; N] {
         let mut bytes = [0_u8; N];
         bytes[N - 1] = 0x40;
         bytes
     }
+    #[cfg(feature = "bn254")]
     use ark_ec::AffineRepr;
+    #[cfg(feature = "bn254")]
     use ark_serialize::CanonicalDeserialize;
+    #[cfg(feature = "bn254")]
     use ark_std::rand::RngCore;
 
+    #[cfg(feature = "bn254")]
     const ZKEY: &[u8] = include_bytes!("../testdata/multiplier.zkey");
 
     fn fast(body: &[u8]) -> Vec<u8> {
@@ -1056,8 +1101,8 @@ mod tests {
         ruzstd::encoding::compress_to_vec(body, ruzstd::encoding::CompressionLevel::Uncompressed)
     }
 
-    fn compact() -> Vec<u8> {
-        encode(ZKEY, fast).expect("encode")
+    fn compact<E: TestCurve>() -> Vec<u8> {
+        encode(E::ZKEY, fast).expect("encode")
     }
 
     fn body_of(file: &[u8]) -> Vec<u8> {
@@ -1078,18 +1123,46 @@ mod tests {
         hex(&sha256(bytes))
     }
 
-    #[test]
-    fn the_fixture_round_trips_byte_for_byte() {
-        let file = compact();
-        assert!(file.len() < ZKEY.len(), "{} !< {}", file.len(), ZKEY.len());
+    fn a_coefficient_section_shorter_than_its_count_is_malformed<E: TestCurve + CompactCurve>() {
+        for length in [0_u64, 1, 2, 3, 5] {
+            let mut body = [1_u32.to_le_bytes(), 1_u32.to_le_bytes()].concat();
+            body.extend_from_slice(&4_u32.to_le_bytes());
+            body.extend_from_slice(&length.to_le_bytes());
+            body.push(SectionEncoding::Coefficients as u8);
+            let zkey_bytes = ZKEY_HEADER_BYTES + ZKEY_SECTION_HEADER_BYTES + length;
+            let file = [
+                &E::MAGIC[..],
+                &[0; 32],
+                &zkey_bytes.to_le_bytes(),
+                &stored(&body),
+            ]
+            .concat();
+            assert!(
+                matches!(
+                    inflate(file.as_slice(), DEFAULT_MAX_ZKEY_BYTES),
+                    Err(CompactZkeyError::Malformed(_))
+                ),
+                "{length} bytes"
+            );
+        }
+    }
+
+    fn the_fixture_round_trips_byte_for_byte<E: TestCurve + CompactCurve>() {
+        let file = compact::<E>();
+        assert!(
+            file.len() < E::ZKEY.len(),
+            "{} !< {}",
+            file.len(),
+            E::ZKEY.len()
+        );
         assert_eq!(
             inflate(file.as_slice(), DEFAULT_MAX_ZKEY_BYTES).expect("inflate"),
-            ZKEY
+            E::ZKEY
         );
         // The header is readable without zstd.
-        assert_eq!(&file[..8], BN254_MAGIC);
-        assert_eq!(file[8..40], sha256(ZKEY));
-        assert_eq!(u64_at(&file, 40), ZKEY.len() as u64);
+        assert_eq!(&file[..8], E::MAGIC);
+        assert_eq!(file[8..40], sha256(E::ZKEY));
+        assert_eq!(u64_at(&file, 40), E::ZKEY.len() as u64);
         // The same body in a stored frame decodes the same.
         assert_eq!(
             inflate(
@@ -1097,12 +1170,12 @@ mod tests {
                 DEFAULT_MAX_ZKEY_BYTES
             )
             .expect("stored"),
-            ZKEY
+            E::ZKEY
         );
 
         let header = describe(file.as_slice()).expect("describe");
-        assert_eq!(header.zkey_sha256, sha256(ZKEY));
-        assert_eq!(header.zkey_bytes, ZKEY.len() as u64);
+        assert_eq!(header.zkey_sha256, sha256(E::ZKEY));
+        assert_eq!(header.zkey_bytes, E::ZKEY.len() as u64);
         let encodings = header
             .sections
             .iter()
@@ -1127,10 +1200,11 @@ mod tests {
     }
 
     /// A bare zstd frame, the pre-header layout, is not a compact zkey.
+    #[cfg(feature = "bn254")]
     #[test]
     fn a_file_without_the_header_is_refused() {
         let error = inflate(
-            fast(&body_of(&compact())).as_slice(),
+            fast(&body_of(&compact::<ark_bn254::Bn254>())).as_slice(),
             DEFAULT_MAX_ZKEY_BYTES,
         )
         .expect_err("no header");
@@ -1141,9 +1215,10 @@ mod tests {
     /// The point of using arkworks' encoding: a reader that knows nothing about
     /// this module can take a point payload apart with `deserialize_compressed`,
     /// subgroup check included, and get the same points the raw parser does.
+    #[cfg(feature = "bn254")]
     #[test]
     fn point_payloads_are_arkworks_compressed_points() {
-        let file = compact();
+        let file = compact::<ark_bn254::Bn254>();
         let body = body_of(&file);
         let header = describe(file.as_slice()).expect("header");
         let (_, layout) = zkey_layout(ZKEY).expect("layout");
@@ -1173,6 +1248,7 @@ mod tests {
         assert_eq!(offset, body.len());
     }
 
+    #[cfg(feature = "bn254")]
     #[test]
     fn the_point_at_infinity_survives_in_its_one_spelling() {
         let mut compact = Vec::new();
@@ -1204,9 +1280,8 @@ mod tests {
         assert!(!decode_g2(&stray, &mut [0; G2_RAW]));
     }
 
-    #[test]
-    fn every_truncation_is_refused() {
-        let file = compact();
+    fn every_truncation_is_refused<E: TestCurve + CompactCurve>() {
+        let file = compact::<E>();
         for length in 0..file.len() {
             assert!(
                 inflate(&file[..length], DEFAULT_MAX_ZKEY_BYTES).is_err(),
@@ -1232,9 +1307,10 @@ mod tests {
         assert!(inflate(trailing.as_slice(), DEFAULT_MAX_ZKEY_BYTES).is_err());
     }
 
-    #[test]
-    fn a_changed_payload_byte_fails_the_source_digest_or_the_point_decoder() {
-        let file = compact();
+    fn a_changed_payload_byte_fails_the_source_digest_or_the_point_decoder<
+        E: TestCurve + CompactCurve,
+    >() {
+        let file = compact::<E>();
         let body = body_of(&file);
         let sections = describe(file.as_slice()).expect("header").sections.len();
         let payload = BODY_HEADER_BYTES + SECTION_ENTRY_BYTES * sections;
@@ -1255,10 +1331,9 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_size_limit_applies_before_allocation() {
-        let file = compact();
-        let error = inflate(file.as_slice(), ZKEY.len() as u64 - 1).expect_err("over the limit");
+    fn the_size_limit_applies_before_allocation<E: TestCurve + CompactCurve>() {
+        let file = compact::<E>();
+        let error = inflate(file.as_slice(), E::ZKEY.len() as u64 - 1).expect_err("over the limit");
         assert!(
             matches!(error, CompactZkeyError::TooLarge { .. }),
             "{error}"
@@ -1274,9 +1349,8 @@ mod tests {
 
     /// A section count is refused before it sizes anything, also by `describe`,
     /// which reads the table with no length limit.
-    #[test]
-    fn the_section_count_cannot_size_an_allocation() {
-        let file = compact();
+    fn the_section_count_cannot_size_an_allocation<E: TestCurve + CompactCurve>() {
+        let file = compact::<E>();
         let body = body_of(&file);
         for (count, refused) in [
             (MAX_SECTIONS, false),
@@ -1307,6 +1381,7 @@ mod tests {
         assert!(matches!(error, CompactZkeyError::Lossy(_)), "{error}");
     }
 
+    #[cfg(feature = "bn254")]
     #[test]
     fn zkeys_the_body_cannot_reproduce_are_refused() {
         let mut trailing = ZKEY.to_vec();
@@ -1349,16 +1424,19 @@ mod tests {
 
     /// The loaders must hand back exactly the key the raw file loads to, and must
     /// check the compact file's pin before decoding anything.
-    #[test]
-    fn the_prover_loads_the_same_key_from_either_file() {
-        use crate::{Prover, ProverError};
+    fn the_prover_loads_the_same_key_from_either_file<E: TestCurve + CompactCurve>() {
+        use crate::ProverError;
         use std::io::Cursor;
 
-        let file = compact();
-        let raw = Prover::from_zkey_bytes(ZKEY, &pin(ZKEY)).expect("raw");
-        let loaded = Prover::from_compact_zkey_bytes(&file, &pin(&file)).expect("compact");
-        let streamed = Prover::from_compact_zkey_reader(&mut Cursor::new(&file), &pin(&file))
-            .expect("compact reader");
+        let file = compact::<E>();
+        let raw = crate::Groth16Prover::<E>::from_zkey_bytes(E::ZKEY, &pin(E::ZKEY)).expect("raw");
+        let loaded = crate::Groth16Prover::<E>::from_compact_zkey_bytes(&file, &pin(&file))
+            .expect("compact");
+        let streamed = crate::Groth16Prover::<E>::from_compact_zkey_reader(
+            &mut Cursor::new(&file),
+            &pin(&file),
+        )
+        .expect("compact reader");
         for prover in [&loaded, &streamed] {
             assert_eq!(prover.verifying_key_digest(), raw.verifying_key_digest());
             assert_eq!(prover.num_constraints(), raw.num_constraints());
@@ -1367,32 +1445,29 @@ mod tests {
 
         // The original zkey's digest is not the compact file's pin.
         assert!(matches!(
-            Prover::from_compact_zkey_bytes(&file, &pin(ZKEY)),
+            crate::Groth16Prover::<E>::from_compact_zkey_bytes(&file, &pin(E::ZKEY)),
             Err(ProverError::ZkeyHashMismatch { .. })
         ));
         // A pinned file whose header names a different zkey digest is refused
         // after decoding, before parsing.
         let mut mislabelled = file.clone();
         mislabelled[8] ^= 1;
-        let error = Prover::from_compact_zkey_bytes(&mislabelled, &pin(&mislabelled))
-            .err()
-            .expect("a mislabelled file must not load");
-        let ProverError::ZkeyIo(error) = error else {
-            panic!("expected a zkey I/O error, got {error}");
-        };
+        let error =
+            crate::Groth16Prover::<E>::from_compact_zkey_bytes(&mislabelled, &pin(&mislabelled))
+                .err()
+                .expect("a mislabelled file must not load");
         assert!(matches!(
-            error
-                .get_ref()
-                .and_then(|inner| inner.downcast_ref::<CompactZkeyError>()),
-            Some(CompactZkeyError::SourceDigestMismatch { .. })
+            error,
+            ProverError::InvalidZkey(crate::ZkeyError::CompactZkey(
+                CompactZkeyError::SourceDigestMismatch { .. }
+            ))
         ));
     }
 
     /// Random multi-byte mutations of the body and of the whole file: errors,
     /// never panics, and nothing decodes unless it reproduces the digest it names.
-    #[test]
-    fn mutated_bodies_and_files_fail_cleanly() {
-        let file = compact();
+    fn mutated_bodies_and_files_fail_cleanly<E: TestCurve + CompactCurve>() {
+        let file = compact::<E>();
         let body = body_of(&file);
         let mut state = 0x2545_F491_4F6C_DD1D_u64;
         let mut next = move || {
@@ -1417,7 +1492,7 @@ mod tests {
                 inflate(mutated.as_slice(), 1 << 20)
             };
             if let Ok(zkey) = decoded {
-                assert_eq!(zkey, ZKEY, "round {round}: decoded to a different zkey");
+                assert_eq!(zkey, E::ZKEY, "round {round}: decoded to a different zkey");
             }
         }
     }
@@ -1425,6 +1500,7 @@ mod tests {
     /// The decoder computes `y` itself; it has to agree with arkworks'
     /// `deserialize_compressed_unchecked` on every point, both signs, and on
     /// which inputs are not points at all.
+    #[cfg(feature = "bn254")]
     #[test]
     fn decoded_points_are_arkworks_points() {
         use ark_ec::CurveGroup;
@@ -1480,6 +1556,17 @@ mod tests {
         }
         assert!((300..700).contains(&accepted), "{accepted}");
     }
+
+    for_each_curve!(
+        a_coefficient_section_shorter_than_its_count_is_malformed,
+        the_fixture_round_trips_byte_for_byte,
+        every_truncation_is_refused,
+        a_changed_payload_byte_fails_the_source_digest_or_the_point_decoder,
+        the_size_limit_applies_before_allocation,
+        the_section_count_cannot_size_an_allocation,
+        the_prover_loads_the_same_key_from_either_file,
+        mutated_bodies_and_files_fail_cleanly,
+    );
 }
 
 #[cfg(all(test, feature = "bls12-381"))]

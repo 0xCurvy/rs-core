@@ -1,3 +1,4 @@
+#![cfg(feature = "bn254")]
 #![cfg(any(feature = "zkey-manifest", feature = "sage", feature = "scratch"))]
 #![allow(deprecated)]
 
@@ -13,8 +14,20 @@ const ZKEY: &[u8] = include_bytes!("../testdata/multiplier.zkey");
 #[test]
 fn manifest_reader_loads_without_seek_and_rejects_every_changed_chunk() {
     use curvy_prover::artifacts::manifest::{ArtifactError, ZkeyChunkManifest};
+    // Grow the last section, the unparsed contributions, over several chunks:
+    // those bytes are authenticated too.
     let mut bytes = ZKEY.to_vec();
-    bytes.resize(3 * 65536 + 7, 0); // Also authenticate bytes outside parsed sections.
+    let mut section = 12;
+    let length_at = loop {
+        let length = u64::from_le_bytes(bytes[section + 4..section + 12].try_into().unwrap());
+        if section + 12 + length as usize == bytes.len() {
+            break section + 4;
+        }
+        section += 12 + length as usize;
+    };
+    bytes.resize(3 * 65536 + 7, 0);
+    let length = (bytes.len() - length_at - 8) as u64;
+    bytes[length_at..length_at + 8].copy_from_slice(&length.to_le_bytes());
     let (encoded, pin) = ZkeyChunkManifest::generate(&mut bytes.as_slice(), 65536).unwrap();
     let manifest = ZkeyChunkManifest::from_bytes(&encoded, &pin, &digest(&bytes)).unwrap();
     let baseline = Prover::from_zkey_bytes(ZKEY, &digest(ZKEY)).unwrap();

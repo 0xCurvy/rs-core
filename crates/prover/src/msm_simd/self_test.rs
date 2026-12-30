@@ -19,6 +19,7 @@ use ark_ec::{CurveGroup, PrimeGroup, VariableBaseMSM};
 use ark_ff::{AdditiveGroup, BigInt, BigInteger, Field, One, PrimeField, UniformRand, Zero};
 use ark_std::rand::{Rng, SeedableRng, rngs::StdRng};
 
+#[cfg(feature = "bn254")]
 use super::bn254::{Bn254Fq, Fq2Simd9, U29x9};
 use super::field::PocField;
 use super::fq2::Fq2Simd;
@@ -201,7 +202,7 @@ where
             let expected = Projective::<C>::msm_bigint(bases, scalars);
             let got: Projective<C> = crate::msm::msm_bigint(bases, scalars);
             assert_eq!(got, expected, "split MSM, size={size}");
-            for len in [0, 1, 3, 513, size] {
+            for len in [0, 1, 3, 513, size].map(|len: usize| len.min(size)) {
                 let ones_only: Vec<BigInt<4>> = scalars[..len]
                     .iter()
                     .map(|s| {
@@ -235,21 +236,30 @@ where
 {
     let g1 = cases::<C1, F1, SimdApply<F1>>(rng, size);
     let g2 = cases::<C2, F2, SimdApply<F2>>(rng, size.div_ceil(2));
-    let split = split_cases::<C1>(rng, 4_200) + split_cases::<C2>(rng, 4_200);
+    // Sizes around the zero/one split's threshold, and the empty and unit MSMs.
+    let mut split = split_cases::<C1>(rng, 4_200) + split_cases::<C2>(rng, 4_200);
+    for size in [0, 1, 4_095, 4_096, 4_097] {
+        split += split_cases::<C1>(rng, size);
+    }
     g1 + g2 + split
 }
 
 /// Returns the number of MSMs compared; panics on the first mismatch.
 pub(crate) fn self_test(size: usize, seed: u64) -> u32 {
     let mut rng = StdRng::seed_from_u64(seed);
-    let n = curve_suite::<ark_bn254::g1::Config, U29x9, ark_bn254::g2::Config, Fq2Simd9>(
-        &mut rng, size,
-    );
-    #[cfg(feature = "bls12-381")]
-    let n =
-        n + curve_suite::<ark_bls12_381::g1::Config, U29x14, ark_bls12_381::g2::Config, Fq2Simd14>(
+    let mut n = 0;
+    #[cfg(feature = "bn254")]
+    {
+        n += curve_suite::<ark_bn254::g1::Config, U29x9, ark_bn254::g2::Config, Fq2Simd9>(
             &mut rng, size,
         );
+    }
+    #[cfg(feature = "bls12-381")]
+    {
+        n += curve_suite::<ark_bls12_381::g1::Config, U29x14, ark_bls12_381::g2::Config, Fq2Simd14>(
+            &mut rng, size,
+        );
+    }
     n
 }
 
@@ -308,9 +318,15 @@ fn expect<T: PartialEq + core::fmt::Debug>(got: T, want: T, what: &str) -> Resul
 /// operation (`mul4`, `sqr4`, `add4`, `sub4`, `zero_lanes`, `select`) lane by
 /// lane. Returns the number of operations compared.
 pub(crate) fn field_stress(seed: u64, rounds: usize) -> Result<u32, String> {
-    let n = field_stress_for::<9, Bn254Fq>("BN254", seed, rounds)?;
+    let mut n = 0;
+    #[cfg(feature = "bn254")]
+    {
+        n += field_stress_for::<9, Bn254Fq>("BN254", seed, rounds)?;
+    }
     #[cfg(feature = "bls12-381")]
-    let n = n + field_stress_for::<14, Bls12381Fq>("BLS12-381", seed, rounds)?;
+    {
+        n += field_stress_for::<14, Bls12381Fq>("BLS12-381", seed, rounds)?;
+    }
     Ok(n)
 }
 
@@ -520,22 +536,22 @@ fn repeated_digit<S: Scalar>(digit: u64, width: usize) -> BigInt<4> {
 /// heavy, all equal, complementary, edge and carry-chain scalars). Returns the
 /// number of MSMs compared.
 pub(crate) fn msm_stress(seed: u64, max_size: usize) -> Result<u32, String> {
-    use ark_bn254::{g1, g2};
     let mut rng = StdRng::seed_from_u64(seed);
-    #[cfg(feature = "bls12-381")]
-    let choice = rng.gen_range(0..4);
-    #[cfg(not(feature = "bls12-381"))]
-    let choice = u32::from(!rng.gen_bool(0.5));
+    // Groups 0 and 1 are BN254's, 2 and 3 BLS12-381's.
+    let first = if cfg!(feature = "bn254") { 0 } else { 2 };
+    let end = if cfg!(feature = "bls12-381") { 4 } else { 2 };
+    let choice = rng.gen_range(first..end);
     let (g2_size, size) = (max_size.div_ceil(2).max(1), max_size.max(1));
     match choice {
-        0 => msm_case::<g1::Config>(&mut rng, size, seed),
-        1 => msm_case::<g2::Config>(&mut rng, g2_size, seed),
+        #[cfg(feature = "bn254")]
+        0 => msm_case::<ark_bn254::g1::Config>(&mut rng, size, seed),
+        #[cfg(feature = "bn254")]
+        1 => msm_case::<ark_bn254::g2::Config>(&mut rng, g2_size, seed),
         #[cfg(feature = "bls12-381")]
         2 => msm_case::<ark_bls12_381::g1::Config>(&mut rng, size, seed),
         #[cfg(feature = "bls12-381")]
-        _ => msm_case::<ark_bls12_381::g2::Config>(&mut rng, g2_size, seed),
-        #[cfg(not(feature = "bls12-381"))]
-        _ => unreachable!(),
+        3 => msm_case::<ark_bls12_381::g2::Config>(&mut rng, g2_size, seed),
+        _ => unreachable!("the range holds the built curves"),
     }
 }
 
@@ -673,7 +689,9 @@ where
 /// [`Self::simd`] and [`Self::ark`] alternately in one process; the ratio is
 /// independent of the machine's speed.
 pub(crate) enum MsmBench {
+    #[cfg(feature = "bn254")]
     Bn254G1(BenchInput<ark_bn254::g1::Config>, usize),
+    #[cfg(feature = "bn254")]
     Bn254G2(BenchInput<ark_bn254::g2::Config>, usize),
     #[cfg(feature = "bls12-381")]
     BlsG1(BenchInput<ark_bls12_381::g1::Config>, usize),
@@ -706,7 +724,9 @@ impl MsmBench {
             }};
         }
         Ok(match curve {
+            #[cfg(feature = "bn254")]
             1 => input!(Bn254G1, ark_bn254::g1::Config),
+            #[cfg(feature = "bn254")]
             2 => input!(Bn254G2, ark_bn254::g2::Config),
             #[cfg(feature = "bls12-381")]
             3 => input!(BlsG1, ark_bls12_381::g1::Config),
@@ -725,6 +745,7 @@ impl MsmBench {
 
     pub(crate) fn width(&self) -> usize {
         match self {
+            #[cfg(feature = "bn254")]
             MsmBench::Bn254G1(_, w) | MsmBench::Bn254G2(_, w) => *w,
             #[cfg(feature = "bls12-381")]
             MsmBench::BlsG1(_, w) | MsmBench::BlsG2(_, w) => *w,
@@ -734,7 +755,9 @@ impl MsmBench {
     /// The SIMD kernel through the production entry; a checksum of the sum.
     pub(crate) fn simd(&self) -> u32 {
         match self {
+            #[cfg(feature = "bn254")]
             MsmBench::Bn254G1(input, w) => input.simd(*w),
+            #[cfg(feature = "bn254")]
             MsmBench::Bn254G2(input, w) => input.simd(*w),
             #[cfg(feature = "bls12-381")]
             MsmBench::BlsG1(input, w) => input.simd(*w),
@@ -746,7 +769,9 @@ impl MsmBench {
     /// The arkworks batch-affine path; a checksum of the sum.
     pub(crate) fn ark(&self) -> u32 {
         match self {
+            #[cfg(feature = "bn254")]
             MsmBench::Bn254G1(input, w) => input.ark(*w),
+            #[cfg(feature = "bn254")]
             MsmBench::Bn254G2(input, w) => input.ark(*w),
             #[cfg(feature = "bls12-381")]
             MsmBench::BlsG1(input, w) => input.ark(*w),
@@ -758,7 +783,9 @@ impl MsmBench {
     /// Both paths against arkworks' `VariableBaseMSM`.
     pub(crate) fn check(&self) -> Result<(), String> {
         let ok = match self {
+            #[cfg(feature = "bn254")]
             MsmBench::Bn254G1(input, w) => input.check(*w),
+            #[cfg(feature = "bn254")]
             MsmBench::Bn254G2(input, w) => input.check(*w),
             #[cfg(feature = "bls12-381")]
             MsmBench::BlsG1(input, w) => input.check(*w),

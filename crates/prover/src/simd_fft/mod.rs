@@ -24,8 +24,10 @@
 
 #[cfg(feature = "bls12-381")]
 mod bls12_381;
+#[cfg(feature = "bn254")]
 mod bn254;
 mod fr29;
+#[cfg(feature = "bn254")]
 #[rustfmt::skip]
 #[allow(unused_mut, unused_assignments, clippy::all)]
 mod gen_u29;
@@ -43,11 +45,13 @@ use core::any::{Any, TypeId};
 
 #[cfg(feature = "bls12-381")]
 use bls12_381::Bls12381Fr;
+#[cfg(feature = "bn254")]
 use bn254::Bn254Fr;
 
 /// `ifft`, `distribute_powers(g)`, `fft` over one domain, fused: the n^-1 of
 /// the inverse transform is folded into the coset scaling.
 pub(crate) enum WitnessStep {
+    #[cfg(feature = "bn254")]
     Bn254(ntt::Step<Bn254Fr>),
     #[cfg(feature = "bls12-381")]
     Bls12381(ntt::Step<Bls12381Fr>),
@@ -71,6 +75,7 @@ impl WitnessStep {
         {
             return None;
         }
+        #[cfg(feature = "bn254")]
         if TypeId::of::<F>() == TypeId::of::<ark_bn254::Fr>() {
             return Some(WitnessStep::Bn254(step::<Bn254Fr, F, D>(domain, g, leaf)));
         }
@@ -87,6 +92,7 @@ impl WitnessStep {
     /// under `parallel`.
     pub(crate) fn apply3<F: 'static>(&self, a: &mut Vec<F>, b: &mut Vec<F>, c: &mut Vec<F>) {
         match self {
+            #[cfg(feature = "bn254")]
             WitnessStep::Bn254(step) => {
                 for v in [a, b, c] {
                     step.apply(fr_vec::<ark_bn254::Fr, F>(v));

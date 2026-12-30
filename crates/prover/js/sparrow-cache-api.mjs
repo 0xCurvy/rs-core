@@ -9,6 +9,9 @@
 // constructed prover and serves either class. `loadOrCompileStreamingProver`
 // takes the curve (`"bn254"`, the default, or `"bls12-381"`) and constructs
 // that curve's class.
+//
+// Every `inputJson` is a string or its UTF-8 bytes in a Uint8Array, and reaches
+// the prover unchanged.
 
 const SAGE_CACHE_LAYOUT_VERSION = 1;
 const SAGE_CACHE_PREFIX = "/__curvy_derived/sage/";
@@ -27,14 +30,16 @@ export const STREAMING_PROVER_CLASSES = Object.freeze({
 
 /**
  * Ceilings for artifacts this adapter reads into memory. They mirror the Rust
- * limits (`curvy_witness::Limits` graph and input JSON bytes for the client and
- * batch profiles) so an oversized response is rejected while it streams rather
+ * limits (`curvy_witness::Limits` graph, SAGE program and input JSON bytes for
+ * the client and batch profiles) so an oversized response is rejected while it streams rather
  * than after it has been buffered. A chunk manifest is 60 bytes plus 32 per
  * chunk; 4 MiB covers an 8 GiB zkey at the smallest 64 KiB chunk size.
  */
 export const ARTIFACT_BYTE_LIMITS = Object.freeze({
   clientGraph: 64 * MIB,
   batchGraph: 96 * MIB,
+  clientSageProgram: 64 * MIB,
+  batchSageProgram: 256 * MIB,
   manifest: 4 * MIB,
   inputJson: 16 * MIB,
 });
@@ -84,6 +89,7 @@ export async function authenticatedCachedArtifact(
   { maxBytes = DEFAULT_ARTIFACT_MAX_BYTES, expectedSha256 = null, onStatus = () => {} } = {},
 ) {
   const limit = byteLimit(maxBytes);
+  const pin = expectedSha256 == null ? null : normalizeSha256(expectedSha256, "artifact SHA-256");
   const request = new Request(url);
   const cached = await cache.match(request);
   if (cached) {
@@ -94,7 +100,7 @@ export async function authenticatedCachedArtifact(
     } catch (error) {
       // Cached bytes with the pinned digest are the bytes a refetch returns:
       // the error stands and the entry stays.
-      if (bytes && expectedSha256 && (await sha256Hex(bytes)) === expectedSha256) throw error;
+      if (bytes && pin && (await sha256Hex(bytes)) === pin) throw error;
       onStatus(`Cached artifact was rejected; refetching (${errorMessage(error)}): ${url}`);
       await cache.delete(request);
     }
@@ -130,14 +136,17 @@ export async function authenticatedCachedArtifact(
  */
 async function boundedBytes(response, maxBytes, label) {
   const declared = response.headers.get("content-length");
+  // A declared length sizes the buffer only up to 4 MiB: it is the sender's claim.
   let capacity = Math.min(maxBytes, 64 * 1024);
+  let expected = maxBytes;
   if (declared !== null && /^\d+$/.test(declared.trim())) {
     const length = Number(declared);
     if (length > maxBytes) {
       await response.body?.cancel().catch(() => {});
       throw new Error(`artifact declares ${length} bytes, above the ${maxBytes}-byte limit: ${label}`);
     }
-    capacity = length;
+    capacity = Math.min(length, 4 * MIB);
+    expected = length;
   }
   if (!response.body) return new Uint8Array();
 
@@ -152,8 +161,9 @@ async function boundedBytes(response, maxBytes, label) {
         throw new Error(`artifact exceeds the ${maxBytes}-byte limit: ${label}`);
       }
       if (length + value.byteLength > buffer.byteLength) {
+        const needed = length + value.byteLength;
         const grown = new Uint8Array(
-          Math.min(maxBytes, Math.max(length + value.byteLength, buffer.byteLength * 2)),
+          Math.max(needed, Math.min(expected, buffer.byteLength * 2)),
         );
         grown.set(buffer.subarray(0, length));
         buffer = grown;
@@ -231,9 +241,13 @@ export async function loadOrCompileStreamingProver({
       metadata.compilerVersion === compilerVersion &&
       metadata.profile === profile
     ) {
-      const program = new Uint8Array(await cached.arrayBuffer());
-      const actualHash = await sha256Hex(program);
-      if (metadata.bytes === program.byteLength && metadata.programHash === actualHash && actualHash === trustedProgramHash) {
+      const limit = batchProfile
+        ? ARTIFACT_BYTE_LIMITS.batchSageProgram
+        : ARTIFACT_BYTE_LIMITS.clientSageProgram;
+      // An oversized or unreadable entry is recompiled like a corrupted one.
+      const program = await boundedBytes(cached, limit, request.url).catch(() => null);
+      const actualHash = program && (await sha256Hex(program));
+      if (program && metadata.bytes === program.byteLength && metadata.programHash === actualHash && actualHash === trustedProgramHash) {
         try {
           const prover = constructCompiledProver({
             proverClass,
@@ -467,9 +481,7 @@ function errorMessage(error) {
 // authorizes these fixed-size chunk hashes for the following parse pass.
 const authenticatedResponses = new WeakMap();
 const AUTH_CHUNK_BYTES = 64 * 1024;
-async function* fixedChunks(response) {
-  requireBody(response);
-  const reader = response.body.getReader();
+async function* fixedChunks(reader) {
   let buffer = new Uint8Array(AUTH_CHUNK_BYTES);
   let filled = 0;
   try {
@@ -513,7 +525,7 @@ export async function authenticateResponse(prover, response, observe = () => {})
   requireBody(response);
   prover.resetZkeyAuthentication();
   const hashes = [];
-  for await (const chunk of fixedChunks(response)) {
+  for await (const chunk of fixedChunks(response.body.getReader())) {
     hashes.push(await sha256Hex(chunk));
     prover.authenticateZkeyChunk(chunk);
     observe();
@@ -531,8 +543,8 @@ function authenticatedChunkHashes(prover) {
   return recorded.hashes;
 }
 
-function checkedResponse(hashes, response) {
-  const chunks = fixedChunks(response);
+function checkedResponse(hashes, reader) {
+  const chunks = fixedChunks(reader);
   let index = 0;
   return new Response(new ReadableStream({
     async pull(controller) {
@@ -570,9 +582,15 @@ export async function proveResponse(
   // Check every JavaScript-side precondition before a one-shot begin can
   // release the SAGE graph.
   const hashes = authenticatedChunkHashes(prover);
-  if (oneShot) prover.beginOneShotProof(inputJson);
-  else prover.beginProof(inputJson);
-  const stream = new ExactStreamReader(checkedResponse(hashes, response).body.getReader());
+  const source = response.body.getReader();
+  try {
+    if (oneShot) prover.beginOneShotProof(inputJson);
+    else prover.beginProof(inputJson);
+  } catch (error) {
+    source.releaseLock();
+    throw error;
+  }
+  const stream = new ExactStreamReader(checkedResponse(hashes, source).body.getReader());
   try {
     const fileHeader = await stream.readExact(12);
     prover.beginZkey(fileHeader);
@@ -642,8 +660,14 @@ export async function proveManifestResponse(
   observe = () => {},
 ) {
   requireBody(response);
-  prover.beginOneShotManifestProof(inputJson, manifestBytes, expectedManifestSha256);
-  const stream = new ExactStreamReader(response.body.getReader());
+  const reader = response.body.getReader();
+  try {
+    prover.beginOneShotManifestProof(inputJson, manifestBytes, expectedManifestSha256);
+  } catch (error) {
+    reader.releaseLock();
+    throw error;
+  }
+  const stream = new ExactStreamReader(reader);
   try {
     const { chunkBytes, zkeyBytes } = manifestLayout(manifestBytes);
     let remaining = zkeyBytes;
@@ -765,8 +789,12 @@ function abortQuietly(prover) {
   }
 }
 
+// Fails before a proof begins: a one-shot begin releases the SAGE graph.
 function requireBody(response) {
   if (!response?.body) throw new Error("artifact Response has no readable body");
+  if (response.bodyUsed || response.body.locked) {
+    throw new Error("artifact Response body is already read or locked");
+  }
 }
 
 function manifestLayout(bytes) {

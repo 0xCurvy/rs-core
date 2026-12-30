@@ -44,9 +44,9 @@ The files below are derived from `fixture.circom`, `fixture.zkey` and
 | `fixture.czkey` | `fixture.zkey` as a compact zkey, zstd level 19 | `f7fbfe2435c6a05055d87c36937cec384fc0597d86167abc4c530728d1affadd` |
 | `fixture.manifest` | chunk manifest of `fixture.zkey`, 64 KiB chunks | `ad93ae8d6f3c3f465cc2f9a5c0331295e25f9f34519058989c7f02ecfd904b05` |
 
-The graph comes from `curvy-signet-ir-builder` run with `--prime bls12381`
-(the builder pinned by `crates/signet/scripts/ir-builder.pin` compiles for bn128
-only) and `signet export --field bls12-381`. The builder compiles the circuit
+The graph comes from `curvy-signet-ir-builder` (pinned by
+`crates/signet/scripts/ir-builder.pin`) run with `--prime bls12381` and
+`signet export --field bls12-381`. The builder compiles the circuit
 in-process and refuses to write the graph unless its R1CS equals circom's (SHA-256
 `91af21129c779c69d32db9145862fd33fee0523763e9ad49d766940a85e6c91a`);
 `signet validate` then compares the graph's witness for `{"x":"3","y":"11"}` with

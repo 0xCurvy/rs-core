@@ -34,9 +34,11 @@ use ark_ff::BigInt;
 
 #[cfg(feature = "bls12-381")]
 mod bls12_381;
+#[cfg(feature = "bn254")]
 mod bn254;
 mod field;
 mod fq2;
+#[cfg(feature = "bn254")]
 #[rustfmt::skip]
 mod gen_u29;
 #[cfg(feature = "bls12-381")]
@@ -54,6 +56,7 @@ pub(crate) mod self_test;
 #[cfg(feature = "sparrow")]
 mod sparrow;
 
+#[cfg(feature = "bn254")]
 use bn254::{Fq2Simd9, U29x9};
 use kernel::Stats;
 use lanes::Lanes4;
@@ -61,7 +64,7 @@ use simd_msm::SimdApply;
 
 #[cfg(all(feature = "sparrow", feature = "bls12-381"))]
 pub(crate) use sparrow::{SparrowBlsG1, SparrowBlsG2};
-#[cfg(feature = "sparrow")]
+#[cfg(all(feature = "bn254", feature = "sparrow"))]
 pub(crate) use sparrow::{SparrowG1, SparrowG2};
 
 /// Run the SIMD kernel when `V` is a G1 or G2 group of BN254 or (with
@@ -77,11 +80,13 @@ where
 {
     let size = bases.len().min(scalars.len());
     let (bases, scalars) = (&bases[..size], &scalars[..size]);
+    #[cfg(feature = "bn254")]
     if TypeId::of::<V>() == TypeId::of::<Projective<ark_bn254::g1::Config>>() {
         return Some(msm_with::<V, ark_bn254::g1::Config, U29x9>(
             bases, scalars, width, batch,
         ));
     }
+    #[cfg(feature = "bn254")]
     if TypeId::of::<V>() == TypeId::of::<Projective<ark_bn254::g2::Config>>() {
         return Some(msm_with::<V, ark_bn254::g2::Config, Fq2Simd9>(
             bases, scalars, width, batch,
@@ -139,9 +144,11 @@ pub(crate) fn try_sum<V>(bases: &[V::MulBase], scalars: &[BigInt<4>]) -> Option<
 where
     V: VariableBaseMSM,
 {
+    #[cfg(feature = "bn254")]
     if TypeId::of::<V>() == TypeId::of::<Projective<ark_bn254::g1::Config>>() {
         return Some(sum_with::<V, ark_bn254::g1::Config, U29x9>(bases, scalars));
     }
+    #[cfg(feature = "bn254")]
     if TypeId::of::<V>() == TypeId::of::<Projective<ark_bn254::g2::Config>>() {
         return Some(sum_with::<V, ark_bn254::g2::Config, Fq2Simd9>(
             bases, scalars,

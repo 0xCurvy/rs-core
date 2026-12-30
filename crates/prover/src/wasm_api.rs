@@ -1,10 +1,15 @@
+use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
 use zeroize::Zeroizing;
 
-#[cfg(any(feature = "bls12-381", feature = "sparrow"))]
 mod args;
+mod errors;
 #[cfg(feature = "sparrow")]
 mod streaming;
+
+#[cfg(feature = "bn254")]
+use args::{BoolParam, BytesParam, InputParam, StringParam, byte_inputs, strings};
+use errors::Failure;
 
 /// Development only (`wasm-simd-selftest`): keep the message of the last
 /// panic, which the trap of a failed assertion otherwise loses, for
@@ -184,6 +189,7 @@ pub fn bench_sha256(bytes: u32, rounds: u32) -> Result<u32, JsError> {
     crate::sparrow::phase_bench::sha256(bytes as usize, rounds as usize).map_err(js_error)
 }
 
+#[cfg(feature = "bn254")]
 /// @deprecated BN254 is removed in a future release; use `benchBls12381FieldArithmetic`
 #[cfg(feature = "bench")]
 #[deprecated(note = "BN254 is removed in a future release; use `benchBls12381FieldArithmetic`")]
@@ -192,6 +198,7 @@ pub fn bench_field_arithmetic(iterations: u32) -> Result<u32, JsError> {
     crate::sparrow::phase_bench::field_multiplication(iterations as usize).map_err(js_error)
 }
 
+#[cfg(feature = "bn254")]
 /// @deprecated BN254 is removed in a future release; use `benchBls12381Fft`
 #[cfg(feature = "bench")]
 #[deprecated(note = "BN254 is removed in a future release; use `benchBls12381Fft`")]
@@ -200,6 +207,7 @@ pub fn bench_fft(log_size: u32, rounds: u32) -> Result<u32, JsError> {
     crate::sparrow::phase_bench::fft(log_size, rounds as usize).map_err(js_error)
 }
 
+#[cfg(feature = "bn254")]
 /// @deprecated BN254 is removed in a future release; use `benchBls12381G1Msm`
 #[cfg(feature = "bench")]
 #[deprecated(note = "BN254 is removed in a future release; use `benchBls12381G1Msm`")]
@@ -208,6 +216,7 @@ pub fn bench_g1_msm(log_size: u32, window_bits: u32) -> Result<u32, JsError> {
     crate::sparrow::phase_bench::g1_msm(log_size, window_bits as usize).map_err(js_error)
 }
 
+#[cfg(feature = "bn254")]
 /// @deprecated BN254 is removed in a future release; use `benchBls12381G2Msm`
 #[cfg(feature = "bench")]
 #[deprecated(note = "BN254 is removed in a future release; use `benchBls12381G2Msm`")]
@@ -228,11 +237,13 @@ pub fn take_phase_timings() -> String {
     format!("[{}]", spans.join(","))
 }
 
+#[cfg(feature = "bn254")]
 /// @deprecated BN254 is removed in a future release; use `WasmBls12381WitnessGraph`
 #[deprecated(note = "BN254 is removed in a future release; use `WasmBls12381WitnessGraph`")]
 #[wasm_bindgen]
 pub struct WasmWitnessGraph(curvy_witness::WitnessGraph);
 
+#[cfg(feature = "bn254")]
 #[wasm_bindgen]
 impl WasmWitnessGraph {
     /// Authenticate and decode a witness graph without loading a proving key.
@@ -242,22 +253,19 @@ impl WasmWitnessGraph {
     /// through the same `curvy-witness` implementation.
     #[wasm_bindgen(constructor)]
     pub fn new(
-        witness_graph: &[u8],
-        expected_graph_sha256: &str,
-        batch_profile: bool,
-    ) -> Result<WasmWitnessGraph, JsError> {
-        let limits = if batch_profile {
-            curvy_witness::Limits::batch_prover()
-        } else {
-            curvy_witness::Limits::client()
-        };
+        witness_graph: &BytesParam,
+        expected_graph_sha256: &StringParam,
+        batch_profile: &BoolParam,
+    ) -> Result<WasmWitnessGraph, JsValue> {
+        byte_inputs!(witness_graph);
+        strings!(expected_graph_sha256);
         curvy_witness::WitnessGraph::from_bytes_with_limits(
-            witness_graph,
-            expected_graph_sha256,
-            limits,
+            &witness_graph,
+            &expected_graph_sha256,
+            limits(batch_profile.bool("batch_profile")?),
         )
         .map(WasmWitnessGraph)
-        .map_err(|error| JsError::new(&error.to_string()))
+        .map_err(|error| Failure::from(error).into())
     }
 
     #[wasm_bindgen(getter, js_name = assignmentSize)]
@@ -266,31 +274,150 @@ impl WasmWitnessGraph {
     }
 
     /// Return the complete assignment as decimal strings.
-    pub fn calculate(&self, input_json: String) -> Result<String, JsError> {
-        let input_json = Zeroizing::new(input_json);
-        self.0
-            .calculate_json(&input_json)
-            .map(|assignment| crate::publics_to_json(&assignment))
-            .map_err(|error| JsError::new(&error.to_string()))
+    pub fn calculate(&self, input_json: &InputParam) -> Result<StringValue, JsValue> {
+        let assignment = evaluate(&self.0, &input_json.text()?)?;
+        Ok(decimal_array(&assignment))
     }
 
     /// Return the complete assignment as concatenated canonical 32-byte
     /// big-endian field elements, without decimal or JSON conversion.
     #[wasm_bindgen(js_name = calculatePacked)]
-    pub fn calculate_packed(&self, input_json: String) -> Result<Vec<u8>, JsError> {
-        let input_json = Zeroizing::new(input_json);
-        self.0
-            .calculate_json(&input_json)
-            .map(|assignment| crate::assignment_to_packed_be(&assignment))
-            .map_err(|error| JsError::new(&error.to_string()))
+    pub fn calculate_packed(&self, input_json: &InputParam) -> Result<js_sys::Uint8Array, JsValue> {
+        let assignment = evaluate(&self.0, &input_json.text()?)?;
+        Ok(packed_array(&assignment))
     }
 }
 
+#[wasm_bindgen]
+extern "C" {
+    /// A string returned to JavaScript without a copy that the glue frees.
+    #[wasm_bindgen(typescript_type = "string")]
+    pub type StringValue;
+}
+
+fn limits(batch_profile: bool) -> curvy_witness::Limits {
+    if batch_profile {
+        curvy_witness::Limits::batch_prover()
+    } else {
+        curvy_witness::Limits::client()
+    }
+}
+
+fn evaluate<F: curvy_witness::GraphField>(
+    graph: &curvy_witness::FieldGraph<F>,
+    input_json: &str,
+) -> Result<Zeroizing<Vec<F>>, Failure> {
+    Ok(Zeroizing::new(graph.calculate_json(input_json)?))
+}
+
+/// [`crate::publics_to_json`] for a secret assignment: the text is built in one
+/// wiped buffer, with no heap copy of any value.
+fn decimal_json<F: ark_ff::PrimeField<BigInt = ark_ff::BigInt<4>>>(
+    assignment: &[F],
+) -> Zeroizing<String> {
+    const CHUNK: u128 = 10_000_000_000_000_000_000;
+    // A scalar has at most 77 digits, plus two quotes and a comma.
+    let mut json = Zeroizing::new(String::with_capacity(assignment.len() * 80 + 2));
+    json.push('[');
+    for (index, value) in assignment.iter().enumerate() {
+        let mut limbs = value.into_bigint().0;
+        let mut digits = Zeroizing::new([b'0'; 96]);
+        let mut start = digits.len();
+        loop {
+            let mut remainder = 0_u128;
+            for limb in limbs.iter_mut().rev() {
+                let current = (remainder << 64) | u128::from(*limb);
+                *limb = (current / CHUNK) as u64;
+                remainder = current % CHUNK;
+            }
+            let mut chunk = remainder as u64;
+            let last = limbs == [0; 4];
+            for _ in 0..19 {
+                start -= 1;
+                digits[start] = b'0' + (chunk % 10) as u8;
+                chunk /= 10;
+                if last && chunk == 0 {
+                    break;
+                }
+            }
+            if last {
+                break;
+            }
+        }
+        if index != 0 {
+            json.push(',');
+        }
+        json.push('"');
+        for &digit in &digits[start..] {
+            json.push(char::from(digit));
+        }
+        json.push('"');
+    }
+    json.push(']');
+    json
+}
+
+fn decimal_array<F: ark_ff::PrimeField<BigInt = ark_ff::BigInt<4>>>(
+    assignment: &[F],
+) -> StringValue {
+    JsValue::from_str(&decimal_json(assignment)).unchecked_into()
+}
+
+/// The packed assignment, copied into a JavaScript array so that no buffer of
+/// it stays in the module's memory.
+fn packed_array<F: ark_ff::PrimeField<BigInt = ark_ff::BigInt<4>>>(
+    assignment: &[F],
+) -> js_sys::Uint8Array {
+    let packed = Zeroizing::new(crate::assignment_to_packed_be(assignment));
+    js_sys::Uint8Array::from(packed.as_slice())
+}
+
+#[cfg(feature = "bn254")]
 /// @deprecated BN254 is removed in a future release; use `WasmBls12381ResidentProver`
 #[deprecated(note = "BN254 is removed in a future release; use `WasmBls12381ResidentProver`")]
 #[wasm_bindgen]
 pub struct WasmResidentProver(crate::ResidentProver);
 
+/// Load a resident prover from a zkey or compact zkey and a witness graph.
+fn resident<E: crate::CircomCurve>(
+    zkey: &[u8],
+    expected_zkey_sha256: &str,
+    witness_graph: &[u8],
+    expected_graph_sha256: &str,
+) -> Result<crate::ResidentGroth16Prover<E>, Failure> {
+    #[cfg(feature = "compact-zkey")]
+    let prover = if crate::compact_zkey::is_compact(zkey) {
+        crate::ResidentGroth16Prover::<E>::from_compact_artifacts(
+            zkey,
+            expected_zkey_sha256,
+            witness_graph,
+            expected_graph_sha256,
+        )
+    } else {
+        crate::ResidentGroth16Prover::<E>::from_artifacts(
+            zkey,
+            expected_zkey_sha256,
+            witness_graph,
+            expected_graph_sha256,
+        )
+    };
+    #[cfg(not(feature = "compact-zkey"))]
+    let prover = crate::ResidentGroth16Prover::<E>::from_artifacts(
+        zkey,
+        expected_zkey_sha256,
+        witness_graph,
+        expected_graph_sha256,
+    );
+    prover.map_err(|error| match error {
+        // The graph and the key are of different circuits.
+        crate::ProverError::AssignmentLength { .. } => {
+            Failure::new("invalid-graph", error.to_string())
+        }
+        error => error.into(),
+    })
+}
+
+#[cfg(feature = "bn254")]
 #[wasm_bindgen]
 impl WasmResidentProver {
     /// Authenticate and load a proving key and a witness graph.
@@ -301,30 +428,20 @@ impl WasmResidentProver {
     /// before anything is decoded.
     #[wasm_bindgen(constructor)]
     pub fn new(
-        zkey: &[u8],
-        expected_zkey_sha256: &str,
-        witness_graph: &[u8],
-        expected_graph_sha256: &str,
-    ) -> Result<WasmResidentProver, JsError> {
-        #[cfg(feature = "compact-zkey")]
-        if crate::compact_zkey::is_compact(zkey) {
-            return crate::ResidentProver::from_compact_artifacts(
-                zkey,
-                expected_zkey_sha256,
-                witness_graph,
-                expected_graph_sha256,
-            )
-            .map(WasmResidentProver)
-            .map_err(|error| JsError::new(&error.to_string()));
-        }
-        crate::ResidentProver::from_artifacts(
-            zkey,
-            expected_zkey_sha256,
-            witness_graph,
-            expected_graph_sha256,
+        zkey: &BytesParam,
+        expected_zkey_sha256: &StringParam,
+        witness_graph: &BytesParam,
+        expected_graph_sha256: &StringParam,
+    ) -> Result<WasmResidentProver, JsValue> {
+        byte_inputs!(zkey, witness_graph);
+        strings!(expected_zkey_sha256, expected_graph_sha256);
+        Ok(resident(
+            &zkey,
+            &expected_zkey_sha256,
+            &witness_graph,
+            &expected_graph_sha256,
         )
-        .map(WasmResidentProver)
-        .map_err(|error| JsError::new(&error.to_string()))
+        .map(WasmResidentProver)?)
     }
 
     #[wasm_bindgen(getter, js_name = numConstraints)]
@@ -348,22 +465,23 @@ impl WasmResidentProver {
     }
 
     /// SHA-256 of the loaded key's verifying key. Compare it against the
-    /// deployed verifier before submitting proofs.
+    /// deployed verifier before submitting proofs. It covers no proving point,
+    /// so the zkey pin must still come from a trusted source.
     #[wasm_bindgen(getter, js_name = verifyingKeyDigest)]
     pub fn verifying_key_digest(&self) -> String {
         self.0.verifying_key_digest()
     }
 
     /// Calculate, prove, and self-verify directly from circuit input JSON.
-    pub fn prove(&self, input_json: String) -> Result<String, JsError> {
-        let input_json = Zeroizing::new(input_json);
+    pub fn prove(&self, input_json: &InputParam) -> Result<String, JsValue> {
         self.0
-            .prove_json(&input_json)
+            .prove_json(&input_json.text()?)
             .map(bundle_json)
-            .map_err(|error| JsError::new(&error.to_string()))
+            .map_err(|error| Failure::from(error).into())
     }
 }
 
+#[cfg(feature = "bn254")]
 #[cfg(feature = "sparrow")]
 streaming::streaming_class! {
     "The BN254 SPARROW streaming prover."
@@ -378,18 +496,22 @@ fn js_error(error: impl std::fmt::Display) -> JsError {
     JsError::new(&error.to_string())
 }
 
+#[cfg(feature = "bn254")]
 /// @deprecated BN254 is removed in a future release; use `WasmBls12381Prover`
 #[deprecated(note = "BN254 is removed in a future release; use `WasmBls12381Prover`")]
 #[wasm_bindgen]
 pub struct WasmProver(crate::Prover);
 
+#[cfg(feature = "bn254")]
 #[wasm_bindgen]
 impl WasmProver {
     #[wasm_bindgen(constructor)]
-    pub fn new(zkey: &[u8], expected_sha256: &str) -> Result<WasmProver, JsError> {
-        crate::Prover::from_zkey_bytes(zkey, expected_sha256)
+    pub fn new(zkey: &BytesParam, expected_sha256: &StringParam) -> Result<WasmProver, JsValue> {
+        byte_inputs!(zkey);
+        strings!(expected_sha256);
+        crate::Prover::from_zkey_bytes(&zkey, &expected_sha256)
             .map(WasmProver)
-            .map_err(|error| JsError::new(&error.to_string()))
+            .map_err(|error| Failure::from(error).into())
     }
 
     #[wasm_bindgen(getter, js_name = numConstraints)]
@@ -403,20 +525,61 @@ impl WasmProver {
     }
 
     /// Return `{"proof": ..., "publicSignals": [...]}` in snarkjs shape.
-    pub fn prove(&self, wtns: &[u8]) -> Result<String, JsError> {
+    pub fn prove(&self, wtns: &BytesParam) -> Result<String, JsValue> {
+        byte_inputs!(wtns);
         self.0
-            .prove_wtns(wtns)
+            .prove_wtns(&wtns)
             .map(bundle_json)
-            .map_err(|error| JsError::new(&error.to_string()))
+            .map_err(|error| Failure::from(error).into())
     }
 }
 
 #[cfg(feature = "bls12-381")]
 mod bls12_381;
 
+/// [`bundle_json`] with the proof's verifying key digest.
+#[cfg(feature = "sparrow")]
+fn streaming_bundle_json(bundle: crate::ProofBundle) -> String {
+    format!(
+        "{{\"proof\":{},\"publicSignals\":{},\"verifyingKeyDigest\":\"{}\"}}",
+        bundle.proof_json, bundle.public_signals_json, bundle.verifying_key_digest
+    )
+}
+
 fn bundle_json(bundle: crate::ProofBundle) -> String {
     format!(
         "{{\"proof\":{},\"publicSignals\":{}}}",
         bundle.proof_json, bundle.public_signals_json
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use ark_ff::{BigInt, PrimeField};
+
+    fn wiped_decimal_text_is_the_public_signal_encoding<F: PrimeField<BigInt = BigInt<4>>>() {
+        let mut values = vec![F::ZERO, F::ONE, -F::ONE];
+        for exponent in [18, 19, 20, 38, 39, 76, 200] {
+            let power = F::from(10_u64).pow([exponent]);
+            values.extend([power - F::ONE, power, power + F::ONE]);
+        }
+        values.push(F::from(u64::MAX) + F::ONE);
+        assert_eq!(
+            super::decimal_json(&values).as_str(),
+            crate::publics_to_json(&values)
+        );
+        assert_eq!(super::decimal_json::<F>(&[]).as_str(), "[]");
+    }
+
+    #[cfg(feature = "bn254")]
+    #[test]
+    fn bn254_wiped_decimal_text() {
+        wiped_decimal_text_is_the_public_signal_encoding::<ark_bn254::Fr>();
+    }
+
+    #[cfg(feature = "bls12-381")]
+    #[test]
+    fn bls12_381_wiped_decimal_text() {
+        wiped_decimal_text_is_the_public_signal_encoding::<ark_bls12_381::Fr>();
+    }
 }

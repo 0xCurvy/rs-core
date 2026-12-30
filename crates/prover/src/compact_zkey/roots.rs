@@ -39,9 +39,12 @@ fn write_limbs<const N: usize>(output: &mut [u8], limbs: ark_ff::BigInt<N>) {
     }
 }
 
+#[cfg(feature = "bn254")]
 static BN254_SCHEDULE: LazyLock<Schedule> = LazyLock::new(schedule::<ark_bn254::Fq>);
+#[cfg(feature = "bn254")]
 static BN254_HALF: LazyLock<ark_bn254::Fq> = LazyLock::new(half::<ark_bn254::Fq>);
 
+#[cfg(feature = "bn254")]
 impl RootField for ark_bn254::Fq {
     fn schedule() -> &'static Schedule {
         &BN254_SCHEDULE
@@ -191,7 +194,7 @@ pub(super) fn sqrt_fq2<P: Fp2Config<Fp: RootField>>(a: Fp2<P>) -> Option<Fp2<P>>
     (root.square() == a).then_some(root)
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "bn254"))]
 mod tests {
     use super::*;
     use ark_bn254::{Fq, Fq2};

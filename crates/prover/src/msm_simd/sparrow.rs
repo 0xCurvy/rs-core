@@ -13,14 +13,17 @@
 use ark_ec::short_weierstrass::{Affine, Projective, SWCurveConfig};
 use ark_ff::{BigInt, PrimeField};
 
+#[cfg(feature = "bn254")]
 use super::bn254::{Fq2Simd9, U29x9};
 use super::kernel::{self, Aff};
 use super::lanes::Lanes4;
 use super::simd_msm::SimdApply;
 use crate::msm::WindowBuckets;
 
+#[cfg(feature = "bn254")]
 /// A BN254 G1 query window: `U29x9` coordinates.
 pub type SparrowG1 = kernel::AffineBuckets<ark_bn254::g1::Config, U29x9, SimdApply<U29x9>>;
+#[cfg(feature = "bn254")]
 /// A BN254 G2 query window: `Fq2Simd9` coordinates (pairs of `U29x9`).
 pub type SparrowG2 = kernel::AffineBuckets<ark_bn254::g2::Config, Fq2Simd9, SimdApply<Fq2Simd9>>;
 

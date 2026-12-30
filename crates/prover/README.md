@@ -46,13 +46,15 @@ remaining items have no BLS12-381 replacement.
 
 ```toml
 [dependencies]
-curvy-prover = "=0.1.5"
+curvy-prover = "0.1.5"
 ```
 
 ## Prove from circuit input JSON
 
 ```rust,no_run
 # #![allow(deprecated)]
+# #[cfg(feature = "bn254")]
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
 use std::{fs::File, io::BufReader};
 use curvy_prover::ResidentProver;
 
@@ -68,18 +70,38 @@ let proof = prover.prove_json(r#"{"amount":"42"}"#)?;
 
 println!("{}", proof.proof_json);
 println!("{}", proof.public_signals_json);
-# Ok::<(), Box<dyn std::error::Error>>(())
+# Ok(())
+# }
+# #[cfg(not(feature = "bn254"))]
+# fn main() {}
 ```
 
-Both artifact hashes are checked before their parsers run. Every proof is
-verified before it is returned.
+Both artifact hashes are checked before their parsers run.
+
+`prove_json`, `prove_assignment`, `prove_wtns` and the streaming provers verify
+each proof before they return it. `Groth16Prover::prove` and the `scratch`
+feature's `prove_with_workspace` return it unverified: pass it to `verify`.
+
+The witness graph computes values only; it checks no `===` constraint and no
+`assert`. Inputs that do not satisfy the circuit give a proof that fails
+verification (`SelfVerificationFailed`).
 
 File-backed native callers should use `from_artifacts_reader` or
 `Prover::from_zkey_reader`. These hash the zkey in a first pass, then
 re-authenticate each buffered chunk before parsing it, including after seeks,
-so a file changed during loading cannot substitute key bytes. The opt-in
-`zkey-single-pass` parser reads through the same authenticated chunk view and
-also checks its forward-pass digest before returning the key.
+so a file changed during loading cannot substitute key bytes. With
+`zkey-single-pass`, `from_zkey_reader_single_pass` parses the same
+authenticated chunk view in one forward walk and also checks that walk's digest
+before returning the key; the Groth16 header must precede the query sections.
+
+## Accepted zkeys
+
+A zkey is a snarkjs Groth16 key of the prover's curve: version 1, the sections
+1 to 10, each once, and nothing after the last one. Every loader applies the
+same checks and reports a refused key as a `ZkeyError`. Readers that walk the
+file forward also need section 2 before the sections it sizes; SPARROW further
+needs section 4 before section 9, and limits the key to 65,536 public inputs
+and a domain of 2^22. The contribution section is at most 16 MiB.
 
 WASM and C callers that pass the zkey as bytes get point sections decoded in
 bounded 8 MiB chunks. Use `StreamingProver` when the complete parsed proving key
@@ -100,20 +122,35 @@ must be authenticated before parsing:
 
 - native whole-key loads authenticate the pinned zkey digest before parsing and
   recheck each reader chunk before exposing its bytes;
-- `zkey-single-pass` loads use the same authenticated chunk view;
+- `from_zkey_reader_single_pass` uses the same authenticated chunk view;
 - manifest loads authenticate each complete chunk before parsing, against a
   manifest whose own pin is the trust root (see
   [Additional resident paths](#additional-resident-paths));
 - callers of `StreamingProofBuilder` or the raw WASM framing methods
   (`beginZkey`, `beginZkeySection`, `pushZkeySectionChunk`, `endZkeySection`)
   must authenticate the bytes before supplying them; and
-- every completed proof is verified with arkworks before it is returned.
+- every returned proof has `A`, `B` and `C` in the prime-order subgroups.
+
+Proving time depends on the witness: zero and one values are cheaper than
+others. Do not let an untrusted party time proofs over a secret witness.
+
+A SAGE program digest (`fromCompiledSage`, `from_compiled_sage_bytes`) must come
+from the release, like the other pins. A digest stored beside the cached program
+authenticates nothing.
+
+Take every expected digest of a WASM constructor from trusted deployment
+metadata, never from the server that serves the artifact.
+
+Take the zkey (or manifest) pin from a trusted source, the same kind of source
+as the verifying key. `verifying_key_digest` covers no proving point and does
+not replace that pin.
 
 ## Features and execution targets
 
 | Feature | Purpose |
 |---|---|
 | `std` | Native standard-library support; enabled by default |
+| `bn254` | Deprecated: the BN254 provers and classes; enabled by default. A build for BLS12-381 alone sets `default-features = false` and enables `bls12-381` and `std` |
 | `bench` | Development-only native/WASM arithmetic benchmark kernels; implies `sparrow` |
 | `bls12-381` | BLS12-381 provers for snarkjs zkeys, `.wtns` witnesses and BLS12-381 witness graphs (`curvy_prover::bls12_381`) |
 | `compact-matrix` | Two-pass CSR zkey matrices and direct compact QAP evaluation |
@@ -121,7 +158,7 @@ must be authenticated before parsing:
 | `parallel` | Opt-in QAP, FFT, and MSM work on one host-initialized Rayon pool |
 | `signet-v2` | Opt-in compact SIGNET v2 witness-graph decoder, without SAGE or SPARROW |
 | `zkey-manifest` | Shared authenticated chunk manifests for resident and streaming loads |
-| `zkey-single-pass` | Opt-in one-pass zkey parse over pre-authenticated chunks; the Groth16 header must precede the query sections |
+| `zkey-single-pass` | Adds `from_zkey_reader_single_pass` and `zkey::read_zkey_sequential` |
 | `sage` | Opt-in SAGE for resident proving, including independently pinned compiled caches |
 | `scratch` | Experimental caller-owned, zeroized witness/FFT/MSM-scalar buffers; implies compact matrices |
 | `sparrow` | Opt-in SPARROW and SAGE bounded-memory sequential-zkey proving |
@@ -162,16 +199,51 @@ compact BLS12-381 zkeys (with `compact-zkey`). Each class refuses the other
 curve's artifacts. Proofs are snarkjs
 JSON, with `"curve":"bls12381"` for BLS12-381.
 
-The BLS12-381 classes and `WasmStreamingProver` throw an `Error` that names the
-parameter when a digest or the input JSON is not a string, or `window_bits` or
-`msm_chunk_points` is not an integer from 0 to 4294967295.
+Every class checks its parameters: digests are strings, artifacts, witnesses
+and chunks are `Uint8Array`s that are not detached, `batch_profile` is a
+boolean, and `window_bits` and `msm_chunk_points` are integers from 0 to
+4294967295.
+
+The circuit input is `string | Uint8Array`: the JSON text, or its UTF-8 bytes.
+The input holds the spend key, and a JavaScript string cannot be erased: pass
+bytes, and wipe the array after the call. The class copies them into memory it
+wipes and leaves the array unchanged.
+
+A streaming proof's JSON also holds `verifyingKeyDigest`, and the streaming
+classes return the last one as the `verifyingKeyDigest` getter.
+
+Errors are `Error`s with a `code` (TypeScript `ProverError`):
+
+| `code` | Cause |
+|---|---|
+| `invalid-argument` | A parameter has the wrong type or value |
+| `artifact-mismatch` | A zkey, graph, manifest, chunk or SAGE program does not have its expected digest |
+| `invalid-key` | The zkey or its manifest cannot be used |
+| `invalid-graph` | The witness graph or SAGE program cannot be used |
+| `invalid-input` | The circuit input is refused |
+| `missing-input` | An input value was not supplied; `signal` is the FNV-1a 64 hash of its name, as `0x` and 16 hexadecimal digits |
+| `invalid-witness` | The witness does not fit the key |
+| `invalid-proof` | The proof did not verify, or has a point outside the prime-order subgroup |
+| `invalid-state` | A call out of order |
+| `out-of-memory` | An allocation was refused |
+| `internal` | Any other failure |
+
+## Secrets in memory
+
+The provers wipe the circuit input they copy, the assignment, and the values
+derived from them when they free them, on native and WASM targets. Strings that
+the caller passes or receives, and an assignment the caller holds, stay the
+caller's to clear. `ResidentProver::calculate_witness_json` and the witness
+graph classes return the assignment to the caller.
 
 ```js
 import init, { WasmBls12381ResidentProver, WasmBls12381StreamingProver } from "@0xcurvy/rs-core-wasm/prover";
 
 await init();
 const resident = new WasmBls12381ResidentProver(zkey, zkeySha256, graph, graphSha256);
-const { proof, publicSignals } = JSON.parse(resident.prove(JSON.stringify({ x: "3", y: "11" })));
+const input = new TextEncoder().encode(JSON.stringify({ x: "3", y: "11" }));
+const { proof, publicSignals } = JSON.parse(resident.prove(input));
+input.fill(0);
 ```
 
 `WasmBls12381StreamingProver` takes the same calls as `WasmStreamingProver`
@@ -266,7 +338,7 @@ curve's zkeys, witnesses and graphs.
   `ark_groth16::Groth16` with a Circom reduction returns proofs for snarkjs
   BLS12-381 zkeys that do not verify.
 - Every zkey loader takes BLS12-381 keys: `from_zkey_bytes`, `from_zkey_reader`
-  (including under `zkey-single-pass`), `from_zkey_manifest_reader` and the
+  (and `from_zkey_reader_single_pass`), `from_zkey_manifest_reader` and the
   compact-zkey loaders. `bls12_381::read_zkey` and `bls12_381::read_wtns` parse
   without authenticating; `zkey::validate_proving_key` and
   `zkey::validate_crs_consistency` take either curve's key.

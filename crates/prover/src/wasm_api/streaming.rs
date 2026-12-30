@@ -8,24 +8,18 @@
 //! the wasm-bindgen class of one curve as a thin wrapper over a session; each
 //! class has its own name, which the one-shot release message quotes.
 
-use wasm_bindgen::prelude::*;
-use zeroize::Zeroizing;
-
+use super::errors::Failure;
 use crate::sparrow::{
     StreamingAuthenticator, StreamingConfig, StreamingGroth16ProofBuilder, StreamingGroth16Prover,
     manifest::{ManifestGroth16ProofStream, ZkeyChunkManifest},
 };
 use crate::{CircomCurve, ProofBundle, ProverMode, SPARROW_PROFILE};
 
-type Outcome<T> = Result<T, String>;
+type Outcome<T> = Result<T, Failure>;
 
 const AUTHENTICATION_COMPLETE: &str = "zkey authentication pass is already complete; call resetZkeyAuthentication to authenticate again";
 const NO_PROOF: &str = "no SPARROW proof is active";
 const NO_MANIFEST_PROOF: &str = "no manifest-authenticated proof is active";
-
-fn message(error: impl std::fmt::Display) -> String {
-    error.to_string()
-}
 
 /// The state of one streaming prover over the pairing `E`.
 pub(super) struct StreamingSession<E: CircomCurve> {
@@ -40,6 +34,8 @@ pub(super) struct StreamingSession<E: CircomCurve> {
     authenticated_bytes: u64,
     proof: Option<StreamingGroth16ProofBuilder<E>>,
     manifest_proof: Option<ManifestGroth16ProofStream<E>>,
+    /// The verifying key digest of the last finished proof.
+    verifying_key_digest: Option<String>,
 }
 
 impl<E: CircomCurve> StreamingSession<E> {
@@ -59,8 +55,7 @@ impl<E: CircomCurve> StreamingSession<E> {
             expected_zkey_sha256,
             limits(batch_profile),
             config,
-        )
-        .map_err(message)?;
+        )?;
         Self::new(class, prover, expected_zkey_sha256, config)
     }
 
@@ -82,8 +77,7 @@ impl<E: CircomCurve> StreamingSession<E> {
             expected_zkey_sha256,
             limits(batch_profile),
             config,
-        )
-        .map_err(message)?;
+        )?;
         Self::new(class, prover, expected_zkey_sha256, config)
     }
 
@@ -93,7 +87,7 @@ impl<E: CircomCurve> StreamingSession<E> {
         expected_zkey_sha256: &str,
         config: StreamingConfig,
     ) -> Outcome<Self> {
-        let authenticator = StreamingAuthenticator::new(expected_zkey_sha256).map_err(message)?;
+        let authenticator = StreamingAuthenticator::new(expected_zkey_sha256)?;
         Ok(Self {
             assignment_size: prover.assignment_size(),
             sage_slots: prover.sage_slot_count(),
@@ -106,6 +100,7 @@ impl<E: CircomCurve> StreamingSession<E> {
             authenticated_bytes: 0,
             proof: None,
             manifest_proof: None,
+            verifying_key_digest: None,
         })
     }
 
@@ -147,15 +142,15 @@ impl<E: CircomCurve> StreamingSession<E> {
             .as_ref()
             .ok_or_else(|| self.graph_released_message())?
             .compiled_sage_bytes()
-            .map_err(message)
+            .map_err(Failure::from)
     }
 
     pub(super) fn authenticate_zkey_chunk(&mut self, bytes: &[u8]) -> Outcome<()> {
         self.authenticator
             .as_mut()
-            .ok_or_else(|| AUTHENTICATION_COMPLETE.to_owned())?
+            .ok_or_else(|| Failure::state(AUTHENTICATION_COMPLETE.to_owned()))?
             .update(bytes)
-            .map_err(message)
+            .map_err(Failure::from)
     }
 
     /// Finish the whole-file authentication pass. On a digest mismatch the
@@ -164,7 +159,7 @@ impl<E: CircomCurve> StreamingSession<E> {
         let authenticator = self
             .authenticator
             .take()
-            .ok_or_else(|| AUTHENTICATION_COMPLETE.to_owned())?;
+            .ok_or_else(|| Failure::state(AUTHENTICATION_COMPLETE.to_owned()))?;
         match authenticator.finish() {
             Ok(bytes) => {
                 self.authenticated = true;
@@ -173,9 +168,11 @@ impl<E: CircomCurve> StreamingSession<E> {
             }
             Err(error) => {
                 self.authenticator = Some(self.fresh_authenticator()?);
-                Err(format!(
-                    "{error}; zkey authentication restarted, feed the zkey again from byte 0"
-                ))
+                let mut failure = Failure::from(error);
+                failure
+                    .message
+                    .push_str("; zkey authentication restarted, feed the zkey again from byte 0");
+                Err(failure)
             }
         }
     }
@@ -184,10 +181,10 @@ impl<E: CircomCurve> StreamingSession<E> {
     /// proof is active.
     pub(super) fn reset_zkey_authentication(&mut self) -> Outcome<()> {
         if self.proof_active() {
-            return Err(
+            return Err(Failure::state(
                 "cannot reset zkey authentication while a SPARROW proof is active; call abortProof first"
                     .to_owned(),
-            );
+            ));
         }
         self.authenticator = Some(self.fresh_authenticator()?);
         self.authenticated = false;
@@ -201,18 +198,15 @@ impl<E: CircomCurve> StreamingSession<E> {
         self.manifest_proof = None;
     }
 
-    pub(super) fn begin_proof(&mut self, input_json: String) -> Outcome<()> {
-        let input_json = Zeroizing::new(input_json);
+    pub(super) fn begin_proof(&mut self, input_json: &str) -> Outcome<()> {
         self.check_can_begin(true)?;
         let assignment = self
             .prover
             .as_ref()
             .ok_or_else(|| self.graph_released_message())?
-            .calculate_witness_json(&input_json)
-            .map_err(message)?;
+            .calculate_witness_json(input_json)?;
         self.proof = Some(
-            StreamingGroth16ProofBuilder::new(assignment, &self.expected_zkey_sha256, self.config)
-                .map_err(message)?
+            StreamingGroth16ProofBuilder::new(assignment, &self.expected_zkey_sha256, self.config)?
                 .with_authenticated_length(self.authenticated_bytes),
         );
         Ok(())
@@ -220,16 +214,14 @@ impl<E: CircomCurve> StreamingSession<E> {
 
     /// Evaluate once and release the compiled SAGE program before the QAP and
     /// MSM phases.
-    pub(super) fn begin_one_shot_proof(&mut self, input_json: String) -> Outcome<()> {
-        let input_json = Zeroizing::new(input_json);
+    pub(super) fn begin_one_shot_proof(&mut self, input_json: &str) -> Outcome<()> {
         self.check_can_begin(true)?;
         let proof = build_then_release(&mut self.prover, |prover| {
-            let assignment = prover.calculate_witness_json(&input_json)?;
+            let assignment = prover.calculate_witness_json(input_json)?;
             StreamingGroth16ProofBuilder::new(assignment, &self.expected_zkey_sha256, self.config)
                 .map(|proof| proof.with_authenticated_length(self.authenticated_bytes))
         })
-        .ok_or_else(|| self.graph_released_message())?
-        .map_err(message)?;
+        .ok_or_else(|| self.graph_released_message())??;
         self.proof = Some(proof);
         Ok(())
     }
@@ -237,24 +229,21 @@ impl<E: CircomCurve> StreamingSession<E> {
     /// Begin a one-pass proof against a pinned chunk manifest.
     pub(super) fn begin_one_shot_manifest_proof(
         &mut self,
-        input_json: String,
+        input_json: &str,
         manifest_bytes: &[u8],
         expected_manifest_sha256: &str,
     ) -> Outcome<()> {
-        let input_json = Zeroizing::new(input_json);
         self.check_can_begin(false)?;
         let manifest = ZkeyChunkManifest::from_bytes(
             manifest_bytes,
             expected_manifest_sha256,
             &self.expected_zkey_sha256,
-        )
-        .map_err(message)?;
+        )?;
         let manifest_proof = build_then_release(&mut self.prover, |prover| {
-            let assignment = prover.calculate_witness_json(&input_json)?;
+            let assignment = prover.calculate_witness_json(input_json)?;
             ManifestGroth16ProofStream::new(assignment, manifest, self.config)
         })
-        .ok_or_else(|| self.graph_released_message())?
-        .map_err(message)?;
+        .ok_or_else(|| self.graph_released_message())??;
         self.manifest_proof = Some(manifest_proof);
         Ok(())
     }
@@ -262,73 +251,93 @@ impl<E: CircomCurve> StreamingSession<E> {
     pub(super) fn push_manifest_zkey_chunk(&mut self, bytes: Vec<u8>) -> Outcome<()> {
         self.manifest_proof
             .as_mut()
-            .ok_or_else(|| NO_MANIFEST_PROOF.to_owned())?
+            .ok_or_else(|| Failure::state(NO_MANIFEST_PROOF.to_owned()))?
             .push_complete_chunk(bytes)
-            .map_err(message)
+            .map_err(Failure::from)
+    }
+
+    /// `bundle`, keeping its verifying key digest.
+    fn finished(&mut self, bundle: ProofBundle) -> ProofBundle {
+        self.verifying_key_digest = Some(bundle.verifying_key_digest.clone());
+        bundle
+    }
+
+    pub(super) fn verifying_key_digest(&self) -> Option<String> {
+        self.verifying_key_digest.clone()
     }
 
     pub(super) fn finish_manifest_proof(&mut self) -> Outcome<ProofBundle> {
-        self.manifest_proof
+        let bundle = self
+            .manifest_proof
             .take()
-            .ok_or_else(|| NO_MANIFEST_PROOF.to_owned())?
-            .finish()
-            .map_err(message)
+            .ok_or_else(|| Failure::state(NO_MANIFEST_PROOF.to_owned()))?
+            .finish()?;
+        Ok(self.finished(bundle))
     }
 
     pub(super) fn begin_zkey(&mut self, header: &[u8]) -> Outcome<()> {
-        self.proof_mut()?.begin_zkey(header).map_err(message)
+        self.proof_mut()?.begin_zkey(header).map_err(Failure::from)
     }
 
     pub(super) fn begin_zkey_section(&mut self, header: &[u8]) -> Outcome<()> {
-        self.proof_mut()?.begin_section(header).map_err(message)
+        self.proof_mut()?
+            .begin_section(header)
+            .map_err(Failure::from)
     }
 
     pub(super) fn push_zkey_section_chunk(&mut self, bytes: &[u8]) -> Outcome<()> {
-        self.proof_mut()?.push_section_chunk(bytes).map_err(message)
+        self.proof_mut()?
+            .push_section_chunk(bytes)
+            .map_err(Failure::from)
     }
 
     pub(super) fn end_zkey_section(&mut self) -> Outcome<()> {
-        self.proof_mut()?.end_section().map_err(message)
+        self.proof_mut()?.end_section().map_err(Failure::from)
     }
 
     pub(super) fn finish_proof(&mut self) -> Outcome<ProofBundle> {
-        self.proof
+        let bundle = self
+            .proof
             .take()
-            .ok_or_else(|| NO_PROOF.to_owned())?
-            .finish()
-            .map_err(message)
+            .ok_or_else(|| Failure::state(NO_PROOF.to_owned()))?
+            .finish()?;
+        Ok(self.finished(bundle))
     }
 
     /// Begin-time preconditions, ordered so a released one-shot graph is
     /// always reported as such and not as a missing authentication.
     fn check_can_begin(&self, requires_authentication: bool) -> Outcome<()> {
         if self.proof_active() {
-            return Err(
+            return Err(Failure::state(
                 "a SPARROW proof is already active; finish it or call abortProof".to_owned(),
-            );
+            ));
         }
         if self.prover.is_none() {
             return Err(self.graph_released_message());
         }
         if requires_authentication && !self.authenticated {
-            return Err("authenticate the zkey before beginning a proof".to_owned());
+            return Err(Failure::state(
+                "authenticate the zkey before beginning a proof".to_owned(),
+            ));
         }
         Ok(())
     }
 
-    fn graph_released_message(&self) -> String {
-        format!(
+    fn graph_released_message(&self) -> Failure {
+        Failure::state(format!(
             "the one-shot SAGE graph has already been released; construct a new {}",
             self.class
-        )
+        ))
     }
 
     fn fresh_authenticator(&self) -> Outcome<StreamingAuthenticator> {
-        StreamingAuthenticator::new(&self.expected_zkey_sha256).map_err(message)
+        StreamingAuthenticator::new(&self.expected_zkey_sha256).map_err(Failure::from)
     }
 
     fn proof_mut(&mut self) -> Outcome<&mut StreamingGroth16ProofBuilder<E>> {
-        self.proof.as_mut().ok_or_else(|| NO_PROOF.to_owned())
+        self.proof
+            .as_mut()
+            .ok_or_else(|| Failure::state(NO_PROOF.to_owned()))
     }
 }
 
@@ -361,10 +370,6 @@ fn build_then_release<T, U, E>(
         drop(source.take());
     }
     Some(result)
-}
-
-pub(super) fn js_message(error: String) -> JsError {
-    JsError::new(&error)
 }
 
 /// Declares the wasm-bindgen streaming prover class `$name` over the pairing
@@ -405,7 +410,7 @@ macro_rules! streaming_class {
                 expected_zkey_sha256: &str,
                 batch_profile: bool,
                 config: $crate::StreamingConfig,
-            ) -> Result<$name, ::wasm_bindgen::JsError> {
+            ) -> Result<$name, ::wasm_bindgen::JsValue> {
                 $crate::wasm_api::streaming::StreamingSession::from_signet(
                     stringify!($name),
                     witness_graph,
@@ -415,7 +420,7 @@ macro_rules! streaming_class {
                     config,
                 )
                 .map($name)
-                .map_err($crate::wasm_api::streaming::js_message)
+                .map_err(::wasm_bindgen::JsValue::from)
             }
 
             fn from_compiled_sage_session(
@@ -425,7 +430,7 @@ macro_rules! streaming_class {
                 expected_zkey_sha256: &str,
                 batch_profile: bool,
                 config: $crate::StreamingConfig,
-            ) -> Result<$name, ::wasm_bindgen::JsError> {
+            ) -> Result<$name, ::wasm_bindgen::JsValue> {
                 $crate::wasm_api::streaming::StreamingSession::from_compiled_sage(
                     stringify!($name),
                     sage_program,
@@ -436,7 +441,7 @@ macro_rules! streaming_class {
                     config,
                 )
                 .map($name)
-                .map_err($crate::wasm_api::streaming::js_message)
+                .map_err(::wasm_bindgen::JsValue::from)
             }
         }
 
@@ -444,17 +449,18 @@ macro_rules! streaming_class {
         impl $name {
             #[wasm_bindgen(constructor)]
             pub fn new(
-                witness_graph: &[u8],
+                witness_graph: &$crate::wasm_api::args::BytesParam,
                 expected_graph_sha256: &$crate::wasm_api::args::StringParam,
                 expected_zkey_sha256: &$crate::wasm_api::args::StringParam,
-                batch_profile: bool,
-            ) -> Result<$name, ::wasm_bindgen::JsError> {
+                batch_profile: &$crate::wasm_api::args::BoolParam,
+            ) -> Result<$name, ::wasm_bindgen::JsValue> {
+                $crate::wasm_api::args::byte_inputs!(witness_graph);
                 $crate::wasm_api::args::strings!(expected_graph_sha256, expected_zkey_sha256);
                 Self::from_signet_session(
-                    witness_graph,
+                    &witness_graph,
                     &expected_graph_sha256,
                     &expected_zkey_sha256,
-                    batch_profile,
+                    batch_profile.bool("batch_profile")?,
                     $crate::StreamingConfig::default(),
                 )
             }
@@ -462,19 +468,20 @@ macro_rules! streaming_class {
             /// Compile an authenticated SIGNET graph with explicit MSM tuning.
             #[wasm_bindgen(js_name = fromSignetWithConfig)]
             pub fn from_signet_with_config(
-                witness_graph: &[u8],
+                witness_graph: &$crate::wasm_api::args::BytesParam,
                 expected_graph_sha256: &$crate::wasm_api::args::StringParam,
                 expected_zkey_sha256: &$crate::wasm_api::args::StringParam,
-                batch_profile: bool,
+                batch_profile: &$crate::wasm_api::args::BoolParam,
                 window_bits: &$crate::wasm_api::args::NumberParam,
                 msm_chunk_points: &$crate::wasm_api::args::NumberParam,
-            ) -> Result<$name, ::wasm_bindgen::JsError> {
+            ) -> Result<$name, ::wasm_bindgen::JsValue> {
+                $crate::wasm_api::args::byte_inputs!(witness_graph);
                 $crate::wasm_api::args::strings!(expected_graph_sha256, expected_zkey_sha256);
                 Self::from_signet_session(
-                    witness_graph,
+                    &witness_graph,
                     &expected_graph_sha256,
                     &expected_zkey_sha256,
-                    batch_profile,
+                    batch_profile.bool("batch_profile")?,
                     $crate::wasm_api::streaming::tuning(
                         window_bits.u32("window_bits")?,
                         msm_chunk_points.u32("msm_chunk_points")?,
@@ -482,25 +489,29 @@ macro_rules! streaming_class {
                 )
             }
 
+            /// Load a SAGE program that `compiledSageProgram` produced earlier.
+            /// Take `expectedProgramSha256` from the release or other trusted
+            /// metadata, never from the store that holds the program.
             #[wasm_bindgen(js_name = fromCompiledSage)]
             pub fn from_compiled_sage(
-                sage_program: &[u8],
+                sage_program: &$crate::wasm_api::args::BytesParam,
                 expected_program_sha256: &$crate::wasm_api::args::StringParam,
                 expected_source_graph_sha256: &$crate::wasm_api::args::StringParam,
                 expected_zkey_sha256: &$crate::wasm_api::args::StringParam,
-                batch_profile: bool,
-            ) -> Result<$name, ::wasm_bindgen::JsError> {
+                batch_profile: &$crate::wasm_api::args::BoolParam,
+            ) -> Result<$name, ::wasm_bindgen::JsValue> {
                 $crate::wasm_api::args::strings!(
                     expected_program_sha256,
                     expected_source_graph_sha256,
                     expected_zkey_sha256
                 );
+                $crate::wasm_api::args::byte_inputs!(sage_program);
                 Self::from_compiled_sage_session(
-                    sage_program,
+                    &sage_program,
                     &expected_program_sha256,
                     &expected_source_graph_sha256,
                     &expected_zkey_sha256,
-                    batch_profile,
+                    batch_profile.bool("batch_profile")?,
                     $crate::StreamingConfig::default(),
                 )
             }
@@ -512,25 +523,26 @@ macro_rules! streaming_class {
             /// fixed value measured on their target devices.
             #[wasm_bindgen(js_name = fromCompiledSageWithConfig)]
             pub fn from_compiled_sage_with_config(
-                sage_program: &[u8],
+                sage_program: &$crate::wasm_api::args::BytesParam,
                 expected_program_sha256: &$crate::wasm_api::args::StringParam,
                 expected_source_graph_sha256: &$crate::wasm_api::args::StringParam,
                 expected_zkey_sha256: &$crate::wasm_api::args::StringParam,
-                batch_profile: bool,
+                batch_profile: &$crate::wasm_api::args::BoolParam,
                 window_bits: &$crate::wasm_api::args::NumberParam,
                 msm_chunk_points: &$crate::wasm_api::args::NumberParam,
-            ) -> Result<$name, ::wasm_bindgen::JsError> {
+            ) -> Result<$name, ::wasm_bindgen::JsValue> {
                 $crate::wasm_api::args::strings!(
                     expected_program_sha256,
                     expected_source_graph_sha256,
                     expected_zkey_sha256
                 );
+                $crate::wasm_api::args::byte_inputs!(sage_program);
                 Self::from_compiled_sage_session(
-                    sage_program,
+                    &sage_program,
                     &expected_program_sha256,
                     &expected_source_graph_sha256,
                     &expected_zkey_sha256,
-                    batch_profile,
+                    batch_profile.bool("batch_profile")?,
                     $crate::wasm_api::streaming::tuning(
                         window_bits.u32("window_bits")?,
                         msm_chunk_points.u32("msm_chunk_points")?,
@@ -558,14 +570,25 @@ macro_rules! streaming_class {
                 $crate::wasm_api::streaming::StreamingSession::<$curve>::profile().to_owned()
             }
 
+            /// SHA-256 of the verifying key of the last finished proof, `undefined`
+            /// before the first. Compare it against the deployed verifier before
+            /// submitting the proof. It covers no proving point, so the zkey pin
+            /// must still come from a trusted source.
+            #[wasm_bindgen(getter, js_name = verifyingKeyDigest)]
+            pub fn verifying_key_digest(&self) -> Option<String> {
+                self.0.verifying_key_digest()
+            }
+
             /// Serialize the program produced from an authenticated source graph.
+            /// A warm load must pin its digest from a trusted source; one
+            /// computed and stored beside the cached bytes authenticates nothing.
             /// JavaScript should cache it under `sageCacheVersion()` plus that source
             /// digest, then load it through `fromCompiledSageWithConfig`.
             #[wasm_bindgen(js_name = compiledSageProgram)]
-            pub fn compiled_sage_program(&self) -> Result<Vec<u8>, ::wasm_bindgen::JsError> {
+            pub fn compiled_sage_program(&self) -> Result<Vec<u8>, ::wasm_bindgen::JsValue> {
                 self.0
                     .compiled_sage_program()
-                    .map_err($crate::wasm_api::streaming::js_message)
+                    .map_err(::wasm_bindgen::JsValue::from)
             }
 
             /// Whether a whole-file zkey authentication pass has completed and has not
@@ -591,30 +614,31 @@ macro_rules! streaming_class {
             #[wasm_bindgen(js_name = authenticateZkeyChunk)]
             pub fn authenticate_zkey_chunk(
                 &mut self,
-                bytes: &[u8],
-            ) -> Result<(), ::wasm_bindgen::JsError> {
+                bytes: &$crate::wasm_api::args::BytesParam,
+            ) -> Result<(), ::wasm_bindgen::JsValue> {
+                $crate::wasm_api::args::byte_inputs!(bytes);
                 self.0
-                    .authenticate_zkey_chunk(bytes)
-                    .map_err($crate::wasm_api::streaming::js_message)
+                    .authenticate_zkey_chunk(&bytes)
+                    .map_err(::wasm_bindgen::JsValue::from)
             }
 
             /// Finish the whole-file authentication pass. On a digest mismatch the
             /// pass restarts: feed the complete zkey again from byte 0.
             #[wasm_bindgen(js_name = finishZkeyAuthentication)]
-            pub fn finish_zkey_authentication(&mut self) -> Result<u64, ::wasm_bindgen::JsError> {
+            pub fn finish_zkey_authentication(&mut self) -> Result<u64, ::wasm_bindgen::JsValue> {
                 self.0
                     .finish_zkey_authentication()
-                    .map_err($crate::wasm_api::streaming::js_message)
+                    .map_err(::wasm_bindgen::JsValue::from)
             }
 
             /// Discard a partial or completed whole-file authentication pass so the
             /// zkey can be authenticated again from byte 0. Refused while a proof is
             /// active; abort it first.
             #[wasm_bindgen(js_name = resetZkeyAuthentication)]
-            pub fn reset_zkey_authentication(&mut self) -> Result<(), ::wasm_bindgen::JsError> {
+            pub fn reset_zkey_authentication(&mut self) -> Result<(), ::wasm_bindgen::JsValue> {
                 self.0
                     .reset_zkey_authentication()
-                    .map_err($crate::wasm_api::streaming::js_message)
+                    .map_err(::wasm_bindgen::JsValue::from)
             }
 
             /// Drop any active framed or manifest-authenticated proof. Idempotent.
@@ -630,12 +654,12 @@ macro_rules! streaming_class {
             #[wasm_bindgen(js_name = beginProof)]
             pub fn begin_proof(
                 &mut self,
-                input_json: &$crate::wasm_api::args::StringParam,
-            ) -> Result<(), ::wasm_bindgen::JsError> {
-                $crate::wasm_api::args::strings!(input_json);
+                input_json: &$crate::wasm_api::args::InputParam,
+            ) -> Result<(), ::wasm_bindgen::JsValue> {
+                let input_json = input_json.text()?;
                 self.0
-                    .begin_proof(String::clone(&input_json))
-                    .map_err($crate::wasm_api::streaming::js_message)
+                    .begin_proof(&input_json)
+                    .map_err(::wasm_bindgen::JsValue::from)
             }
 
             /// Evaluate once and release the compiled SAGE program before the QAP
@@ -644,12 +668,12 @@ macro_rules! streaming_class {
             #[wasm_bindgen(js_name = beginOneShotProof)]
             pub fn begin_one_shot_proof(
                 &mut self,
-                input_json: &$crate::wasm_api::args::StringParam,
-            ) -> Result<(), ::wasm_bindgen::JsError> {
-                $crate::wasm_api::args::strings!(input_json);
+                input_json: &$crate::wasm_api::args::InputParam,
+            ) -> Result<(), ::wasm_bindgen::JsValue> {
+                let input_json = input_json.text()?;
                 self.0
-                    .begin_one_shot_proof(String::clone(&input_json))
-                    .map_err($crate::wasm_api::streaming::js_message)
+                    .begin_one_shot_proof(&input_json)
+                    .map_err(::wasm_bindgen::JsValue::from)
             }
 
             /// Begin a one-pass proof. The small chunk manifest is authenticated
@@ -657,78 +681,88 @@ macro_rules! streaming_class {
             #[wasm_bindgen(js_name = beginOneShotManifestProof)]
             pub fn begin_one_shot_manifest_proof(
                 &mut self,
-                input_json: &$crate::wasm_api::args::StringParam,
-                manifest_bytes: &[u8],
+                input_json: &$crate::wasm_api::args::InputParam,
+                manifest_bytes: &$crate::wasm_api::args::BytesParam,
                 expected_manifest_sha256: &$crate::wasm_api::args::StringParam,
-            ) -> Result<(), ::wasm_bindgen::JsError> {
-                $crate::wasm_api::args::strings!(input_json, expected_manifest_sha256);
+            ) -> Result<(), ::wasm_bindgen::JsValue> {
+                let input_json = input_json.text()?;
+                $crate::wasm_api::args::byte_inputs!(manifest_bytes);
+                $crate::wasm_api::args::strings!(expected_manifest_sha256);
                 self.0
                     .begin_one_shot_manifest_proof(
-                        String::clone(&input_json),
-                        manifest_bytes,
+                        &input_json,
+                        &manifest_bytes,
                         &expected_manifest_sha256,
                     )
-                    .map_err($crate::wasm_api::streaming::js_message)
+                    .map_err(::wasm_bindgen::JsValue::from)
             }
 
             #[wasm_bindgen(js_name = pushManifestZkeyChunk)]
             pub fn push_manifest_zkey_chunk(
                 &mut self,
-                bytes: Vec<u8>,
-            ) -> Result<(), ::wasm_bindgen::JsError> {
+                bytes: &$crate::wasm_api::args::BytesParam,
+            ) -> Result<(), ::wasm_bindgen::JsValue> {
+                $crate::wasm_api::args::byte_inputs!(bytes);
+                let mut bytes = bytes;
                 self.0
-                    .push_manifest_zkey_chunk(bytes)
-                    .map_err($crate::wasm_api::streaming::js_message)
+                    .push_manifest_zkey_chunk(::std::mem::take(&mut *bytes))
+                    .map_err(::wasm_bindgen::JsValue::from)
             }
 
             #[wasm_bindgen(js_name = finishManifestProof)]
-            pub fn finish_manifest_proof(&mut self) -> Result<String, ::wasm_bindgen::JsError> {
+            pub fn finish_manifest_proof(&mut self) -> Result<String, ::wasm_bindgen::JsValue> {
                 self.0
                     .finish_manifest_proof()
-                    .map($crate::wasm_api::bundle_json)
-                    .map_err($crate::wasm_api::streaming::js_message)
+                    .map($crate::wasm_api::streaming_bundle_json)
+                    .map_err(::wasm_bindgen::JsValue::from)
             }
 
             #[wasm_bindgen(js_name = beginZkey)]
-            pub fn begin_zkey(&mut self, header: &[u8]) -> Result<(), ::wasm_bindgen::JsError> {
+            pub fn begin_zkey(
+                &mut self,
+                header: &$crate::wasm_api::args::BytesParam,
+            ) -> Result<(), ::wasm_bindgen::JsValue> {
+                $crate::wasm_api::args::byte_inputs!(header);
                 self.0
-                    .begin_zkey(header)
-                    .map_err($crate::wasm_api::streaming::js_message)
+                    .begin_zkey(&header)
+                    .map_err(::wasm_bindgen::JsValue::from)
             }
 
             #[wasm_bindgen(js_name = beginZkeySection)]
             pub fn begin_zkey_section(
                 &mut self,
-                header: &[u8],
-            ) -> Result<(), ::wasm_bindgen::JsError> {
+                header: &$crate::wasm_api::args::BytesParam,
+            ) -> Result<(), ::wasm_bindgen::JsValue> {
+                $crate::wasm_api::args::byte_inputs!(header);
                 self.0
-                    .begin_zkey_section(header)
-                    .map_err($crate::wasm_api::streaming::js_message)
+                    .begin_zkey_section(&header)
+                    .map_err(::wasm_bindgen::JsValue::from)
             }
 
             #[wasm_bindgen(js_name = pushZkeySectionChunk)]
             pub fn push_zkey_section_chunk(
                 &mut self,
-                bytes: &[u8],
-            ) -> Result<(), ::wasm_bindgen::JsError> {
+                bytes: &$crate::wasm_api::args::BytesParam,
+            ) -> Result<(), ::wasm_bindgen::JsValue> {
+                $crate::wasm_api::args::byte_inputs!(bytes);
                 self.0
-                    .push_zkey_section_chunk(bytes)
-                    .map_err($crate::wasm_api::streaming::js_message)
+                    .push_zkey_section_chunk(&bytes)
+                    .map_err(::wasm_bindgen::JsValue::from)
             }
 
             #[wasm_bindgen(js_name = endZkeySection)]
-            pub fn end_zkey_section(&mut self) -> Result<(), ::wasm_bindgen::JsError> {
+            pub fn end_zkey_section(&mut self) -> Result<(), ::wasm_bindgen::JsValue> {
                 self.0
                     .end_zkey_section()
-                    .map_err($crate::wasm_api::streaming::js_message)
+                    .map_err(::wasm_bindgen::JsValue::from)
             }
 
             #[wasm_bindgen(js_name = finishProof)]
-            pub fn finish_proof(&mut self) -> Result<String, ::wasm_bindgen::JsError> {
+            pub fn finish_proof(&mut self) -> Result<String, ::wasm_bindgen::JsValue> {
                 self.0
                     .finish_proof()
-                    .map($crate::wasm_api::bundle_json)
-                    .map_err($crate::wasm_api::streaming::js_message)
+                    .map($crate::wasm_api::streaming_bundle_json)
+                    .map_err(::wasm_bindgen::JsValue::from)
             }
         }
     };
@@ -744,11 +778,14 @@ mod fixtures;
 mod tests {
     use std::io::Cursor;
 
+    #[cfg(feature = "bn254")]
     use ark_bn254::Bn254;
 
     use super::*;
 
+    #[cfg(feature = "bn254")]
     const BN254_ZKEY: &[u8] = include_bytes!("../../testdata/multiplier.zkey");
+    #[cfg(feature = "bn254")]
     const BN254_INPUT: &str = r#"{"a":"3","b":"11"}"#;
 
     /// One curve's fixture: a circuit's key, graph, input and public signals.
@@ -760,6 +797,7 @@ mod tests {
         publics: &'static str,
     }
 
+    #[cfg(feature = "bn254")]
     fn bn254() -> Case {
         Case {
             class: "WasmStreamingProver",
@@ -829,7 +867,7 @@ mod tests {
     fn refusal<T>(result: Outcome<T>) -> String {
         match result {
             Ok(_) => panic!("expected an error"),
-            Err(error) => error,
+            Err(error) => error.message,
         }
     }
 
@@ -847,35 +885,35 @@ mod tests {
             assert_eq!(StreamingSession::<E>::profile(), "SPARROW");
             assert!(prover.assignment_size() > 0 && !prover.graph_released());
 
-            let error = prover.begin_proof(case.input.to_owned()).unwrap_err();
+            let error = prover.begin_proof(case.input).unwrap_err().message;
             assert!(error.contains("authenticate the zkey"), "{error}");
             authenticate(&mut prover, case.zkey);
-            let error = prover.authenticate_zkey_chunk(&[0]).unwrap_err();
+            let error = prover.authenticate_zkey_chunk(&[0]).unwrap_err().message;
             assert!(error.contains("resetZkeyAuthentication"), "{error}");
 
             // A reusable prover proves repeatedly and recovers from an abort.
             for _ in 0..2 {
-                prover.begin_proof(case.input.to_owned()).unwrap();
+                prover.begin_proof(case.input).unwrap();
                 assert!(prover.proof_active());
-                let error = prover.begin_proof(case.input.to_owned()).unwrap_err();
+                let error = prover.begin_proof(case.input).unwrap_err().message;
                 assert!(error.contains("already active"), "{error}");
-                let error = prover.reset_zkey_authentication().unwrap_err();
+                let error = prover.reset_zkey_authentication().unwrap_err().message;
                 assert!(error.contains("abortProof"), "{error}");
                 assert_publics(case, &frame(&mut prover, case.zkey, 41).unwrap());
                 assert!(!prover.proof_active());
             }
-            prover.begin_proof(case.input.to_owned()).unwrap();
+            prover.begin_proof(case.input).unwrap();
             prover.abort_proof();
             prover.abort_proof();
             assert!(!prover.proof_active() && !prover.graph_released());
             assert!(refusal(prover.finish_proof()).contains("no SPARROW"));
             assert!(prover.begin_zkey(&[]).is_err());
-            prover.begin_proof(case.input.to_owned()).unwrap();
+            prover.begin_proof(case.input).unwrap();
             assert_publics(case, &frame(&mut prover, case.zkey, 4096).unwrap());
 
             prover.reset_zkey_authentication().unwrap();
             assert!(!prover.zkey_authenticated());
-            assert!(prover.begin_proof(case.input.to_owned()).is_err());
+            assert!(prover.begin_proof(case.input).is_err());
         }
 
         one_shot::<E>(case);
@@ -888,22 +926,21 @@ mod tests {
         let mut prover = session::<E>(case, 13, 65_536);
         authenticate(&mut prover, case.zkey);
         // Invalid input leaves the graph in place and the begin retryable.
-        assert!(prover.begin_one_shot_proof("{".to_owned()).is_err());
+        assert!(prover.begin_one_shot_proof("{").is_err());
         assert!(!prover.graph_released() && !prover.proof_active());
-        prover.begin_one_shot_proof(case.input.to_owned()).unwrap();
+        prover.begin_one_shot_proof(case.input).unwrap();
         assert!(prover.graph_released());
         assert_publics(case, &frame(&mut prover, case.zkey, 97).unwrap());
 
         let released = format!("construct a new {}", case.class);
         for error in [
-            prover.begin_proof(case.input.to_owned()).unwrap_err(),
+            prover.begin_proof(case.input).unwrap_err().message,
+            prover.begin_one_shot_proof(case.input).unwrap_err().message,
+            prover.compiled_sage_program().unwrap_err().message,
             prover
-                .begin_one_shot_proof(case.input.to_owned())
-                .unwrap_err(),
-            prover.compiled_sage_program().unwrap_err(),
-            prover
-                .begin_one_shot_manifest_proof(case.input.to_owned(), &[], &"0".repeat(64))
-                .unwrap_err(),
+                .begin_one_shot_manifest_proof(case.input, &[], &"0".repeat(64))
+                .unwrap_err()
+                .message,
         ] {
             assert!(error.contains(&released), "{error}");
         }
@@ -918,12 +955,12 @@ mod tests {
         assert!(prover.finish_manifest_proof().is_err());
         assert!(
             prover
-                .begin_one_shot_manifest_proof(case.input.to_owned(), &manifest, &"0".repeat(64))
+                .begin_one_shot_manifest_proof(case.input, &manifest, &"0".repeat(64))
                 .is_err()
         );
         assert!(!prover.graph_released());
         prover
-            .begin_one_shot_manifest_proof(case.input.to_owned(), &manifest, &manifest_sha256)
+            .begin_one_shot_manifest_proof(case.input, &manifest, &manifest_sha256)
             .unwrap();
         assert!(prover.graph_released() && prover.proof_active());
         for chunk in case.zkey.chunks(64 * 1024) {
@@ -936,7 +973,7 @@ mod tests {
         // A chunk that is not the manifest's is refused before it is parsed.
         let mut prover = session::<E>(case, 13, 65_536);
         prover
-            .begin_one_shot_manifest_proof(case.input.to_owned(), &manifest, &manifest_sha256)
+            .begin_one_shot_manifest_proof(case.input, &manifest, &manifest_sha256)
             .unwrap();
         let mut corrupted = case.zkey.to_vec();
         corrupted[100] ^= 1;
@@ -965,7 +1002,7 @@ mod tests {
         };
         let mut prover = load(&program, &program_sha256, &graph_sha256).unwrap();
         authenticate(&mut prover, case.zkey);
-        prover.begin_one_shot_proof(case.input.to_owned()).unwrap();
+        prover.begin_one_shot_proof(case.input).unwrap();
         assert_publics(case, &frame(&mut prover, case.zkey, 4096).unwrap());
 
         assert!(load(&program, &"0".repeat(64), &graph_sha256).is_err());
@@ -988,11 +1025,11 @@ mod tests {
         // The pass restarts after each mismatch, so the zkey can be fed again.
         for _ in 0..2 {
             prover.authenticate_zkey_chunk(case.zkey).unwrap();
-            let error = prover.finish_zkey_authentication().unwrap_err();
+            let error = prover.finish_zkey_authentication().unwrap_err().message;
             assert!(error.contains("restarted"), "{error}");
             assert!(!prover.zkey_authenticated());
         }
-        assert!(prover.begin_proof(case.input.to_owned()).is_err());
+        assert!(prover.begin_proof(case.input).is_err());
         assert!(
             StreamingSession::<E>::from_signet(
                 case.class,
@@ -1018,6 +1055,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "bn254")]
     #[test]
     fn bn254_session_runs_every_proof_stream() {
         exercise::<Bn254>(&bn254());
@@ -1031,7 +1069,7 @@ mod tests {
 
     /// Each curve's session refuses the other curve's graph, and its prover
     /// refuses the other curve's zkey even under a matching pin.
-    #[cfg(feature = "bls12-381")]
+    #[cfg(all(feature = "bn254", feature = "bls12-381"))]
     #[test]
     fn sessions_refuse_the_other_curves_artifacts() {
         use ark_bls12_381::Bls12_381;
@@ -1071,7 +1109,7 @@ mod tests {
             65_536,
         );
         authenticate(&mut prover, bn.zkey);
-        prover.begin_proof(bls.input.to_owned()).unwrap();
+        prover.begin_proof(bls.input).unwrap();
         assert!(frame(&mut prover, bn.zkey, 4096).is_err());
     }
 

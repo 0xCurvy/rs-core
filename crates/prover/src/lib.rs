@@ -1,3 +1,8 @@
+// Without a curve feature the shared code has no user.
+#![cfg_attr(
+    not(any(feature = "bn254", feature = "bls12-381")),
+    allow(dead_code, unused)
+)]
 #![doc = include_str!("../README.md")]
 #![forbid(unsafe_code)]
 // Unit tests exercise the deprecated BN254 API.
@@ -11,7 +16,7 @@
 //! SHA-256 digest for the zkey. Whole-key native loads authenticate before parsing;
 //! seekable readers also authenticate every buffered chunk before exposing it
 //! to the parser, so concurrent writes cannot substitute bytes after hashing.
-//! The prototype forward parser now uses the same authenticated chunk view.
+//! The one-pass parser (`zkey-single-pass`) uses the same authenticated chunk view.
 //! One-pass manifest loads authenticate each chunk before parsing. The browser
 //! two-response adapter records private chunk hashes during authentication and
 //! checks each second-response chunk before exposing its bytes to the parser.
@@ -35,12 +40,13 @@
 //! `ZkeyChunkManifest::verify_reader` recomputes it, so release tooling must
 //! run it before publishing a manifest pin.
 //!
-//! [`Prover::verifying_key_digest`] exists to make that practical. It is 32
-//! bytes and stable across artifact rebuilds, so it can live in application
-//! code or be derived from the verifier contract, while the zkey digest - which
-//! moves whenever the artifact is re-attested or recompressed - can be fetched.
-//! A substituted key from a foreign setup then fails the verifying-key
-//! comparison even when its own pin is consistent.
+//! The zkey pin (or the manifest pin) must always come from a trusted source.
+//! `Prover::verifying_key_digest` does not replace it: the digest covers the
+//! verifying key only, not the proving points, so a key with altered proving
+//! points has the genuine digest and can make proving succeed or fail
+//! depending on a private witness value. Comparing the digest with a constant
+//! taken from the deployed verifier is an additional check against a key for
+//! another circuit or ceremony.
 //!
 //! Note that an attacker able to change a pin can usually change the code that
 //! reads it, and code that computes the witness can exfiltrate it directly. The
@@ -66,6 +72,23 @@
 //! keeps CSR constraints, which never need conversion to arkworks' nested
 //! matrix type.
 
+/// Runs each generic test over every curve the build has.
+#[cfg(test)]
+macro_rules! for_each_curve {
+    ($($(#[$meta:meta])* $name:ident),+ $(,)?) => {
+        #[cfg(feature = "bn254")]
+        mod bn254 {
+            $($(#[$meta])* #[test] fn $name() { super::$name::<ark_bn254::Bn254>(); })+
+        }
+        #[cfg(feature = "bls12-381")]
+        mod bls12_381 {
+            $($(#[$meta])* #[test] fn $name() { super::$name::<ark_bls12_381::Bls12_381>(); })+
+        }
+    };
+}
+#[cfg(test)]
+mod test_curves;
+
 pub mod artifacts;
 #[cfg(feature = "bls12-381")]
 pub mod bls12_381;
@@ -75,7 +98,7 @@ mod curve;
 pub use curve::CircomCurve;
 #[doc(hidden)]
 pub mod phase_timing;
-#[cfg(all(feature = "bench", feature = "parallel"))]
+#[cfg(all(feature = "bn254", feature = "bench", feature = "parallel"))]
 #[deprecated(note = "BN254 is removed in a future release")]
 #[allow(deprecated)]
 pub mod proof_bench;
@@ -86,10 +109,10 @@ pub mod qap;
     target_feature = "simd128"
 ))]
 mod simd_fft;
-#[cfg(feature = "scratch")]
+#[cfg(all(feature = "bn254", feature = "scratch"))]
 #[allow(deprecated)]
 mod workspace;
-#[cfg(feature = "scratch")]
+#[cfg(all(feature = "bn254", feature = "scratch"))]
 #[allow(deprecated)]
 pub use workspace::ProofWorkspace;
 #[cfg(feature = "sparrow")]
@@ -98,11 +121,14 @@ pub mod sparrow;
 pub use sparrow::{StreamingAuthenticator, StreamingConfig, StreamingError};
 #[cfg(feature = "sparrow")]
 #[allow(deprecated)]
+#[cfg(feature = "bn254")]
 pub use sparrow::{StreamingProofBuilder, StreamingProver};
 pub mod wtns;
 // The derive of the deprecated `ZVerifyingKey` expands outside the struct.
 #[allow(deprecated)]
 pub mod zkey;
+pub use zkey::ZkeyError;
+mod zkey_format;
 
 mod authenticated_reader;
 mod groth16_prover;
@@ -118,17 +144,17 @@ use std::io::{Cursor, Read, Seek};
 
 use phase_timing::phase;
 
+#[cfg(feature = "bn254")]
 use ark_bn254::Bn254;
-#[cfg(feature = "scratch")]
+#[cfg(all(feature = "bn254", feature = "scratch"))]
 use ark_bn254::Fr;
 use ark_ec::AffineRepr;
-use ark_ec::short_weierstrass::Affine;
+use ark_ec::short_weierstrass::{Affine, SWCurveConfig};
 use ark_ff::{BigInteger, One, PrimeField, UniformRand};
 use ark_groth16::{
     Groth16, PreparedVerifyingKey, Proof, ProvingKey, VerifyingKey, prepare_verifying_key,
 };
 use ark_relations::gr1cs::SynthesisError;
-use ark_serialize::SerializationError;
 use curvy_witness::WitnessError;
 use num_bigint::BigUint;
 use sha2::{Digest, Sha256};
@@ -183,7 +209,7 @@ pub enum ProverError {
     #[error("failed to read zkey: {0}")]
     ZkeyIo(#[from] std::io::Error),
     #[error("invalid zkey: {0}")]
-    InvalidZkey(SerializationError),
+    InvalidZkey(ZkeyError),
     #[error(transparent)]
     InvalidWitness(#[from] WtnsError),
     #[error(transparent)]
@@ -196,15 +222,19 @@ pub enum ProverError {
     ProofGeneration(SynthesisError),
     #[error("Groth16 verification failed: {0}")]
     Verification(SynthesisError),
-    #[error("generated Groth16 proof did not verify")]
+    #[error(
+        "generated Groth16 proof did not verify: the inputs probably do not satisfy the circuit"
+    )]
     SelfVerificationFailed,
+    #[error("generated Groth16 proof has a point outside the prime-order subgroup")]
+    ProofNotInSubgroup,
 }
 
 /// Parsed, reusable proving key and constraint matrices for one circuit over
 /// the pairing `E`.
 ///
-/// [`Prover`] is the BN254 prover. With the `bls12-381` feature,
-/// [`bls12_381::Prover`] is the BLS12-381 one. Both prove with the same
+/// `Prover` is the BN254 prover. With the `bls12-381` feature,
+/// `bls12_381::Prover` is the BLS12-381 one. Both prove with the same
 /// batch-affine MSM and Circom QAP reduction.
 pub struct Groth16Prover<E: CircomCurve> {
     pk: ProvingKey<E>,
@@ -213,6 +243,7 @@ pub struct Groth16Prover<E: CircomCurve> {
     assignment_size: usize,
 }
 
+#[cfg(feature = "bn254")]
 /// The BN254 prover for one circuit.
 #[deprecated(note = "BN254 is removed in a future release; use `curvy_prover::bls12_381::Prover`")]
 pub type Prover = Groth16Prover<Bn254>;
@@ -229,39 +260,38 @@ impl<E: CircomCurve> Groth16Prover<E> {
     /// Authenticate and parse a seekable zkey without retaining the complete
     /// artifact in memory.
     ///
-    /// By default, the reader is rewound and hashed to EOF while recording a
-    /// digest for each 64 KiB chunk. Once the whole-artifact pin matches, every
-    /// parser read is served from a private chunk buffer checked against those
+    /// The reader is rewound and hashed to EOF while recording a digest for
+    /// each 64 KiB chunk. Once the whole-artifact pin matches, every parser
+    /// read is served from a private chunk buffer checked against those
     /// digests. This also authenticates rereads after seeks, so a backing store
     /// rewritten during parsing cannot substitute bytes. Besides the parsed
     /// key and point conversion buffer, this retains 64 KiB plus 32 bytes per
     /// chunk, rather than a full artifact snapshot.
-    ///
-    /// The `zkey-single-pass` feature instead parses the artifact in one forward
-    /// walk over the same authenticated chunk view. It no longer permits
-    /// parsing or artifact-sized allocations before the whole pin matches.
     pub fn from_zkey_reader<R: Read + Seek>(
         reader: &mut R,
         expected_sha256: &str,
     ) -> Result<Self, ProverError> {
-        #[cfg(feature = "zkey-single-pass")]
-        {
-            let mut authenticated =
-                authenticated_reader::AuthenticatedReader::new(reader, expected_sha256)?;
-            let (pk, matrices, digest) = zkey::read_zkey_sequential_for::<E, _>(&mut authenticated)
-                .map_err(ProverError::InvalidZkey)?;
-            // Nothing parsed above has been handed to a caller yet, so a
-            // mismatch here drops the key material entirely.
-            verify_digest(digest, expected_sha256)?;
-            zkey::spot_check(&pk).map_err(ProverError::InvalidZkey)?;
-            Ok(Self::from_parsed(pk, matrices))
-        }
-        #[cfg(not(feature = "zkey-single-pass"))]
-        {
-            let mut authenticated =
-                authenticated_reader::AuthenticatedReader::new(reader, expected_sha256)?;
-            Self::from_authenticated_zkey_reader(&mut authenticated)
-        }
+        let mut authenticated =
+            authenticated_reader::AuthenticatedReader::new(reader, expected_sha256)?;
+        Self::from_authenticated_zkey_reader(&mut authenticated)
+    }
+
+    /// [`Self::from_zkey_reader`], parsing in one forward walk over the same
+    /// authenticated chunk view. The Groth16 header must precede the sections
+    /// it sizes.
+    #[cfg(feature = "zkey-single-pass")]
+    pub fn from_zkey_reader_single_pass<R: Read + Seek>(
+        reader: &mut R,
+        expected_sha256: &str,
+    ) -> Result<Self, ProverError> {
+        let mut authenticated =
+            authenticated_reader::AuthenticatedReader::new(reader, expected_sha256)?;
+        let (pk, matrices, digest) =
+            zkey::read_zkey_sequential_for::<E, _>(&mut authenticated).map_err(zkey_error)?;
+        // Nothing parsed above has been handed to a caller yet, so a
+        // mismatch here drops the key material entirely.
+        verify_digest(digest, expected_sha256)?;
+        Ok(Self::from_parsed(pk, matrices))
     }
 
     /// Authenticate, decode and parse a compact zkey (see [`compact_zkey`]).
@@ -332,19 +362,17 @@ impl<E: CircomCurve> Groth16Prover<E> {
         // its typed error; surface that rather than a generic I/O failure.
         let parsed = zkey::read_zkey_forward(&mut authenticated, manifest.zkey_bytes(), false);
         let (pk, matrices, _) = parsed.map_err(|error| match error {
-            SerializationError::IoError(error) => error
+            ZkeyError::Io(error) => error
                 .downcast::<ArtifactError>()
                 .unwrap_or_else(ArtifactError::Io),
-            error => ArtifactError::InvalidZkey(error.to_string()),
+            error => ArtifactError::InvalidZkey(error),
         })?;
         authenticated.finish()?;
-        zkey::spot_check(&pk).map_err(|error| ArtifactError::InvalidZkey(error.to_string()))?;
         Ok(Self::from_parsed(pk, matrices))
     }
 
     fn from_authenticated_zkey_reader<R: Read + Seek>(reader: &mut R) -> Result<Self, ProverError> {
-        let (pk, matrices) =
-            zkey::read_zkey_for::<E, _>(reader).map_err(ProverError::InvalidZkey)?;
+        let (pk, matrices) = zkey::read_zkey_for::<E, _>(reader).map_err(zkey_error)?;
         Ok(Self::from_parsed(pk, matrices))
     }
 
@@ -385,6 +413,9 @@ impl<E: CircomCurve> Groth16Prover<E> {
     /// It is also stable across artifact churn: rebuilding a zkey with a new
     /// contributions section changes the zkey digest but not this one.
     ///
+    /// It covers no proving point, so it does not replace the zkey pin, which
+    /// must come from a trusted source.
+    ///
     /// The exact bytes hashed are documented on the private
     /// `verifying_key_digest` helper in this module, and are stable by design:
     /// the encoding is defined here rather than delegated to a dependency.
@@ -401,16 +432,19 @@ impl<E: CircomCurve> Groth16Prover<E> {
 
     /// Generate a proof without verifying it. Use [`Self::prove_assignment`] to
     /// reject unsatisfied witnesses before returning a proof bundle.
+    ///
+    /// A proof with a point outside the prime-order subgroup is
+    /// [`ProverError::ProofNotInSubgroup`].
     pub fn prove(&self, full_assignment: &[E::ScalarField]) -> Result<Proof<E>, ProverError> {
         self.validate_assignment(full_assignment)?;
         let mut rng = ark_std::rand::rngs::OsRng;
-        let r = E::ScalarField::rand(&mut rng);
-        let s = E::ScalarField::rand(&mut rng);
+        let r = zeroize::Zeroizing::new(E::ScalarField::rand(&mut rng));
+        let s = zeroize::Zeroizing::new(E::ScalarField::rand(&mut rng));
         #[cfg(feature = "compact-matrix")]
         let proof = groth16_prover::create_proof_with_compact_matrices(
             &self.pk,
-            r,
-            s,
+            *r,
+            *s,
             &self.matrices.matrices,
             self.matrices.num_instance_variables,
             self.matrices.num_constraints,
@@ -420,15 +454,15 @@ impl<E: CircomCurve> Groth16Prover<E> {
         #[cfg(not(feature = "compact-matrix"))]
         let proof = groth16_prover::create_proof_with_matrices(
             &self.pk,
-            r,
-            s,
+            *r,
+            *s,
             &self.matrices.matrices,
             self.matrices.num_instance_variables,
             self.matrices.num_constraints,
             full_assignment,
         );
 
-        proof.map_err(ProverError::ProofGeneration)
+        checked_proof::<E>(proof)
     }
 
     pub fn public_inputs<'a>(
@@ -470,6 +504,7 @@ impl<E: CircomCurve> Groth16Prover<E> {
             ProofBundle {
                 proof_json: proof_to_snarkjs_json(&proof),
                 public_signals_json: publics_to_json(public_inputs),
+                verifying_key_digest: self.verifying_key_digest(),
             }
         ))
     }
@@ -493,6 +528,7 @@ impl<E: CircomCurve> Groth16Prover<E> {
     }
 }
 
+#[cfg(feature = "bn254")]
 /// Buffers only the BN254 prover has.
 impl Groth16Prover<Bn254> {
     /// Experimental buffer reuse. A mutable workspace cannot serve concurrent proofs.
@@ -507,28 +543,28 @@ impl Groth16Prover<Bn254> {
         let lease = workspace::Lease(workspace);
         self.validate_assignment(full_assignment)?;
         let mut rng = ark_std::rand::rngs::OsRng;
-        groth16_prover::create_proof_with_workspace(
+        checked_proof::<Bn254>(groth16_prover::create_proof_with_workspace(
             self,
             Fr::rand(&mut rng),
             Fr::rand(&mut rng),
             full_assignment,
             lease.0,
-        )
-        .map_err(ProverError::ProofGeneration)
+        ))
     }
 }
 
 /// HAWK resident prover over the pairing `E`: an authenticated graph and fully
 /// loaded proving key.
 ///
-/// [`ResidentProver`] is the BN254 prover; with `bls12-381`,
-/// [`bls12_381::ResidentProver`] is the BLS12-381 one. The graph must be over
+/// `ResidentProver` is the BN254 prover; with `bls12-381`,
+/// `bls12_381::ResidentProver` is the BLS12-381 one. The graph must be over
 /// `E`'s scalar field.
 pub struct ResidentGroth16Prover<E: CircomCurve> {
     prover: Groth16Prover<E>,
     witness_graph: ResidentWitness<E::ScalarField>,
 }
 
+#[cfg(feature = "bn254")]
 /// HAWK resident BN254 prover.
 #[deprecated(
     note = "BN254 is removed in a future release; use `curvy_prover::bls12_381::ResidentProver`"
@@ -607,7 +643,7 @@ impl<E: CircomCurve> ResidentGroth16Prover<E> {
     }
 
     /// SHA-256 over the loaded key's verifying key. See
-    /// [`Prover::verifying_key_digest`].
+    /// `Prover::verifying_key_digest`.
     pub fn verifying_key_digest(&self) -> String {
         self.prover.verifying_key_digest()
     }
@@ -786,6 +822,7 @@ impl<E: CircomCurve> ResidentGroth16Prover<E> {
     }
 }
 
+#[cfg(feature = "bn254")]
 /// Buffers only the BN254 resident prover has.
 impl ResidentGroth16Prover<Bn254> {
     /// Optional bounded witness, FFT, and MSM-scalar reuse, with self-verification.
@@ -807,6 +844,7 @@ impl ResidentGroth16Prover<Bn254> {
             Ok(ProofBundle {
                 proof_json: proof_to_snarkjs_json(&generated),
                 public_signals_json: publics_to_json(publics),
+                verifying_key_digest: self.prover.verifying_key_digest(),
             })
         };
         match &self.witness_graph {
@@ -821,27 +859,59 @@ impl ResidentGroth16Prover<Bn254> {
     }
 }
 
+/// Whether `A`, `B` and `C` are on their curves and in the prime-order
+/// subgroups. Every proof this crate returns passes: the pairing equation
+/// ignores a cofactor component of `A` or `C`, so verification alone does not
+/// show that a proof carries none.
+fn in_subgroup<E: CircomCurve>(proof: &Proof<E>) -> bool {
+    fn member<P: SWCurveConfig>(point: &Affine<P>) -> bool {
+        point.is_zero() || (point.is_on_curve() && point.is_in_correct_subgroup_assuming_on_curve())
+    }
+    member(&proof.a) && member(&proof.b) && member(&proof.c)
+}
+
+fn checked_proof<E: CircomCurve>(
+    proof: Result<Proof<E>, SynthesisError>,
+) -> Result<Proof<E>, ProverError> {
+    let proof = proof.map_err(ProverError::ProofGeneration)?;
+    if !phase!("proof.subgroup", in_subgroup::<E>(&proof)) {
+        return Err(ProverError::ProofNotInSubgroup);
+    }
+    Ok(proof)
+}
+
+/// A self-verified proof in snarkjs JSON.
 pub struct ProofBundle {
     pub proof_json: String,
     pub public_signals_json: String,
+    /// The proving key's verifying key digest, as
+    /// `Prover::verifying_key_digest` gives it.
+    pub verifying_key_digest: String,
 }
 
-/// Compact-zkey failures surface as zkey I/O errors, so `ProverError` keeps its
-/// variants with or without the feature. The typed error is the `io::Error`'s
-/// inner error.
+/// A failed read is [`ProverError::ZkeyIo`]; every other refusal is about the
+/// key itself.
+fn zkey_error(error: ZkeyError) -> ProverError {
+    match error {
+        ZkeyError::Io(error) => ProverError::ZkeyIo(error),
+        error => ProverError::InvalidZkey(error),
+    }
+}
+
 #[cfg(feature = "compact-zkey")]
 fn compact_zkey_error(error: compact_zkey::CompactZkeyError) -> ProverError {
-    match error {
-        compact_zkey::CompactZkeyError::Io(error) => ProverError::ZkeyIo(error),
-        error => ProverError::ZkeyIo(std::io::Error::new(std::io::ErrorKind::InvalidData, error)),
-    }
+    use compact_zkey::CompactZkeyError;
+    zkey_error(match error {
+        CompactZkeyError::Io(error) => ZkeyError::Io(error),
+        CompactZkeyError::AllocationFailed { .. } => ZkeyError::Allocation,
+        error => ZkeyError::CompactZkey(error),
+    })
 }
 
 fn verify_sha256(bytes: &[u8], expected_sha256: &str) -> Result<(), ProverError> {
     // Many 1 MiB updates, not one call over the whole artifact: V8 runs a WASM
     // call to completion in the tier it started in, so a single digest of a
-    // freshly loaded module hashed 90-230 MB zkeys in baseline code, 6x slower
-    // (benchmarks 6.11).
+    // freshly loaded module hashed 90-230 MB zkeys in baseline code, 6x slower.
     let mut hasher = Sha256::new();
     for chunk in bytes.chunks(1 << 20) {
         hasher.update(chunk);
@@ -980,10 +1050,13 @@ pub fn assignment_to_packed_be<F: PrimeField<BigInt = ark_ff::BigInt<4>>>(
 ) -> Vec<u8> {
     let mut packed = Vec::with_capacity(assignment.len().saturating_mul(32));
     for scalar in assignment {
-        let bigint = scalar.into_bigint();
+        // Wiped: the assignment is secret, and on WASM the stack is memory
+        // that outlives the call.
+        let mut bigint = scalar.into_bigint();
         for limb in bigint.as_ref().iter().rev() {
             packed.extend_from_slice(&limb.to_be_bytes());
         }
+        zeroize::Zeroize::zeroize(&mut bigint);
     }
     packed
 }
@@ -997,11 +1070,10 @@ mod wasm_api;
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn identity_proof_elements_use_snarkjs_projective_zero() {
-        let proof = ark_groth16::Proof::<ark_bn254::Bn254>::default();
+    fn identity_proof_elements_use_snarkjs_projective_zero<E: TestCurve>() {
+        let proof = ark_groth16::Proof::<E>::default();
         let encoded: serde_json::Value =
-            serde_json::from_str(&super::proof_to_snarkjs_json(&proof)).unwrap();
+            serde_json::from_str(&super::proof_to_snarkjs_json::<E>(&proof)).unwrap();
         assert_eq!(encoded["pi_a"], serde_json::json!(["0", "1", "0"]));
         assert_eq!(encoded["pi_c"], encoded["pi_a"]);
         assert_eq!(
@@ -1014,10 +1086,8 @@ mod tests {
 
     use sha2::{Digest, Sha256};
 
-    use super::{Prover, ProverError, verify_sha256};
-    use ark_serialize::SerializationError;
-
-    const ZKEY: &[u8] = include_bytes!("../testdata/multiplier.zkey");
+    use super::{Groth16Prover, ProverError, verify_sha256};
+    use crate::test_curves::{TestCurve, header_points};
 
     #[test]
     fn rejects_an_untrusted_zkey_before_parsing() {
@@ -1033,14 +1103,13 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn rejects_malformed_zkey_after_its_digest_matches() {
+    fn rejects_malformed_zkey_after_its_digest_matches<E: TestCurve>() {
         let bytes = b"not a zkey";
         let digest = Sha256::digest(bytes)
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect::<String>();
-        let error = Prover::from_zkey_bytes(bytes, &digest)
+        let error = Groth16Prover::<E>::from_zkey_bytes(bytes, &digest)
             .err()
             .expect("zkey parser must reject junk");
         assert!(matches!(error, ProverError::InvalidZkey(_)));
@@ -1048,15 +1117,14 @@ mod tests {
 
     /// Every field a Groth16 verifier encodes must reach the digest, including
     /// the length and the order of the input commitments.
-    #[test]
-    fn verifying_key_digest_covers_every_verifier_field() {
-        let expected = Sha256::digest(ZKEY)
+    fn verifying_key_digest_covers_every_verifier_field<E: TestCurve>() {
+        let expected = Sha256::digest(E::ZKEY)
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect::<String>();
-        let prover = Prover::from_zkey_bytes(ZKEY, &expected).expect("fixture zkey");
+        let prover = Groth16Prover::<E>::from_zkey_bytes(E::ZKEY, &expected).expect("fixture zkey");
         let vk = &prover.pk.vk;
-        let base = super::verifying_key_digest::<ark_bn254::Bn254>(vk);
+        let base = super::verifying_key_digest::<E>(vk);
 
         let mut alpha = vk.clone();
         alpha.alpha_g1 = -alpha.alpha_g1;
@@ -1087,20 +1155,19 @@ mod tests {
         }
 
         // Stable across repeated loads of the same artifact.
-        let again = Prover::from_zkey_bytes(ZKEY, &expected).expect("fixture zkey");
+        let again = Groth16Prover::<E>::from_zkey_bytes(E::ZKEY, &expected).expect("fixture zkey");
         assert_eq!(super::verifying_key_digest(&again.pk.vk), base);
     }
 
-    #[test]
-    fn seekable_reader_authenticates_then_parses_the_same_zkey() {
-        let digest = Sha256::digest(ZKEY)
+    fn seekable_reader_authenticates_then_parses_the_same_zkey<E: TestCurve>() {
+        let digest = Sha256::digest(E::ZKEY)
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect::<String>();
-        let prover = Prover::from_zkey_reader(&mut Cursor::new(ZKEY), &digest)
+        let prover = Groth16Prover::<E>::from_zkey_reader(&mut Cursor::new(E::ZKEY), &digest)
             .expect("fixture reader must parse");
-        assert_eq!(prover.num_constraints(), 1);
-        assert_eq!(prover.num_public(), 1);
+        assert_eq!(prover.num_constraints(), E::CONSTRAINTS);
+        assert_eq!(prover.num_public(), E::PUBLIC_INPUTS);
     }
 
     /// A backing store that serves one artifact for its first `switch_after`
@@ -1148,9 +1215,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn seekable_reader_rejects_a_zkey_that_changes_under_the_parser() {
-        let digest = Sha256::digest(ZKEY)
+    fn seekable_reader_rejects_a_zkey_that_changes_under_the_parser<E: TestCurve>() {
+        let digest = Sha256::digest(E::ZKEY)
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect::<String>();
@@ -1158,32 +1224,30 @@ mod tests {
         // Swap after the authentication pass. The default reader must reject
         // the changed chunk before exposing any of it to the parser.
         let (switch_after, second) = {
-            let mut swapped = ZKEY.to_vec();
+            let mut swapped = E::ZKEY.to_vec();
             let last = swapped.len() - 1;
             swapped[last] ^= 0xff;
-            (ZKEY.len() as u64, swapped)
+            (E::ZKEY.len() as u64, swapped)
         };
 
         let mut reader = MutatingReader {
-            first: ZKEY.to_vec(),
+            first: E::ZKEY.to_vec(),
             second,
             switch_after,
             delivered: 0,
             position: 0,
         };
-        let error = Prover::from_zkey_reader(&mut reader, &digest)
+        let error = Groth16Prover::<E>::from_zkey_reader(&mut reader, &digest)
             .err()
             .expect("a zkey that changed under the parser must be rejected");
-        assert!(matches!(
-            error,
-            ProverError::InvalidZkey(SerializationError::IoError(_))
-        ));
+        assert!(matches!(error, ProverError::ZkeyIo(_)));
     }
 
     /// Serves the trusted bytes to bulk hash passes, but a different valid key
     /// to smaller parser reads. Hashing before and after parsing accepts this
     /// reader; checking the bytes actually exposed to the parser must reject it.
     struct ParseOnlyMutatingReader {
+        trusted: &'static [u8],
         changed: Vec<u8>,
         position: u64,
     }
@@ -1191,7 +1255,7 @@ mod tests {
     impl Read for ParseOnlyMutatingReader {
         fn read(&mut self, output: &mut [u8]) -> std::io::Result<usize> {
             let source = if output.len() >= 64 * 1024 {
-                ZKEY
+                self.trusted
             } else {
                 &self.changed
             };
@@ -1205,26 +1269,26 @@ mod tests {
 
     impl Seek for ParseOnlyMutatingReader {
         fn seek(&mut self, target: SeekFrom) -> std::io::Result<u64> {
-            let mut cursor = Cursor::new(ZKEY);
+            let mut cursor = Cursor::new(self.trusted);
             cursor.set_position(self.position);
             self.position = cursor.seek(target)?;
             Ok(self.position)
         }
     }
 
-    #[test]
-    fn seekable_reader_rejects_a_transient_valid_key_substitution() {
-        let mut changed = ZKEY.to_vec();
+    fn seekable_reader_rejects_a_transient_valid_key_substitution<E: TestCurve>() {
+        let mut changed = E::ZKEY.to_vec();
         let mut offset = 12;
         loop {
-            let id = u32::from_le_bytes(ZKEY[offset..offset + 4].try_into().unwrap());
+            let id = u32::from_le_bytes(E::ZKEY[offset..offset + 4].try_into().unwrap());
             let length =
-                u64::from_le_bytes(ZKEY[offset + 4..offset + 12].try_into().unwrap()) as usize;
+                u64::from_le_bytes(E::ZKEY[offset + 4..offset + 12].try_into().unwrap()) as usize;
             offset += 12;
             if id == 2 {
                 // Replace alpha1 with the distinct, valid beta1 point.
-                changed[offset + 84..offset + 148]
-                    .copy_from_slice(&ZKEY[offset + 148..offset + 212]);
+                let alpha = offset + header_points::<E>();
+                let beta = alpha + E::G1_BYTES;
+                changed[alpha..beta].copy_from_slice(&E::ZKEY[beta..beta + E::G1_BYTES]);
                 break;
             }
             offset += length;
@@ -1235,40 +1299,42 @@ mod tests {
                 .map(|byte| format!("{byte:02x}"))
                 .collect::<String>()
         };
-        let expected = digest(ZKEY);
-        let trusted = Prover::from_zkey_bytes(ZKEY, &expected).unwrap();
-        let substituted = Prover::from_zkey_bytes(&changed, &digest(&changed)).unwrap();
+        let expected = digest(E::ZKEY);
+        let trusted = Groth16Prover::<E>::from_zkey_bytes(E::ZKEY, &expected).unwrap();
+        let substituted = Groth16Prover::<E>::from_zkey_bytes(&changed, &digest(&changed)).unwrap();
         assert_ne!(
             trusted.verifying_key_digest(),
             substituted.verifying_key_digest()
         );
         let mut reader = ParseOnlyMutatingReader {
+            trusted: E::ZKEY,
             changed,
             position: 0,
         };
-        assert!(Prover::from_zkey_reader(&mut reader, &expected).is_err());
+        assert!(Groth16Prover::<E>::from_zkey_reader(&mut reader, &expected).is_err());
     }
 
     /// Re-emit the fixture with its sections in a different order.
     #[cfg(feature = "zkey-single-pass")]
-    fn reordered_zkey(reorder: impl Fn(&mut Vec<(u32, Vec<u8>)>)) -> Vec<u8> {
-        let count = u32::from_le_bytes(ZKEY[8..12].try_into().expect("section count"));
+    fn reordered_zkey<E: TestCurve>(reorder: impl Fn(&mut Vec<(u32, Vec<u8>)>)) -> Vec<u8> {
+        let count = u32::from_le_bytes(E::ZKEY[8..12].try_into().expect("section count"));
         let mut sections = Vec::new();
         let mut offset = 12;
         for _ in 0..count {
-            let id = u32::from_le_bytes(ZKEY[offset..offset + 4].try_into().expect("section id"));
+            let id =
+                u32::from_le_bytes(E::ZKEY[offset..offset + 4].try_into().expect("section id"));
             let length = u64::from_le_bytes(
-                ZKEY[offset + 4..offset + 12]
+                E::ZKEY[offset + 4..offset + 12]
                     .try_into()
                     .expect("section length"),
             ) as usize;
             let start = offset + 12;
-            sections.push((id, ZKEY[start..start + length].to_vec()));
+            sections.push((id, E::ZKEY[start..start + length].to_vec()));
             offset = start + length;
         }
         reorder(&mut sections);
 
-        let mut out = ZKEY[..12].to_vec();
+        let mut out = E::ZKEY[..12].to_vec();
         for (id, body) in sections {
             out.extend_from_slice(&id.to_le_bytes());
             out.extend_from_slice(&(body.len() as u64).to_le_bytes());
@@ -1281,9 +1347,8 @@ mod tests {
     /// 5, 6, 7, 10), so the streaming walk must not assume they are. What it
     /// does need is the Groth header before the queries it sizes.
     #[cfg(feature = "zkey-single-pass")]
-    #[test]
-    fn streaming_reader_refuses_a_zkey_whose_header_follows_its_queries() {
-        let bytes = reordered_zkey(|sections| {
+    fn streaming_reader_refuses_a_zkey_whose_header_follows_its_queries<E: TestCurve>() {
+        let bytes = reordered_zkey::<E>(|sections| {
             let header = sections
                 .iter()
                 .position(|(id, _)| *id == 2)
@@ -1296,9 +1361,26 @@ mod tests {
             .map(|byte| format!("{byte:02x}"))
             .collect::<String>();
 
-        let error = Prover::from_zkey_reader(&mut Cursor::new(bytes), &digest)
-            .err()
-            .expect("a query cannot be sized before its header has been read");
-        assert!(matches!(error, ProverError::InvalidZkey(_)));
+        Groth16Prover::<E>::from_zkey_reader(&mut Cursor::new(&bytes), &digest)
+            .expect("the seeking reader takes any section order");
+        let error =
+            Groth16Prover::<E>::from_zkey_reader_single_pass(&mut Cursor::new(bytes), &digest)
+                .err()
+                .expect("a query cannot be sized before its header has been read");
+        assert!(matches!(
+            error,
+            ProverError::InvalidZkey(crate::ZkeyError::SectionOrder { requires: 2, .. })
+        ));
     }
+
+    for_each_curve!(
+        identity_proof_elements_use_snarkjs_projective_zero,
+        rejects_malformed_zkey_after_its_digest_matches,
+        verifying_key_digest_covers_every_verifier_field,
+        seekable_reader_authenticates_then_parses_the_same_zkey,
+        seekable_reader_rejects_a_zkey_that_changes_under_the_parser,
+        seekable_reader_rejects_a_transient_valid_key_substitution,
+        #[cfg(feature = "zkey-single-pass")]
+        streaming_reader_refuses_a_zkey_whose_header_follows_its_queries,
+    );
 }

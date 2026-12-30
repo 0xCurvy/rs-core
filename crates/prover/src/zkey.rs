@@ -31,8 +31,7 @@
 //!  PointsH(9)
 //!  Contributions(10)
 use ark_ec::short_weierstrass::Affine;
-use ark_ff::{BigInt, BigInteger, PrimeField, Zero};
-use ark_poly::{EvaluationDomain, GeneralEvaluationDomain};
+use ark_ff::{BigInt, PrimeField, Zero};
 #[cfg(not(feature = "compact-matrix"))]
 use ark_relations::utils::matrix::Matrix;
 use ark_serialize::{CanonicalDeserialize, SerializationError};
@@ -40,15 +39,18 @@ use byteorder::{LittleEndian, ReadBytesExt};
 #[cfg(any(feature = "zkey-single-pass", feature = "zkey-manifest"))]
 use sha2::{Digest, Sha256};
 
-use std::{
-    collections::HashMap,
-    io::{Read, Seek, SeekFrom},
-};
+use std::io::{Read, Seek, SeekFrom};
 
 use crate::curve::CircomCurve;
 use crate::phase_timing::phase;
 #[cfg(feature = "compact-matrix")]
 use crate::qap::CompactMatrix;
+pub use crate::zkey_format::ZkeyError;
+use crate::zkey_format::{
+    COEFFICIENT_BYTES, FILE_HEADER_BYTES, GrothHeader, SECTION_HEADER_BYTES, SECTIONS, Walk,
+    check_groth_header_length, check_protocol, valid_point,
+};
+#[cfg(feature = "bn254")]
 use ark_bn254::{Bn254, Fq2, Fr, G1Affine, G2Affine};
 use ark_groth16::{ProvingKey, VerifyingKey};
 #[cfg(feature = "parallel")]
@@ -92,12 +94,14 @@ impl<F: PrimeField> ZkeyMatrices<F> {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug)]
 struct Section {
+    id: u32,
     position: u64,
-    size: usize,
+    size: u64,
 }
 
+#[cfg(feature = "bn254")]
 /// Reads a SnarkJS BN254 ZKey file into an Arkworks ProvingKey.
 ///
 /// This performs **no authentication**. Points are constructed unchecked, so
@@ -109,7 +113,7 @@ struct Section {
 )]
 pub fn read_zkey<R: Read + Seek>(
     reader: &mut R,
-) -> IoResult<(ProvingKey<Bn254>, ZkeyMatrices<Fr>)> {
+) -> Result<(ProvingKey<Bn254>, ZkeyMatrices<Fr>), ZkeyError> {
     read_zkey_for::<Bn254, R>(reader)
 }
 
@@ -117,37 +121,14 @@ pub fn read_zkey<R: Read + Seek>(
 /// base and scalar fields.
 pub(crate) fn read_zkey_for<E: CircomCurve, R: Read + Seek>(
     reader: &mut R,
-) -> IoResult<(ProvingKey<E>, ZkeyMatrices<E::ScalarField>)> {
+) -> Result<(ProvingKey<E>, ZkeyMatrices<E::ScalarField>), ZkeyError> {
     let mut binfile = BinFile::new(reader)?;
-    let proving_key = phase!("load.zkey.points", binfile.proving_key::<E>())?;
-    let matrices = phase!("load.zkey.matrices", binfile.matrices::<E>())?;
-    check_domain_size(&proving_key, &matrices)?;
+    let header = binfile.header::<E>()?;
+    let ic = phase!("load.zkey.points", binfile.ic(&header))?;
+    let proving_key = phase!("load.zkey.points", binfile.proving_key(&header, ic))?;
+    let matrices = phase!("load.zkey.matrices", binfile.matrices(&header))?;
     phase!("load.zkey.spot_check", spot_check(&proving_key))?;
     Ok((proving_key, matrices))
-}
-
-/// Reject a Groth header whose QAP domain disagrees with its own constraints.
-///
-/// The prover sizes the witness map from the constraint count, not from the
-/// header, and its H-query MSM pairs bases with scalars only up to the shorter
-/// of the two. A larger declared domain would silently drop H bases, so
-/// [`crate::Prover::prove`] would return an invalid proof instead of an error.
-/// SPARROW makes the same check when it finishes section 4.
-fn check_domain_size<E: CircomCurve>(
-    pk: &ProvingKey<E>,
-    matrices: &ZkeyMatrices<E::ScalarField>,
-) -> IoResult<()> {
-    let used = matrices
-        .num_constraints
-        .checked_add(matrices.num_instance_variables)
-        .ok_or(SerializationError::InvalidData)?;
-    // `h_query.len()` equals the header's domain size: the section length is
-    // checked against it while parsing.
-    let expected = GeneralEvaluationDomain::<E::ScalarField>::new(used).map(|domain| domain.size());
-    if expected != Some(pk.h_query.len()) {
-        return Err(SerializationError::InvalidData);
-    }
-    Ok(())
 }
 
 /// Check that a proving key's CRS is internally consistent.
@@ -177,12 +158,12 @@ fn check_domain_size<E: CircomCurve>(
 /// ones. Full assurance still comes from verifying the artifact against its
 /// r1cs and a public ptau (`snarkjs zkey verify`) before its digest is pinned.
 /// Run this as a second, cheap gate at that same moment - not per load.
-pub fn validate_crs_consistency<E: CircomCurve>(pk: &ProvingKey<E>) -> IoResult<()> {
+pub fn validate_crs_consistency<E: CircomCurve>(pk: &ProvingKey<E>) -> Result<(), ZkeyError> {
     use ark_ec::{AffineRepr, CurveGroup, VariableBaseMSM};
     use ark_std::UniformRand;
 
     if pk.b_g1_query.len() != pk.b_g2_query.len() {
-        return Err(SerializationError::InvalidData);
+        return Err(ZkeyError::Inconsistent("the B queries differ in length"));
     }
 
     let g1 = Affine::<E::G1Config>::generator();
@@ -193,8 +174,11 @@ pub fn validate_crs_consistency<E: CircomCurve>(pk: &ProvingKey<E>) -> IoResult<
         E::multi_pairing([x, -g1], [g2, y]).is_zero()
     };
 
-    if !agrees(pk.beta_g1, pk.vk.beta_g2) || !agrees(pk.delta_g1, pk.vk.delta_g2) {
-        return Err(SerializationError::InvalidData);
+    if !agrees(pk.beta_g1, pk.vk.beta_g2) {
+        return Err(ZkeyError::Inconsistent("beta differs between G1 and G2"));
+    }
+    if !agrees(pk.delta_g1, pk.vk.delta_g2) {
+        return Err(ZkeyError::Inconsistent("delta differs between G1 and G2"));
     }
 
     // Fresh randomness, so a key author cannot shape the batch that will check
@@ -207,7 +191,9 @@ pub fn validate_crs_consistency<E: CircomCurve>(pk: &ProvingKey<E>) -> IoResult<
     let combined_g1 = E::G1::msm_bigint(&pk.b_g1_query, &scalars).into_affine();
     let combined_g2 = E::G2::msm_bigint(&pk.b_g2_query, &scalars).into_affine();
     if !agrees(combined_g1, combined_g2) {
-        return Err(SerializationError::InvalidData);
+        return Err(ZkeyError::Inconsistent(
+            "the B query differs between G1 and G2",
+        ));
     }
 
     Ok(())
@@ -219,247 +205,280 @@ pub fn validate_crs_consistency<E: CircomCurve>(pk: &ProvingKey<E>) -> IoResult<
 /// authenticating a pinned artifact. Release tooling should call this once before
 /// publishing that pin so the complete static key, including every G2 subgroup,
 /// has been validated without charging every client for the work.
-pub fn validate_proving_key<E: CircomCurve>(pk: &ProvingKey<E>) -> IoResult<()> {
-    use ark_ec::AffineRepr;
+pub fn validate_proving_key<E: CircomCurve>(pk: &ProvingKey<E>) -> Result<(), ZkeyError> {
+    check_anchors(pk)?;
+    check_queries(pk, |points| points, |points| points)
+}
 
-    let valid_g1_anchor = |point: &Affine<E::G1Config>| {
-        !point.is_zero() && point.is_on_curve() && point.is_in_correct_subgroup_assuming_on_curve()
-    };
-    let valid_g2_anchor = |point: &Affine<E::G2Config>| {
-        !point.is_zero() && point.is_on_curve() && point.is_in_correct_subgroup_assuming_on_curve()
-    };
-    let valid_g1 = |point: &Affine<E::G1Config>| {
-        point.is_zero() || (point.is_on_curve() && point.is_in_correct_subgroup_assuming_on_curve())
-    };
-    let valid_g2 = |point: &Affine<E::G2Config>| {
-        point.is_zero() || (point.is_on_curve() && point.is_in_correct_subgroup_assuming_on_curve())
-    };
-    let anchors_valid = valid_g1_anchor(&pk.vk.alpha_g1)
-        && valid_g1_anchor(&pk.beta_g1)
-        && valid_g1_anchor(&pk.delta_g1)
-        && valid_g2_anchor(&pk.vk.beta_g2)
-        && valid_g2_anchor(&pk.vk.gamma_g2)
-        && valid_g2_anchor(&pk.vk.delta_g2);
-    let g1 = [
-        &pk.vk.gamma_abc_g1,
-        &pk.a_query,
-        &pk.b_g1_query,
-        &pk.l_query,
-        &pk.h_query,
-    ];
-    if anchors_valid && g1.into_iter().flatten().all(valid_g1) && pk.b_g2_query.iter().all(valid_g2)
+fn check_anchors<E: CircomCurve>(pk: &ProvingKey<E>) -> Result<(), ZkeyError> {
+    use ark_ec::AffineRepr;
+    use ark_ec::short_weierstrass::SWCurveConfig;
+    fn anchor<P: SWCurveConfig>(point: &Affine<P>) -> bool {
+        !point.is_zero() && valid_point(point)
+    }
+    if anchor(&pk.vk.alpha_g1)
+        && anchor(&pk.beta_g1)
+        && anchor(&pk.delta_g1)
+        && anchor(&pk.vk.beta_g2)
+        && anchor(&pk.vk.gamma_g2)
+        && anchor(&pk.vk.delta_g2)
     {
         Ok(())
     } else {
-        Err(SerializationError::InvalidData)
+        Err(ZkeyError::InvalidPoint { section: 2 })
     }
 }
 
-// Cheap sanity net for the unchecked bulk deserialization: validate the vk
-// anchor points plus the first/last element of every query vector. Catches
-// endianness/offset misparses and gross corruption at ~a dozen curve checks;
-// full artifact integrity is the caller's job (content-hash the .zkey once).
-pub(crate) fn spot_check<E: CircomCurve>(pk: &ProvingKey<E>) -> IoResult<()> {
-    use ark_ec::AffineRepr;
-    use ark_ec::short_weierstrass::SWCurveConfig;
-    fn ok<P: SWCurveConfig>(p: &Affine<P>) -> bool {
-        p.is_zero() || (p.is_on_curve() && p.is_in_correct_subgroup_assuming_on_curve())
+/// Check the points that `g1` and `g2` pick from each query, and the whole
+/// verification-key IC.
+fn check_queries<E: CircomCurve>(
+    pk: &ProvingKey<E>,
+    g1: impl for<'a> Fn(&'a [Affine<E::G1Config>]) -> &'a [Affine<E::G1Config>],
+    g2: impl for<'a> Fn(&'a [Affine<E::G2Config>]) -> &'a [Affine<E::G2Config>],
+) -> Result<(), ZkeyError> {
+    let invalid = |section| ZkeyError::InvalidPoint { section };
+    if !pk.vk.gamma_abc_g1.iter().all(valid_point) {
+        return Err(invalid(3));
     }
-    fn anchor<P: SWCurveConfig>(p: &Affine<P>) -> bool {
-        !p.is_zero() && ok(p)
+    for (section, query) in [
+        (5, &pk.a_query),
+        (6, &pk.b_g1_query),
+        (8, &pk.l_query),
+        (9, &pk.h_query),
+    ] {
+        if !g1(query).iter().all(valid_point) {
+            return Err(invalid(section));
+        }
     }
-    let (ok_g1, ok_g2, anchor_g1, anchor_g2) = (
-        ok::<E::G1Config>,
-        ok::<E::G2Config>,
-        anchor::<E::G1Config>,
-        anchor::<E::G2Config>,
-    );
-    let ends_g1 = |v: &Vec<Affine<E::G1Config>>| {
-        v.first().map(ok_g1).unwrap_or(true) && v.last().map(ok_g1).unwrap_or(true)
-    };
-    let valid = anchor_g1(&pk.vk.alpha_g1)
-        && anchor_g1(&pk.beta_g1)
-        && anchor_g2(&pk.vk.beta_g2)
-        && anchor_g2(&pk.vk.gamma_g2)
-        && anchor_g1(&pk.delta_g1)
-        && anchor_g2(&pk.vk.delta_g2)
-        && ends_g1(&pk.vk.gamma_abc_g1)
-        && ends_g1(&pk.a_query)
-        && ends_g1(&pk.b_g1_query)
-        && ends_g1(&pk.l_query)
-        && ends_g1(&pk.h_query)
-        && pk.b_g2_query.first().map(ok_g2).unwrap_or(true)
-        && pk.b_g2_query.last().map(ok_g2).unwrap_or(true);
-    if !valid {
-        return Err(SerializationError::InvalidData);
+    if !g2(&pk.b_g2_query).iter().all(valid_point) {
+        return Err(invalid(7));
     }
     Ok(())
 }
 
-#[derive(Debug)]
+/// The first and the last point of a query.
+fn ends<T>(points: &[T]) -> [&[T]; 2] {
+    let edge = points.len().min(1);
+    [&points[..edge], &points[points.len() - edge..]]
+}
+
+// Cheap sanity net for the unchecked bulk deserialization: validate the vk
+// anchor points, the IC and the first and last element of every query vector.
+// Catches endianness/offset misparses and gross corruption at ~a dozen curve
+// checks; full artifact integrity is the caller's job (content-hash the .zkey
+// once).
+pub(crate) fn spot_check<E: CircomCurve>(pk: &ProvingKey<E>) -> Result<(), ZkeyError> {
+    check_anchors(pk)?;
+    for end in 0..2 {
+        check_queries(pk, |points| ends(points)[end], |points| ends(points)[end])?;
+    }
+    Ok(())
+}
+
+/// The sections of a seekable zkey, in file order, with their framing and
+/// sizes checked.
 struct BinFile<'a, R> {
-    #[allow(dead_code)]
-    ftype: String,
-    #[allow(dead_code)]
-    version: u32,
-    sections: HashMap<u32, Vec<Section>>,
+    sections: Vec<Section>,
+    length: u64,
     reader: &'a mut R,
 }
 
 impl<'a, R: Read + Seek> BinFile<'a, R> {
-    fn new(reader: &'a mut R) -> IoResult<Self> {
-        let file_length = reader.seek(SeekFrom::End(0))?;
+    fn new(reader: &'a mut R) -> Result<Self, ZkeyError> {
+        let length = reader.seek(SeekFrom::End(0))?;
         reader.seek(SeekFrom::Start(0))?;
-        let mut magic = [0u8; 4];
-        reader.read_exact(&mut magic)?;
-        if &magic != b"zkey" {
-            return Err(SerializationError::InvalidData);
+        let mut walk = Walk::new(Some(length));
+        let mut magic = [0_u8; FILE_HEADER_BYTES];
+        let available = length.min(FILE_HEADER_BYTES as u64) as usize;
+        reader.read_exact(&mut magic[..available])?;
+        if available < FILE_HEADER_BYTES && magic.starts_with(b"zkey") {
+            walk.expect_header(FILE_HEADER_BYTES)?;
         }
+        walk.file_header(&magic[..available])?;
 
-        let version = reader.read_u32::<LittleEndian>()?;
-        if version != 1 {
-            return Err(SerializationError::InvalidData);
+        let mut sections = Vec::with_capacity(SECTIONS as usize);
+        for _ in 0..SECTIONS {
+            walk.expect_header(SECTION_HEADER_BYTES)?;
+            let mut header = [0_u8; SECTION_HEADER_BYTES];
+            reader.read_exact(&mut header)?;
+            let position = walk.position() + SECTION_HEADER_BYTES as u64;
+            let (id, size) = walk.section(&header)?;
+            sections.push(Section { id, position, size });
+            reader.seek(SeekFrom::Start(walk.position()))?;
         }
-
-        let num_sections = reader.read_u32::<LittleEndian>()?;
-
-        let mut sections = HashMap::new();
-        for _ in 0..num_sections {
-            let section_id = reader.read_u32::<LittleEndian>()?;
-            let section_length = reader.read_u64::<LittleEndian>()?;
-            let section_position = reader.stream_position()?;
-            let section_end = section_position
-                .checked_add(section_length)
-                .filter(|end| *end <= file_length)
-                .ok_or(SerializationError::InvalidData)?;
-            let section_size =
-                usize::try_from(section_length).map_err(|_| SerializationError::InvalidData)?;
-
-            let section = sections.entry(section_id).or_insert_with(Vec::new);
-            section.push(Section {
-                position: section_position,
-                size: section_size,
-            });
-
-            reader.seek(SeekFrom::Start(section_end))?;
-        }
+        walk.finish()?;
 
         Ok(Self {
-            ftype: "zkey".to_string(),
-            version,
             sections,
+            length,
             reader,
         })
     }
 
-    fn proving_key<E: CircomCurve>(&mut self) -> IoResult<ProvingKey<E>> {
-        let header = self.groth_header::<E>()?;
-        let l_query_size = header
-            .n_vars
-            .checked_sub(header.n_public + 1)
-            .ok_or(SerializationError::InvalidData)?;
-        // The range is non-inclusive, so IC holds n_public + 1 points.
-        let ic = self.g1_section::<E>(header.n_public + 1, 3)?;
+    fn section(&self, id: u32) -> Section {
+        // `new` accepted ten sections with distinct ids from 1 to 10.
+        *self
+            .sections
+            .iter()
+            .find(|section| section.id == id)
+            .expect("every zkey section is present")
+    }
 
+    fn bytes(&mut self, section: Section) -> Result<Vec<u8>, ZkeyError> {
+        let mut bytes = vec![0; section.size as usize];
+        self.reader.seek(SeekFrom::Start(section.position))?;
+        self.reader.read_exact(&mut bytes)?;
+        Ok(bytes)
+    }
+
+    /// The protocol and Groth16 header sections, and every section size the
+    /// header fixes.
+    fn header<E: CircomCurve>(&mut self) -> Result<GrothHeader<E>, ZkeyError> {
+        let protocol = self.section(1);
+        if protocol.size != 4 {
+            return Err(ZkeyError::SectionSize {
+                section: 1,
+                expected: 4,
+                actual: protocol.size,
+            });
+        }
+        check_protocol(&self.bytes(protocol)?)?;
+        let groth = self.section(2);
+        check_groth_header_length::<E>(groth.size)?;
+        let header = GrothHeader::<E>::parse(&self.bytes(groth)?)?;
+        header.check_fits(self.length)?;
+        for section in &self.sections {
+            header.check_section(section.id, section.size)?;
+        }
+        Ok(header)
+    }
+
+    fn ic<E: CircomCurve>(
+        &mut self,
+        header: &GrothHeader<E>,
+    ) -> Result<Vec<Affine<E::G1Config>>, ZkeyError> {
+        self.g1_section::<E>(header.n_public + 1, 3)
+    }
+
+    fn proving_key<E: CircomCurve>(
+        &mut self,
+        header: &GrothHeader<E>,
+        ic: Vec<Affine<E::G1Config>>,
+    ) -> Result<ProvingKey<E>, ZkeyError> {
+        let l_query_size = header.n_vars - header.n_public - 1;
         let a_query = self.g1_section::<E>(header.n_vars, 5)?;
         let b_g1_query = self.g1_section::<E>(header.n_vars, 6)?;
         let b_g2_query = self.g2_section::<E>(header.n_vars, 7)?;
         let l_query = self.g1_section::<E>(l_query_size, 8)?;
-        let h_query = self.g1_section::<E>(header.domain_size as usize, 9)?;
+        let h_query = self.g1_section::<E>(header.domain_size, 9)?;
 
-        let vk = VerifyingKey::<E> {
-            alpha_g1: header.anchors.alpha_g1,
-            beta_g2: header.anchors.beta_g2,
-            gamma_g2: header.anchors.gamma_g2,
-            delta_g2: header.anchors.delta_g2,
-            gamma_abc_g1: ic,
-        };
-
-        let pk = ProvingKey::<E> {
-            vk,
-            beta_g1: header.anchors.beta_g1,
-            delta_g1: header.anchors.delta_g1,
-            a_query,
-            b_g1_query,
-            b_g2_query,
-            h_query,
-            l_query,
-        };
-
-        Ok(pk)
+        Ok(proving_key(
+            header, ic, a_query, b_g1_query, b_g2_query, l_query, h_query,
+        ))
     }
 
-    fn get_section(&self, id: u32) -> IoResult<Section> {
-        let sections = self
-            .sections
-            .get(&id)
-            .ok_or(SerializationError::InvalidData)?;
-        if sections.len() != 1 {
-            return Err(SerializationError::InvalidData);
+    /// The constraint matrices and metadata of the zkey.
+    fn matrices<E: CircomCurve>(
+        &mut self,
+        header: &GrothHeader<E>,
+    ) -> Result<ZkeyMatrices<E::ScalarField>, ZkeyError> {
+        let section = self.section(4);
+        #[cfg(not(feature = "compact-matrix"))]
+        {
+            self.reader.seek(SeekFrom::Start(section.position))?;
+            parse_matrices(self.reader, header, section.size)
         }
-        sections
-            .first()
-            .cloned()
-            .ok_or(SerializationError::InvalidData)
-    }
-
-    fn groth_header<E: CircomCurve>(&mut self) -> IoResult<HeaderGroth<E>> {
-        let section = self.get_section(2)?;
-        let header = HeaderGroth::new(&mut self.reader, &section)?;
-        Ok(header)
-    }
-
-    /// Returns the constraint matrices and metadata corresponding to the zkey.
-    #[cfg(not(feature = "compact-matrix"))]
-    pub fn matrices<E: CircomCurve>(&mut self) -> IoResult<ZkeyMatrices<E::ScalarField>> {
-        let header = self.groth_header::<E>()?;
-        let section = self.get_section(4)?;
-        self.reader.seek(SeekFrom::Start(section.position))?;
-        parse_matrices(self.reader, &header, section.size)
-    }
-
-    /// Parse section 4 directly into two exact CSR matrices.
-    ///
-    /// Pass one validates every record and turns per-row counts into offsets.
-    /// Pass two decodes field values into their final allocation. At no point
-    /// does this path construct arkworks' nested `Vec<Vec<_>>` representation.
-    #[cfg(feature = "compact-matrix")]
-    pub fn matrices<E: CircomCurve>(&mut self) -> IoResult<ZkeyMatrices<E::ScalarField>> {
-        let header = self.groth_header::<E>()?;
-        let section = self.get_section(4)?;
-        parse_compact_matrices(self.reader, &section, &header)
+        #[cfg(feature = "compact-matrix")]
+        parse_compact_matrices(self.reader, &section, header)
     }
 
     fn g1_section<E: CircomCurve>(
         &mut self,
         num: usize,
         section_id: u32,
-    ) -> IoResult<Vec<Affine<E::G1Config>>> {
-        let section = self.get_section(section_id)?;
-        let expected_size = num
-            .checked_mul(E::G1_BYTES)
-            .ok_or(SerializationError::InvalidData)?;
-        if section.size != expected_size {
-            return Err(SerializationError::InvalidData);
-        }
+    ) -> Result<Vec<Affine<E::G1Config>>, ZkeyError> {
+        let section = self.section(section_id);
         self.reader.seek(SeekFrom::Start(section.position))?;
-        deserialize_g1_vec::<E, _>(self.reader, num)
+        deserialize_g1_vec::<E, _>(self.reader, num, section_id)
     }
 
     fn g2_section<E: CircomCurve>(
         &mut self,
         num: usize,
         section_id: u32,
-    ) -> IoResult<Vec<Affine<E::G2Config>>> {
-        let section = self.get_section(section_id)?;
-        let expected_size = num
-            .checked_mul(E::G2_BYTES)
-            .ok_or(SerializationError::InvalidData)?;
-        if section.size != expected_size {
-            return Err(SerializationError::InvalidData);
-        }
+    ) -> Result<Vec<Affine<E::G2Config>>, ZkeyError> {
+        let section = self.section(section_id);
         self.reader.seek(SeekFrom::Start(section.position))?;
-        deserialize_g2_vec::<E, _>(self.reader, num)
+        deserialize_g2_vec::<E, _>(self.reader, num, section_id)
+    }
+}
+
+fn proving_key<E: CircomCurve>(
+    header: &GrothHeader<E>,
+    ic: Vec<Affine<E::G1Config>>,
+    a_query: Vec<Affine<E::G1Config>>,
+    b_g1_query: Vec<Affine<E::G1Config>>,
+    b_g2_query: Vec<Affine<E::G2Config>>,
+    l_query: Vec<Affine<E::G1Config>>,
+    h_query: Vec<Affine<E::G1Config>>,
+) -> ProvingKey<E> {
+    ProvingKey {
+        vk: VerifyingKey {
+            alpha_g1: header.alpha_g1,
+            beta_g2: header.beta_g2,
+            gamma_g2: header.gamma_g2,
+            delta_g2: header.delta_g2,
+            gamma_abc_g1: ic,
+        },
+        beta_g1: header.beta_g1,
+        delta_g1: header.delta_g1,
+        a_query,
+        b_g1_query,
+        b_g2_query,
+        h_query,
+        l_query,
+    }
+}
+
+/// The record count of section 4, which must account for the whole section.
+fn coefficient_count<R: Read>(reader: &mut R, section_size: u64) -> Result<u32, ZkeyError> {
+    let count = reader.read_u32::<LittleEndian>()?;
+    let expected = 4 + u64::from(count) * COEFFICIENT_BYTES as u64;
+    if expected != section_size {
+        return Err(ZkeyError::SectionSize {
+            section: 4,
+            expected,
+            actual: section_size,
+        });
+    }
+    Ok(count)
+}
+
+/// Matrix, constraint and signal of the next coefficient record.
+fn coefficient_indices<E: CircomCurve, R: Read>(
+    reader: &mut R,
+    header: &GrothHeader<E>,
+) -> Result<(u32, u32, u32), ZkeyError> {
+    let matrix = reader.read_u32::<LittleEndian>()?;
+    let constraint = reader.read_u32::<LittleEndian>()?;
+    let signal = reader.read_u32::<LittleEndian>()?;
+    if matrix > 1 || constraint as usize >= header.domain_size || signal as usize >= header.n_vars {
+        return Err(ZkeyError::Coefficient);
+    }
+    Ok((matrix, constraint, signal))
+}
+
+/// The value of a coefficient record.
+pub(crate) fn coefficient_value<E: CircomCurve, R: Read>(
+    reader: &mut R,
+) -> Result<E::ScalarField, ZkeyError> {
+    deserialize_scalar::<E, _>(reader).map_err(|error| field_error(4, error))
+}
+
+fn field_error(section: u32, error: SerializationError) -> ZkeyError {
+    match error {
+        SerializationError::IoError(error) => ZkeyError::Io(error),
+        _ => ZkeyError::NonCanonical { section },
     }
 }
 
@@ -469,17 +488,10 @@ impl<'a, R: Read + Seek> BinFile<'a, R> {
 #[cfg(not(feature = "compact-matrix"))]
 fn parse_matrices<E: CircomCurve, R: Read>(
     reader: &mut R,
-    header: &HeaderGroth<E>,
-    section_size: usize,
-) -> IoResult<ZkeyMatrices<E::ScalarField>> {
-    let num_coeffs: u32 = reader.read_u32::<LittleEndian>()?;
-    if (num_coeffs as usize)
-        .checked_mul(44)
-        .and_then(|bytes| bytes.checked_add(4))
-        != Some(section_size)
-    {
-        return Err(SerializationError::InvalidData);
-    }
+    header: &GrothHeader<E>,
+    section_size: u64,
+) -> Result<ZkeyMatrices<E::ScalarField>, ZkeyError> {
+    let num_coeffs = coefficient_count(reader, section_size)?;
 
     // Instantiate AB
     // Sized from an artifact-controlled field, so fail rather than abort if it
@@ -487,31 +499,20 @@ fn parse_matrices<E: CircomCurve, R: Read>(
     let mut matrices = Vec::with_capacity(2);
     for _ in 0..2 {
         let mut rows: Vec<Vec<(E::ScalarField, usize)>> = Vec::new();
-        rows.try_reserve_exact(header.domain_size as usize)
-            .map_err(|_| SerializationError::InvalidData)?;
-        rows.resize_with(header.domain_size as usize, Vec::new);
+        rows.try_reserve_exact(header.domain_size)
+            .map_err(|_| ZkeyError::Allocation)?;
+        rows.resize_with(header.domain_size, Vec::new);
         matrices.push(rows);
     }
     let mut max_constraint_index = None;
     for _ in 0..num_coeffs {
-        let matrix: u32 = reader.read_u32::<LittleEndian>()?;
-        let constraint: u32 = reader.read_u32::<LittleEndian>()?;
-        let signal: u32 = reader.read_u32::<LittleEndian>()?;
-        if matrix > 1 || constraint >= header.domain_size || signal as usize >= header.n_vars {
-            return Err(SerializationError::InvalidData);
-        }
-
-        let value = deserialize_scalar::<E, _>(reader)?;
-        max_constraint_index = Some(
-            max_constraint_index.map_or(constraint, |current| std::cmp::max(current, constraint)),
-        );
+        let (matrix, constraint, signal) = coefficient_indices(reader, header)?;
+        let value = coefficient_value::<E, _>(reader)?;
+        max_constraint_index = max_constraint_index.max(Some(constraint));
         matrices[matrix as usize][constraint as usize].push((value, signal as usize));
     }
 
-    let num_constraints = max_constraint_index
-        .ok_or(SerializationError::InvalidData)?
-        .checked_sub(header.n_public as u32)
-        .ok_or(SerializationError::InvalidData)? as usize;
+    let num_constraints = header.num_constraints(max_constraint_index)?;
     // Remove the public input constraints, Arkworks adds them later
     matrices.iter_mut().for_each(|m| {
         m.truncate(num_constraints);
@@ -526,8 +527,9 @@ fn parse_matrices<E: CircomCurve, R: Read>(
     //   pending(5,30),  123 MiB zkey -  430.69 ->  392.81 MiB, load 128 -> 114 ms
     // Load gets faster because 6.46M coefficient entries are no longer copied.
     let mut rows = matrices.into_iter();
-    let mut a = rows.next().ok_or(SerializationError::InvalidData)?;
-    let mut b = rows.next().ok_or(SerializationError::InvalidData)?;
+    let (Some(mut a), Some(mut b)) = (rows.next(), rows.next()) else {
+        return Err(ZkeyError::Allocation);
+    };
     for combination in a.iter_mut().chain(b.iter_mut()) {
         combination.shrink_to_fit();
     }
@@ -550,35 +552,30 @@ fn parse_matrices<E: CircomCurve, R: Read>(
 fn parse_compact_matrices<E: CircomCurve, R: Read + Seek>(
     reader: &mut R,
     section: &Section,
-    header: &HeaderGroth<E>,
-) -> IoResult<ZkeyMatrices<E::ScalarField>> {
+    header: &GrothHeader<E>,
+) -> Result<ZkeyMatrices<E::ScalarField>, ZkeyError> {
     const FIELD_BYTES: usize = 32;
-    const COEFFICIENT_BYTES: usize = 3 * size_of::<u32>() + FIELD_BYTES;
 
-    reader.seek(SeekFrom::Start(section.position))?;
-    let num_coeffs = reader.read_u32::<LittleEndian>()?;
-    let expected_size = size_of::<u32>()
-        .checked_add(
-            (num_coeffs as usize)
-                .checked_mul(COEFFICIENT_BYTES)
-                .ok_or(SerializationError::InvalidData)?,
-        )
-        .ok_or(SerializationError::InvalidData)?;
-    if section.size != expected_size {
-        return Err(SerializationError::InvalidData);
+    fn filled<T: Clone>(value: T, length: usize) -> Result<Vec<T>, ZkeyError> {
+        let mut values = Vec::new();
+        values
+            .try_reserve_exact(length)
+            .map_err(|_| ZkeyError::Allocation)?;
+        values.resize(length, value);
+        Ok(values)
     }
 
-    let domain_size = header.domain_size as usize;
-    let mut row_offsets = [vec![0_u32; domain_size], vec![0_u32; domain_size]];
+    reader.seek(SeekFrom::Start(section.position))?;
+    let num_coeffs = coefficient_count(reader, section.size)?;
+
+    let mut row_offsets = [
+        filled(0_u32, header.domain_size)?,
+        filled(0_u32, header.domain_size)?,
+    ];
     let mut max_constraint_index = None;
     let mut encoded_value = [0_u8; FIELD_BYTES];
     for _ in 0..num_coeffs {
-        let matrix = reader.read_u32::<LittleEndian>()?;
-        let constraint = reader.read_u32::<LittleEndian>()?;
-        let signal = reader.read_u32::<LittleEndian>()?;
-        if matrix > 1 || constraint >= header.domain_size || signal as usize >= header.n_vars {
-            return Err(SerializationError::InvalidData);
-        }
+        let (matrix, constraint, _) = coefficient_indices(reader, header)?;
         // Keep this pass sequential. Seeking through a BufReader discards its
         // buffer and turns one skip per coefficient into an underlying file
         // seek, which is catastrophic for production keys with millions of
@@ -586,18 +583,11 @@ fn parse_compact_matrices<E: CircomCurve, R: Read + Seek>(
         reader.read_exact(&mut encoded_value)?;
 
         let count = &mut row_offsets[matrix as usize][constraint as usize];
-        *count = count
-            .checked_add(1)
-            .ok_or(SerializationError::InvalidData)?;
-        max_constraint_index = Some(
-            max_constraint_index.map_or(constraint, |current| std::cmp::max(current, constraint)),
-        );
+        *count = count.checked_add(1).ok_or(ZkeyError::Coefficient)?;
+        max_constraint_index = max_constraint_index.max(Some(constraint));
     }
 
-    let num_constraints = max_constraint_index
-        .ok_or(SerializationError::InvalidData)?
-        .checked_sub(header.n_public as u32)
-        .ok_or(SerializationError::InvalidData)? as usize;
+    let num_constraints = header.num_constraints(max_constraint_index)?;
 
     let mut coefficients = [Vec::new(), Vec::new()];
     let mut signals = [Vec::new(), Vec::new()];
@@ -607,31 +597,29 @@ fn parse_compact_matrices<E: CircomCurve, R: Read + Seek>(
         for count in &mut row_offsets[matrix] {
             let row_count = *count;
             *count = total;
-            total = total
-                .checked_add(row_count)
-                .ok_or(SerializationError::InvalidData)?;
+            total = total.checked_add(row_count).ok_or(ZkeyError::Coefficient)?;
         }
         row_offsets[matrix].push(total);
-        coefficients[matrix].resize(total as usize, E::ScalarField::zero());
-        signals[matrix].resize(total as usize, 0);
+        coefficients[matrix] = filled(E::ScalarField::zero(), total as usize)?;
+        signals[matrix] = filled(0, total as usize)?;
     }
 
     // Keep immutable row ends while pass two advances the insertion cursors.
     // A public unauthenticated reader may change between seeks; equal total
     // counts do not imply equal counts in each row.
-    let row_ends = row_offsets.each_ref().map(|offsets| offsets[1..].to_vec());
+    let mut row_ends = [filled(0_u32, 0)?, filled(0_u32, 0)?];
+    for (ends, offsets) in row_ends.iter_mut().zip(&row_offsets) {
+        ends.try_reserve_exact(num_constraints)
+            .map_err(|_| ZkeyError::Allocation)?;
+        ends.extend_from_slice(&offsets[1..]);
+    }
     reader.seek(SeekFrom::Start(section.position))?;
     if reader.read_u32::<LittleEndian>()? != num_coeffs {
-        return Err(SerializationError::InvalidData);
+        return Err(ZkeyError::Coefficient);
     }
     for _ in 0..num_coeffs {
-        let matrix = reader.read_u32::<LittleEndian>()?;
-        let constraint = reader.read_u32::<LittleEndian>()?;
-        let signal = reader.read_u32::<LittleEndian>()?;
-        if matrix > 1 || constraint >= header.domain_size || signal as usize >= header.n_vars {
-            return Err(SerializationError::InvalidData);
-        }
-        let value = deserialize_scalar::<E, _>(reader)?;
+        let (matrix, constraint, signal) = coefficient_indices(reader, header)?;
+        let value = coefficient_value::<E, _>(reader)?;
         if constraint as usize >= num_constraints {
             continue;
         }
@@ -640,19 +628,19 @@ fn parse_compact_matrices<E: CircomCurve, R: Read + Seek>(
         let row = constraint as usize;
         let position = row_offsets[matrix][row] as usize;
         if position >= row_ends[matrix][row] as usize {
-            return Err(SerializationError::InvalidData);
+            return Err(ZkeyError::Coefficient);
         }
         coefficients[matrix][position] = value;
         signals[matrix][position] = signal;
         row_offsets[matrix][row] = row_offsets[matrix][row]
             .checked_add(1)
-            .ok_or(SerializationError::InvalidData)?;
+            .ok_or(ZkeyError::Coefficient)?;
     }
 
     for (offsets, ends) in row_offsets.iter_mut().zip(&row_ends) {
         let rows = offsets.len() - 1;
         if offsets[..rows] != ends[..] {
-            return Err(SerializationError::InvalidData);
+            return Err(ZkeyError::Coefficient);
         }
         offsets.copy_within(0..rows, 1);
         offsets[0] = 0;
@@ -694,21 +682,14 @@ impl<'a, R: Read> DigestingReader<'a, R> {
         }
     }
 
-    fn position(&self) -> u64 {
-        self.position
-    }
-
     /// Consume and hash forward to `target`, covering bytes the parser had no
     /// reason to read. Moving backwards is rejected rather than silently
     /// leaving a hole in the digest.
-    fn advance_to(&mut self, target: u64) -> IoResult<()> {
-        let mut remaining = target
-            .checked_sub(self.position)
-            .ok_or(SerializationError::InvalidData)?;
+    fn advance_to(&mut self, target: u64) -> Result<(), ZkeyError> {
+        let mut remaining = target.saturating_sub(self.position);
         let mut buffer = [0_u8; 64 * 1024];
         while remaining > 0 {
-            let wanted = usize::try_from(remaining.min(buffer.len() as u64))
-                .map_err(|_| SerializationError::InvalidData)?;
+            let wanted = remaining.min(buffer.len() as u64) as usize;
             self.inner.read_exact(&mut buffer[..wanted])?;
             if let Some(digest) = &mut self.digest {
                 digest.update(&buffer[..wanted]);
@@ -738,73 +719,13 @@ impl<R: Read> Read for DigestingReader<'_, R> {
     }
 }
 
-/// Reject header dimensions the artifact could not possibly hold.
-///
-/// Every query section stores a fixed number of bytes per entry, so a count
-/// whose section could not fit in the file is malformed. The seeking reader
-/// gets this implicitly by parsing the queries before the matrices; the
-/// streaming walk meets section 4 first and so has to check it up front.
 #[cfg(any(feature = "zkey-single-pass", feature = "zkey-manifest"))]
-fn validate_dimensions<E: CircomCurve>(header: &HeaderGroth<E>, file_length: u64) -> IoResult<()> {
-    let fits = |count: usize, bytes_per_entry: usize| {
-        u64::try_from(count)
-            .ok()
-            .and_then(|count| count.checked_mul(bytes_per_entry as u64))
-            .is_some_and(|bytes| bytes <= file_length)
-    };
-    if fits(header.n_vars, E::G1_BYTES)
-        && fits(header.n_vars, E::G2_BYTES)
-        && fits(header.domain_size as usize, E::G1_BYTES)
-    {
-        Ok(())
-    } else {
-        Err(SerializationError::InvalidData)
-    }
+fn require<T>(slot: &Option<T>, section: u32, requires: u32) -> Result<&T, ZkeyError> {
+    slot.as_ref()
+        .ok_or(ZkeyError::SectionOrder { section, requires })
 }
 
-#[cfg(any(feature = "zkey-single-pass", feature = "zkey-manifest"))]
-fn require<T>(slot: &Option<T>) -> IoResult<&T> {
-    slot.as_ref().ok_or(SerializationError::InvalidData)
-}
-
-#[cfg(any(feature = "zkey-single-pass", feature = "zkey-manifest"))]
-fn set_once<T>(slot: &mut Option<T>, value: T) -> IoResult<()> {
-    if slot.replace(value).is_some() {
-        return Err(SerializationError::InvalidData);
-    }
-    Ok(())
-}
-
-#[cfg(any(feature = "zkey-single-pass", feature = "zkey-manifest"))]
-fn g1_query<E: CircomCurve, R: Read>(
-    reader: &mut R,
-    count: usize,
-    size: usize,
-) -> IoResult<Vec<Affine<E::G1Config>>> {
-    let expected = count
-        .checked_mul(E::G1_BYTES)
-        .ok_or(SerializationError::InvalidData)?;
-    if size != expected {
-        return Err(SerializationError::InvalidData);
-    }
-    deserialize_g1_vec::<E, _>(reader, count)
-}
-
-#[cfg(any(feature = "zkey-single-pass", feature = "zkey-manifest"))]
-fn g2_query<E: CircomCurve, R: Read>(
-    reader: &mut R,
-    count: usize,
-    size: usize,
-) -> IoResult<Vec<Affine<E::G2Config>>> {
-    let expected = count
-        .checked_mul(E::G2_BYTES)
-        .ok_or(SerializationError::InvalidData)?;
-    if size != expected {
-        return Err(SerializationError::InvalidData);
-    }
-    deserialize_g2_vec::<E, _>(reader, count)
-}
-
+#[cfg(feature = "bn254")]
 /// Parse a zkey in one forward pass, digesting every byte as it goes.
 ///
 /// [`read_zkey`] locates each section by seeking, so authenticating it needs a
@@ -819,14 +740,16 @@ fn g2_query<E: CircomCurve, R: Read>(
 /// other way is rejected rather than silently reread. Section ids need not
 /// ascend; the test fixture's do not.
 ///
+/// The points it spot-checks are those [`read_zkey`] does.
+///
 /// This performs **no authentication of its own**: it returns the digest it
 /// computed, and the caller must compare it against the pin before using the
-/// key. [`crate::Prover::from_zkey_reader`] does exactly that.
+/// key. `Prover::from_zkey_reader_single_pass` does exactly that.
 #[cfg(any(feature = "zkey-single-pass", feature = "zkey-manifest"))]
 #[deprecated(note = "BN254 is removed in a future release")]
 pub fn read_zkey_sequential<R: Read + Seek>(
     reader: &mut R,
-) -> IoResult<(ProvingKey<Bn254>, ZkeyMatrices<Fr>, [u8; 32])> {
+) -> Result<DigestedZkey<Bn254>, ZkeyError> {
     read_zkey_sequential_for::<Bn254, R>(reader)
 }
 
@@ -840,9 +763,10 @@ pub(crate) type DigestedZkey<E> = (
 
 /// [`read_zkey_sequential`] for any [`CircomCurve`].
 #[cfg(any(feature = "zkey-single-pass", feature = "zkey-manifest"))]
+#[cfg(any(feature = "bn254", feature = "zkey-single-pass"))]
 pub(crate) fn read_zkey_sequential_for<E: CircomCurve, R: Read + Seek>(
     reader: &mut R,
-) -> IoResult<DigestedZkey<E>> {
+) -> Result<DigestedZkey<E>, ZkeyError> {
     let file_length = reader.seek(SeekFrom::End(0))?;
     reader.seek(SeekFrom::Start(0))?;
     read_zkey_forward(reader, file_length, true)
@@ -855,20 +779,19 @@ pub(crate) fn read_zkey_forward<E: CircomCurve, R: Read>(
     reader: &mut R,
     file_length: u64,
     hash_bytes: bool,
-) -> IoResult<DigestedZkey<E>> {
+) -> Result<DigestedZkey<E>, ZkeyError> {
     let mut reader = DigestingReader::new(reader, hash_bytes);
+    let mut walk = Walk::new(Some(file_length));
 
-    let mut magic = [0_u8; 4];
-    reader.read_exact(&mut magic)?;
-    if &magic != b"zkey" {
-        return Err(SerializationError::InvalidData);
+    let mut magic = [0_u8; FILE_HEADER_BYTES];
+    let available = file_length.min(FILE_HEADER_BYTES as u64) as usize;
+    reader.read_exact(&mut magic[..available])?;
+    if available < FILE_HEADER_BYTES && magic.starts_with(b"zkey") {
+        walk.expect_header(FILE_HEADER_BYTES)?;
     }
-    if reader.read_u32::<LittleEndian>()? != 1 {
-        return Err(SerializationError::InvalidData);
-    }
-    let num_sections = reader.read_u32::<LittleEndian>()?;
+    walk.file_header(&magic[..available])?;
 
-    let mut header = None;
+    let mut header: Option<GrothHeader<E>> = None;
     let mut ic = None;
     let mut matrices = None;
     let mut a_query = None;
@@ -877,86 +800,95 @@ pub(crate) fn read_zkey_forward<E: CircomCurve, R: Read>(
     let mut l_query = None;
     let mut h_query = None;
 
-    for _ in 0..num_sections {
-        let id = reader.read_u32::<LittleEndian>()?;
-        let length = reader.read_u64::<LittleEndian>()?;
-        let position = reader.position();
-        let end = position
-            .checked_add(length)
-            .filter(|end| *end <= file_length)
-            .ok_or(SerializationError::InvalidData)?;
-        let size = usize::try_from(length).map_err(|_| SerializationError::InvalidData)?;
+    // The walk refuses unknown and repeated ids, so each slot is filled once.
+    for _ in 0..SECTIONS {
+        walk.expect_header(SECTION_HEADER_BYTES)?;
+        let mut section_header = [0_u8; SECTION_HEADER_BYTES];
+        reader.read_exact(&mut section_header)?;
+        let (id, size) = walk.section(&section_header)?;
 
         match id {
+            1 => {
+                let mut protocol = [0_u8; 4];
+                if size != 4 {
+                    return Err(ZkeyError::SectionSize {
+                        section: 1,
+                        expected: 4,
+                        actual: size,
+                    });
+                }
+                reader.read_exact(&mut protocol)?;
+                check_protocol(&protocol)?;
+            }
             2 => {
-                let groth = HeaderGroth::<E>::read(&mut reader)?;
+                check_groth_header_length::<E>(size)?;
+                let mut bytes = vec![0; size as usize];
+                reader.read_exact(&mut bytes)?;
+                let groth = GrothHeader::<E>::parse(&bytes)?;
                 // Bound the declared dimensions before anything allocates from
                 // them: section 4 is parsed before section 9 in the layouts
                 // snarkjs emits, so waiting for the H query's size check would
                 // let a tiny file drive a huge matrix allocation first.
-                validate_dimensions(&groth, file_length)?;
-                set_once(&mut header, groth)?;
+                groth.check_fits(file_length)?;
+                header = Some(groth);
             }
-            3 => {
-                let count = require(&header)?.n_public + 1;
-                set_once(&mut ic, g1_query::<E, _>(&mut reader, count, size)?)?;
+            3..=9 => {
+                let groth = require(&header, id, 2)?;
+                groth.check_section(id, size)?;
+                match id {
+                    3 => {
+                        let count = groth.n_public + 1;
+                        ic = Some(deserialize_g1_vec::<E, _>(&mut reader, count, id)?);
+                    }
+                    4 => matrices = Some(parse_section_four(&mut reader, size, groth)?),
+                    5 => {
+                        a_query = Some(deserialize_g1_vec::<E, _>(&mut reader, groth.n_vars, id)?);
+                    }
+                    6 => {
+                        b_g1_query =
+                            Some(deserialize_g1_vec::<E, _>(&mut reader, groth.n_vars, id)?);
+                    }
+                    7 => {
+                        b_g2_query =
+                            Some(deserialize_g2_vec::<E, _>(&mut reader, groth.n_vars, id)?);
+                    }
+                    8 => {
+                        let count = groth.n_vars - groth.n_public - 1;
+                        l_query = Some(deserialize_g1_vec::<E, _>(&mut reader, count, id)?);
+                    }
+                    _ => {
+                        let count = groth.domain_size;
+                        h_query = Some(deserialize_g1_vec::<E, _>(&mut reader, count, id)?);
+                    }
+                }
             }
-            4 => {
-                let parsed = parse_section_four(&mut reader, size, require(&header)?)?;
-                set_once(&mut matrices, parsed)?;
-            }
-            5 => {
-                let count = require(&header)?.n_vars;
-                set_once(&mut a_query, g1_query::<E, _>(&mut reader, count, size)?)?;
-            }
-            6 => {
-                let count = require(&header)?.n_vars;
-                set_once(&mut b_g1_query, g1_query::<E, _>(&mut reader, count, size)?)?;
-            }
-            7 => {
-                let count = require(&header)?.n_vars;
-                set_once(&mut b_g2_query, g2_query::<E, _>(&mut reader, count, size)?)?;
-            }
-            8 => {
-                let groth = require(&header)?;
-                let count = groth
-                    .n_vars
-                    .checked_sub(groth.n_public + 1)
-                    .ok_or(SerializationError::InvalidData)?;
-                set_once(&mut l_query, g1_query::<E, _>(&mut reader, count, size)?)?;
-            }
-            9 => {
-                let count = require(&header)?.domain_size as usize;
-                set_once(&mut h_query, g1_query::<E, _>(&mut reader, count, size)?)?;
-            }
-            // Contributions and any future section still have to be digested.
+            // Contributions are only digested.
             _ => {}
         }
-        reader.advance_to(end)?;
+        reader.advance_to(walk.position())?;
     }
-    reader.advance_to(file_length)?;
+    walk.finish()?;
     let digest = reader.finish();
 
-    let header = header.ok_or(SerializationError::InvalidData)?;
-    let vk = VerifyingKey::<E> {
-        alpha_g1: header.anchors.alpha_g1,
-        beta_g2: header.anchors.beta_g2,
-        gamma_g2: header.anchors.gamma_g2,
-        delta_g2: header.anchors.delta_g2,
-        gamma_abc_g1: ic.ok_or(SerializationError::InvalidData)?,
+    let (
+        Some(header),
+        Some(ic),
+        Some(a_query),
+        Some(b_g1_query),
+        Some(b_g2_query),
+        Some(l_query),
+        Some(h_query),
+        Some(matrices),
+    ) = (
+        header, ic, a_query, b_g1_query, b_g2_query, l_query, h_query, matrices,
+    )
+    else {
+        unreachable!("the walk accepted all ten sections");
     };
-    let proving_key = ProvingKey::<E> {
-        vk,
-        beta_g1: header.anchors.beta_g1,
-        delta_g1: header.anchors.delta_g1,
-        a_query: a_query.ok_or(SerializationError::InvalidData)?,
-        b_g1_query: b_g1_query.ok_or(SerializationError::InvalidData)?,
-        b_g2_query: b_g2_query.ok_or(SerializationError::InvalidData)?,
-        h_query: h_query.ok_or(SerializationError::InvalidData)?,
-        l_query: l_query.ok_or(SerializationError::InvalidData)?,
-    };
-    let matrices = matrices.ok_or(SerializationError::InvalidData)?;
-    check_domain_size(&proving_key, &matrices)?;
+    let proving_key = proving_key(
+        &header, ic, a_query, b_g1_query, b_g2_query, l_query, h_query,
+    );
+    spot_check(&proving_key)?;
     Ok((proving_key, matrices, digest))
 }
 
@@ -975,14 +907,15 @@ pub(crate) fn read_zkey_forward<E: CircomCurve, R: Read>(
 #[cfg(any(feature = "zkey-single-pass", feature = "zkey-manifest"))]
 fn parse_section_four<E: CircomCurve, R: Read>(
     reader: &mut R,
-    size: usize,
-    header: &HeaderGroth<E>,
-) -> IoResult<ZkeyMatrices<E::ScalarField>> {
+    size: u64,
+    header: &GrothHeader<E>,
+) -> Result<ZkeyMatrices<E::ScalarField>, ZkeyError> {
+    let length = usize::try_from(size).map_err(|_| ZkeyError::Allocation)?;
     let mut buffered = Vec::new();
     buffered
-        .try_reserve_exact(size)
-        .map_err(|_| SerializationError::InvalidData)?;
-    buffered.resize(size, 0);
+        .try_reserve_exact(length)
+        .map_err(|_| ZkeyError::Allocation)?;
+    buffered.resize(length, 0);
     reader.read_exact(&mut buffered)?;
     let mut cursor = std::io::Cursor::new(buffered);
 
@@ -990,11 +923,16 @@ fn parse_section_four<E: CircomCurve, R: Read>(
     return parse_matrices(&mut cursor, header, size);
     #[cfg(feature = "compact-matrix")]
     {
-        let section = Section { position: 0, size };
+        let section = Section {
+            id: 4,
+            position: 0,
+            size,
+        };
         parse_compact_matrices(&mut cursor, &section, header)
     }
 }
 
+#[cfg(feature = "bn254")]
 /// The six Groth16 anchor points of a BN254 zkey's header, in file order.
 #[deprecated(note = "BN254 is removed in a future release")]
 #[derive(Default, Clone, Debug, CanonicalDeserialize)]
@@ -1005,86 +943,6 @@ pub struct ZVerifyingKey {
     gamma_g2: G2Affine,
     delta_g1: G1Affine,
     delta_g2: G2Affine,
-}
-
-/// The header's anchor points for any [`CircomCurve`].
-struct Anchors<E: CircomCurve> {
-    alpha_g1: Affine<E::G1Config>,
-    beta_g1: Affine<E::G1Config>,
-    beta_g2: Affine<E::G2Config>,
-    gamma_g2: Affine<E::G2Config>,
-    delta_g1: Affine<E::G1Config>,
-    delta_g2: Affine<E::G2Config>,
-}
-
-impl<E: CircomCurve> Anchors<E> {
-    fn read<R: Read>(reader: &mut R) -> IoResult<Self> {
-        Ok(Self {
-            alpha_g1: deserialize_g1_for::<E, _>(reader)?,
-            beta_g1: deserialize_g1_for::<E, _>(reader)?,
-            beta_g2: deserialize_g2_for::<E, _>(reader)?,
-            gamma_g2: deserialize_g2_for::<E, _>(reader)?,
-            delta_g1: deserialize_g1_for::<E, _>(reader)?,
-            delta_g2: deserialize_g2_for::<E, _>(reader)?,
-        })
-    }
-}
-
-struct HeaderGroth<E: CircomCurve> {
-    n_vars: usize,
-    n_public: usize,
-    domain_size: u32,
-    anchors: Anchors<E>,
-}
-
-impl<E: CircomCurve> HeaderGroth<E> {
-    fn new<R: Read + Seek>(reader: &mut R, section: &Section) -> IoResult<Self> {
-        reader.seek(SeekFrom::Start(section.position))?;
-        Self::read(reader)
-    }
-
-    /// Read the header, which must name `E`'s base field `q` (`n8q` bytes)
-    /// and scalar field `r` (32 bytes).
-    fn read<R: Read>(mut reader: &mut R) -> IoResult<Self> {
-        let matches_modulus = |reader: &mut R, modulus: Vec<u8>| -> IoResult<bool> {
-            let size = u32::deserialize_uncompressed(&mut *reader)? as usize;
-            if size != modulus.len() {
-                return Ok(false);
-            }
-            let mut encoded = [0_u8; 64];
-            let encoded = &mut encoded[..size];
-            reader.read_exact(encoded)?;
-            Ok(*encoded == modulus[..])
-        };
-        let base_modulus = E::BaseField::MODULUS.to_bytes_le();
-        debug_assert_eq!(base_modulus.len(), E::FQ_BYTES);
-        let scalar_modulus = E::ScalarField::MODULUS.to_bytes_le();
-        if !matches_modulus(reader, base_modulus)? || !matches_modulus(reader, scalar_modulus)? {
-            return Err(SerializationError::InvalidData);
-        }
-
-        let n_vars = u32::deserialize_uncompressed(&mut reader)? as usize;
-        let n_public = u32::deserialize_uncompressed(&mut reader)? as usize;
-
-        let domain_size: u32 = u32::deserialize_uncompressed(&mut reader)?;
-        if n_vars <= n_public || domain_size == 0 || !domain_size.is_power_of_two() {
-            return Err(SerializationError::InvalidData);
-        }
-
-        let anchors = Anchors::read(&mut reader)?;
-
-        Ok(Self {
-            n_vars,
-            n_public,
-            domain_size,
-            anchors,
-        })
-    }
-}
-
-#[cfg(test)]
-pub(crate) fn deserialize_field_fr<R: Read>(reader: &mut R) -> IoResult<Fr> {
-    deserialize_scalar::<Bn254, _>(reader)
 }
 
 // need to divide by R, since snarkjs outputs the zkey with coefficients
@@ -1113,6 +971,7 @@ fn deserialize_base<E: CircomCurve, R: Read>(reader: &mut R) -> IoResult<E::Base
     Ok(E::base_from_montgomery(bigint))
 }
 
+#[cfg(feature = "bn254")]
 #[deprecated(note = "BN254 is removed in a future release")]
 pub fn deserialize_field2<R: Read>(reader: &mut R) -> IoResult<Fq2> {
     deserialize_g2_coordinate::<Bn254, _>(reader)
@@ -1126,6 +985,7 @@ fn deserialize_g2_coordinate<E: CircomCurve, R: Read>(
     Ok(E::g2_coordinate(c0, c1))
 }
 
+#[cfg(feature = "bn254")]
 // UNCHECKED point construction (vendored change vs ark-circom): upstream used
 // `Affine::new`, which runs an on-curve check per point and a subgroup check
 // per G2 point - for a 226k-constraint zkey that is ~1M G1 + ~230k G2 curve
@@ -1133,12 +993,13 @@ fn deserialize_g2_coordinate<E: CircomCurve, R: Read>(
 // cold start (23 s in wasm). Integrity belongs on the ARTIFACT (content hash /
 // one-time validation), not per point per load; `read_zkey` still spot-checks
 // the vk anchor points, which catches gross corruption/misparse for free.
-#[cfg(test)]
+#[cfg(all(test, feature = "compact-zkey"))]
 pub(crate) fn deserialize_g1<R: Read>(reader: &mut R) -> IoResult<G1Affine> {
     deserialize_g1_for::<Bn254, _>(reader)
 }
 
-#[cfg(test)]
+#[cfg(feature = "bn254")]
+#[cfg(all(test, feature = "compact-zkey"))]
 pub(crate) fn deserialize_g2<R: Read>(reader: &mut R) -> IoResult<G2Affine> {
     deserialize_g2_for::<Bn254, _>(reader)
 }
@@ -1169,10 +1030,6 @@ pub(crate) fn deserialize_g2_for<E: CircomCurve, R: Read>(
     }
 }
 
-/// Bytes of one BN254 G1 point: two 32-byte Montgomery-form Fq limbs.
-#[cfg(test)]
-const G1_BYTES: usize = Bn254::G1_BYTES;
-
 // Keep point-section staging bounded. Whole-key zkeys can contain hundreds of
 // MiB in one query; duplicating the complete raw section beside its converted
 // affine vector is especially costly in WebAssembly linear memory. Rayon builds
@@ -1181,19 +1038,21 @@ const POINT_PARSE_CHUNK_BYTES: usize = 8 * 1024 * 1024;
 
 fn deserialize_g1_vec<E: CircomCurve, R: Read>(
     reader: &mut R,
-    n_vars: usize,
-) -> IoResult<Vec<Affine<E::G1Config>>> {
-    deserialize_point_vec(reader, n_vars, E::G1_BYTES, |encoded| {
-        deserialize_g1_for::<E, _>(&mut &encoded[..])
+    count: usize,
+    section: u32,
+) -> Result<Vec<Affine<E::G1Config>>, ZkeyError> {
+    deserialize_point_vec(reader, count, E::G1_BYTES, |encoded| {
+        deserialize_g1_for::<E, _>(&mut &encoded[..]).map_err(|error| field_error(section, error))
     })
 }
 
 fn deserialize_g2_vec<E: CircomCurve, R: Read>(
     reader: &mut R,
-    n_vars: usize,
-) -> IoResult<Vec<Affine<E::G2Config>>> {
-    deserialize_point_vec(reader, n_vars, E::G2_BYTES, |encoded| {
-        deserialize_g2_for::<E, _>(&mut &encoded[..])
+    count: usize,
+    section: u32,
+) -> Result<Vec<Affine<E::G2Config>>, ZkeyError> {
+    deserialize_point_vec(reader, count, E::G2_BYTES, |encoded| {
+        deserialize_g2_for::<E, _>(&mut &encoded[..]).map_err(|error| field_error(section, error))
     })
 }
 
@@ -1202,30 +1061,27 @@ fn deserialize_point_vec<R, P, F>(
     count: usize,
     encoded_bytes: usize,
     convert: F,
-) -> IoResult<Vec<P>>
+) -> Result<Vec<P>, ZkeyError>
 where
     R: Read,
     P: Send,
-    F: Fn(&[u8]) -> IoResult<P> + Sync,
+    F: Fn(&[u8]) -> Result<P, ZkeyError> + Sync,
 {
     let mut points = Vec::new();
     points
         .try_reserve_exact(count)
-        .map_err(|_| SerializationError::InvalidData)?;
+        .map_err(|_| ZkeyError::Allocation)?;
     let chunk_points = (POINT_PARSE_CHUNK_BYTES / encoded_bytes).max(1);
     let buffer_len = count
         .min(chunk_points)
         .checked_mul(encoded_bytes)
-        .ok_or(SerializationError::InvalidData)?;
+        .ok_or(ZkeyError::Allocation)?;
     let mut bytes = vec![0_u8; buffer_len];
 
     let mut remaining = count;
     while remaining != 0 {
         let batch_points = remaining.min(chunk_points);
-        let batch_bytes = batch_points
-            .checked_mul(encoded_bytes)
-            .ok_or(SerializationError::InvalidData)?;
-        let batch = &mut bytes[..batch_bytes];
+        let batch = &mut bytes[..batch_points * encoded_bytes];
         reader.read_exact(batch)?;
 
         #[cfg(feature = "parallel")]
@@ -1233,7 +1089,7 @@ where
             let mut converted = batch
                 .par_chunks_exact(encoded_bytes)
                 .map(&convert)
-                .collect::<IoResult<Vec<_>>>()?;
+                .collect::<Result<Vec<_>, _>>()?;
             points.append(&mut converted);
         }
         #[cfg(not(feature = "parallel"))]
@@ -1250,49 +1106,58 @@ where
 #[cfg(test)]
 mod canonical_encoding_tests {
     use super::*;
+    use crate::test_curves::TestCurve;
     use ark_ff::BigInteger;
+    #[cfg(feature = "bn254")]
     use std::io::Cursor;
 
-    #[test]
-    fn noncanonical_montgomery_encodings_are_rejected_before_arithmetic() {
-        for bytes in [ark_bn254::Fq::MODULUS.to_bytes_le(), vec![255; 32]] {
-            assert!(deserialize_base::<Bn254, _>(&mut bytes.as_slice()).is_err());
-            let mut g1 = vec![0; 64];
-            g1[..32].copy_from_slice(&bytes);
-            assert!(deserialize_g1(&mut g1.as_slice()).is_err());
+    fn noncanonical_montgomery_encodings_are_rejected_before_arithmetic<E: TestCurve>() {
+        let width = E::FQ_BYTES;
+        for bytes in [E::BaseField::MODULUS.to_bytes_le(), vec![255; width]] {
+            assert!(deserialize_base::<E, _>(&mut bytes.as_slice()).is_err());
+            let mut g1 = vec![0; E::G1_BYTES];
+            g1[..width].copy_from_slice(&bytes);
+            assert!(deserialize_g1_for::<E, _>(&mut g1.as_slice()).is_err());
             for limb in 0..4 {
-                let mut g2 = vec![0; 128];
-                g2[limb * 32..(limb + 1) * 32].copy_from_slice(&bytes);
-                assert!(deserialize_g2(&mut g2.as_slice()).is_err());
+                let mut g2 = vec![0; E::G2_BYTES];
+                g2[limb * width..(limb + 1) * width].copy_from_slice(&bytes);
+                assert!(deserialize_g2_for::<E, _>(&mut g2.as_slice()).is_err());
             }
         }
-        assert!(deserialize_field_fr(&mut Fr::MODULUS.to_bytes_le().as_slice()).is_err());
+        assert!(
+            deserialize_scalar::<E, _>(&mut E::ScalarField::MODULUS.to_bytes_le().as_slice())
+                .is_err()
+        );
+    }
+
+    #[cfg(feature = "bn254")]
+    #[test]
+    fn a_key_with_a_noncanonical_g2_coordinate_is_refused() {
         let input = include_bytes!("../testdata/noncanonical-g2.zkey");
         assert!(read_zkey(&mut Cursor::new(input)).is_err());
         #[cfg(feature = "zkey-single-pass")]
         assert!(read_zkey_sequential(&mut Cursor::new(input)).is_err());
     }
+
+    for_each_curve!(noncanonical_montgomery_encodings_are_rejected_before_arithmetic);
 }
 
 #[cfg(test)]
 mod crs_consistency_tests {
+    use crate::test_curves::TestCurve;
     use std::io::Cursor;
 
-    use ark_bn254::Bn254;
     use ark_ec::AffineRepr;
     use ark_groth16::ProvingKey;
 
-    const ZKEY: &[u8] = include_bytes!("../testdata/multiplier.zkey");
-
-    fn key() -> ProvingKey<Bn254> {
-        super::read_zkey(&mut Cursor::new(ZKEY))
+    fn key<E: TestCurve>() -> ProvingKey<E> {
+        super::read_zkey_for::<E, _>(&mut Cursor::new(E::ZKEY))
             .expect("fixture zkey parses")
             .0
     }
 
-    #[test]
-    fn the_fixture_key_is_internally_consistent() {
-        let pk = key();
+    fn the_fixture_key_is_internally_consistent<E: TestCurve>() {
+        let pk = key::<E>();
         super::validate_proving_key(&pk).expect("every point is valid");
         super::validate_crs_consistency(&pk).expect("the CRS is consistent");
     }
@@ -1300,9 +1165,8 @@ mod crs_consistency_tests {
     /// The whole point of this check. Negating a B entry leaves it a perfectly
     /// good curve point in the right subgroup, so point validation sees nothing
     /// wrong - but the G1 and G2 queries no longer encode the same values.
-    #[test]
-    fn an_inconsistent_b_query_passes_point_validation_and_fails_here() {
-        let mut pk = key();
+    fn an_inconsistent_b_query_passes_point_validation_and_fails_here<E: TestCurve>() {
+        let mut pk = key::<E>();
         let index = pk
             .b_g2_query
             .iter()
@@ -1317,9 +1181,8 @@ mod crs_consistency_tests {
         );
     }
 
-    #[test]
-    fn a_delta_that_disagrees_across_groups_is_rejected() {
-        let mut pk = key();
+    fn a_delta_that_disagrees_across_groups_is_rejected<E: TestCurve>() {
+        let mut pk = key::<E>();
         assert_ne!(pk.delta_g1, pk.beta_g1, "the fixture must distinguish them");
         pk.delta_g1 = pk.beta_g1;
 
@@ -1327,39 +1190,47 @@ mod crs_consistency_tests {
         assert!(super::validate_crs_consistency(&pk).is_err());
     }
 
-    #[test]
-    fn mismatched_b_query_lengths_are_rejected() {
-        let mut pk = key();
+    fn mismatched_b_query_lengths_are_rejected<E: TestCurve>() {
+        let mut pk = key::<E>();
         pk.b_g2_query.pop();
         assert!(super::validate_crs_consistency(&pk).is_err());
     }
+
+    for_each_curve!(
+        the_fixture_key_is_internally_consistent,
+        an_inconsistent_b_query_passes_point_validation_and_fails_here,
+        a_delta_that_disagrees_across_groups_is_rejected,
+        mismatched_b_query_lengths_are_rejected,
+    );
 }
 
 #[cfg(test)]
 mod domain_tests {
+    use crate::test_curves::{TestCurve, domain_size_offset};
     use std::io::Cursor;
-
-    const ZKEY: &[u8] = include_bytes!("../testdata/multiplier.zkey");
 
     /// Re-emit the fixture with `domain_size` in its Groth header and the H
     /// query padded with identity points to match, so every section length
     /// still agrees with the header.
-    fn with_domain(domain_size: u32) -> Vec<u8> {
-        let count = u32::from_le_bytes(ZKEY[8..12].try_into().expect("section count"));
-        let mut out = ZKEY[..12].to_vec();
+    fn with_domain<E: TestCurve>(domain_size: u32) -> Vec<u8> {
+        let count = u32::from_le_bytes(E::ZKEY[8..12].try_into().expect("section count"));
+        let mut out = E::ZKEY[..12].to_vec();
         let mut offset = 12;
         for _ in 0..count {
-            let id = u32::from_le_bytes(ZKEY[offset..offset + 4].try_into().expect("section id"));
+            let id =
+                u32::from_le_bytes(E::ZKEY[offset..offset + 4].try_into().expect("section id"));
             let length = u64::from_le_bytes(
-                ZKEY[offset + 4..offset + 12]
+                E::ZKEY[offset + 4..offset + 12]
                     .try_into()
                     .expect("section length"),
             ) as usize;
-            let mut body = ZKEY[offset + 12..offset + 12 + length].to_vec();
+            let mut body = E::ZKEY[offset + 12..offset + 12 + length].to_vec();
             match id {
-                // n8q, q, n8r, r, n_vars and n_public precede domain_size.
-                2 => body[80..84].copy_from_slice(&domain_size.to_le_bytes()),
-                9 => body.resize(domain_size as usize * super::G1_BYTES, 0),
+                2 => {
+                    let at = domain_size_offset::<E>();
+                    body[at..at + 4].copy_from_slice(&domain_size.to_le_bytes());
+                }
+                9 => body.resize(domain_size as usize * E::G1_BYTES, 0),
                 _ => {}
             }
             out.extend_from_slice(&id.to_le_bytes());
@@ -1370,19 +1241,18 @@ mod domain_tests {
         out
     }
 
-    /// One constraint and one public input need a four-point domain. A header
-    /// claiming eight is internally consistent with its padded H query, but the
+    /// A header claiming twice the domain its constraints need is internally consistent with its padded H query, but the
     /// prover would only ever use four of those bases.
-    #[test]
-    fn a_domain_larger_than_the_constraints_need_is_rejected() {
-        let (pk, _) = super::read_zkey(&mut Cursor::new(with_domain(4)))
+    fn a_domain_larger_than_the_constraints_need_is_rejected<E: TestCurve>() {
+        let domain = (E::CONSTRAINTS + E::PUBLIC_INPUTS + 1).next_power_of_two() as u32;
+        let (pk, _) = super::read_zkey_for::<E, _>(&mut Cursor::new(with_domain::<E>(domain)))
             .expect("re-emitting the fixture's own domain must still parse");
-        assert_eq!(pk.h_query.len(), 4);
+        assert_eq!(pk.h_query.len(), domain as usize);
 
-        let oversized = with_domain(8);
-        assert!(super::read_zkey(&mut Cursor::new(&oversized)).is_err());
+        let oversized = with_domain::<E>(2 * domain);
+        assert!(super::read_zkey_for::<E, _>(&mut Cursor::new(&oversized)).is_err());
         #[cfg(feature = "zkey-single-pass")]
-        assert!(super::read_zkey_sequential(&mut Cursor::new(&oversized)).is_err());
+        assert!(super::read_zkey_sequential_for::<E, _>(&mut Cursor::new(&oversized)).is_err());
 
         use sha2::Digest;
         let pin = sha2::Sha256::digest(&oversized)
@@ -1390,32 +1260,34 @@ mod domain_tests {
             .map(|byte| format!("{byte:02x}"))
             .collect::<String>();
         assert!(matches!(
-            crate::Prover::from_zkey_bytes(&oversized, &pin),
+            crate::Groth16Prover::<E>::from_zkey_bytes(&oversized, &pin),
             Err(crate::ProverError::InvalidZkey(
-                ark_serialize::SerializationError::InvalidData
+                super::ZkeyError::DomainSize
             ))
         ));
     }
+
+    for_each_curve!(a_domain_larger_than_the_constraints_need_is_rejected,);
 }
 
 #[cfg(all(test, feature = "zkey-single-pass"))]
 mod single_pass_tests {
+    use crate::test_curves::{TestCurve, domain_size_offset};
     use std::io::Cursor;
 
     use sha2::{Digest, Sha256};
 
-    const ZKEY: &[u8] = include_bytes!("../testdata/multiplier.zkey");
-
     /// The streaming walk and the seeking reader must agree exactly; the walk
     /// additionally returns the digest of what it consumed.
-    #[test]
-    fn streaming_walk_parses_the_same_key_as_the_seeking_reader() {
+    fn streaming_walk_parses_the_same_key_as_the_seeking_reader<E: TestCurve>() {
         let (expected_key, expected_matrices) =
-            super::read_zkey(&mut Cursor::new(ZKEY)).expect("seeking reader parses the fixture");
-        let (key, matrices, digest) = super::read_zkey_sequential(&mut Cursor::new(ZKEY))
-            .expect("streaming reader parses the fixture");
+            super::read_zkey_for::<E, _>(&mut Cursor::new(E::ZKEY))
+                .expect("seeking reader parses the fixture");
+        let (key, matrices, digest) =
+            super::read_zkey_sequential_for::<E, _>(&mut Cursor::new(E::ZKEY))
+                .expect("streaming reader parses the fixture");
 
-        assert_eq!(digest, <[u8; 32]>::from(Sha256::digest(ZKEY)));
+        assert_eq!(digest, <[u8; 32]>::from(Sha256::digest(E::ZKEY)));
         assert_eq!(key.vk.alpha_g1, expected_key.vk.alpha_g1);
         assert_eq!(key.vk.beta_g2, expected_key.vk.beta_g2);
         assert_eq!(key.vk.gamma_g2, expected_key.vk.gamma_g2);
@@ -1443,30 +1315,27 @@ mod single_pass_tests {
     }
 
     /// A truncated artifact must fail rather than digest a short file.
-    #[test]
-    fn streaming_walk_rejects_a_truncated_artifact() {
-        let truncated = &ZKEY[..ZKEY.len() - 64];
-        assert!(super::read_zkey_sequential(&mut Cursor::new(truncated)).is_err());
+    fn streaming_walk_rejects_a_truncated_artifact<E: TestCurve>() {
+        let truncated = &E::ZKEY[..E::ZKEY.len() - 64];
+        assert!(super::read_zkey_sequential_for::<E, _>(&mut Cursor::new(truncated)).is_err());
     }
 
-    /// Byte offset of the Groth header's `domain_size` field: section 2's body
-    /// starts with n8q, q, n8r, r, n_vars and n_public.
-    fn domain_size_offset() -> usize {
-        let count = u32::from_le_bytes(ZKEY[8..12].try_into().expect("section count"));
+    /// Byte offset of the Groth header's `domain_size` field in the key.
+    fn domain_size_at<E: TestCurve>() -> usize {
         let mut offset = 12;
-        for _ in 0..count {
-            let id = u32::from_le_bytes(ZKEY[offset..offset + 4].try_into().expect("section id"));
+        loop {
+            let id =
+                u32::from_le_bytes(E::ZKEY[offset..offset + 4].try_into().expect("section id"));
             let length = u64::from_le_bytes(
-                ZKEY[offset + 4..offset + 12]
+                E::ZKEY[offset + 4..offset + 12]
                     .try_into()
                     .expect("section length"),
             ) as usize;
             if id == 2 {
-                return offset + 12 + 4 + 32 + 4 + 32 + 4 + 4;
+                return offset + 12 + domain_size_offset::<E>();
             }
             offset += 12 + length;
         }
-        panic!("fixture has a Groth header");
     }
 
     /// A header may declare dimensions no artifact of that size could hold. The
@@ -1474,53 +1343,55 @@ mod single_pass_tests {
     /// before the H query whose length would contradict it, so the dimensions
     /// have to be bounded up front. Either way this must be a rejection and
     /// never an allocation the process cannot satisfy.
-    #[test]
-    fn streaming_walk_rejects_dimensions_larger_than_the_artifact() {
+    fn streaming_walk_rejects_dimensions_larger_than_the_artifact<E: TestCurve>() {
         for domain_size in [1_u32 << 20, 1_u32 << 31] {
-            let mut crafted = ZKEY.to_vec();
-            let offset = domain_size_offset();
+            let mut crafted = E::ZKEY.to_vec();
+            let offset = domain_size_at::<E>();
             crafted[offset..offset + 4].copy_from_slice(&domain_size.to_le_bytes());
             assert!(
-                super::read_zkey_sequential(&mut Cursor::new(crafted)).is_err(),
+                super::read_zkey_sequential_for::<E, _>(&mut Cursor::new(crafted)).is_err(),
                 "domain_size {domain_size} must be rejected",
             );
         }
     }
+
+    for_each_curve!(
+        streaming_walk_parses_the_same_key_as_the_seeking_reader,
+        streaming_walk_rejects_a_truncated_artifact,
+        streaming_walk_rejects_dimensions_larger_than_the_artifact,
+    );
 }
 
 #[cfg(all(test, feature = "compact-matrix"))]
 mod compact_parser_tests {
+    use crate::test_curves::TestCurve;
     use std::io::{Cursor, Read, Seek, SeekFrom};
 
-    const ZKEY: &[u8] = include_bytes!("../testdata/multiplier.zkey");
-
-    #[test]
-    fn first_pass_rejects_an_invalid_matrix_index() {
-        let section = section_position(ZKEY, 4);
-        let mut bytes = ZKEY.to_vec();
+    fn first_pass_rejects_an_invalid_matrix_index<E: TestCurve>() {
+        let section = section_position(E::ZKEY, 4);
+        let mut bytes = E::ZKEY.to_vec();
         bytes[section + 4..section + 8].copy_from_slice(&2_u32.to_le_bytes());
-        assert!(super::read_zkey(&mut Cursor::new(bytes)).is_err());
+        assert!(super::read_zkey_for::<E, _>(&mut Cursor::new(bytes)).is_err());
     }
 
-    #[test]
-    fn second_pass_revalidates_coefficient_indices() {
-        let section = section_position(ZKEY, 4) as u64;
+    fn second_pass_revalidates_coefficient_indices<E: TestCurve>() {
+        let section = section_position(E::ZKEY, 4) as u64;
         let mut reader = SecondPassMutation {
-            cursor: Cursor::new(ZKEY.to_vec()),
+            cursor: Cursor::new(E::ZKEY.to_vec()),
             section,
             section_seeks: 0,
             mutation: (section as usize + 4, 2),
         };
-        assert!(super::read_zkey(&mut reader).is_err());
+        assert!(super::read_zkey_for::<E, _>(&mut reader).is_err());
         assert_eq!(reader.section_seeks, 2, "fixture must exercise both passes");
     }
 
-    #[test]
-    fn second_pass_rejects_changed_row_counts_with_the_same_total_and_last_row() {
-        let position = section_position(ZKEY, 2);
-        let mut header =
-            super::HeaderGroth::<ark_bn254::Bn254>::read(&mut Cursor::new(&ZKEY[position..]))
-                .unwrap();
+    fn second_pass_rejects_changed_row_counts_with_the_same_total_and_last_row<E: TestCurve>() {
+        let position = section_position(E::ZKEY, 2);
+        let size = super::GrothHeader::<E>::parse(
+            &E::ZKEY[position..position + crate::zkey_format::groth_header_bytes::<E>()],
+        );
+        let mut header = size.unwrap();
         header.domain_size = 8;
         header.n_public = 1;
         // Three retained rows and the public-input marker. Moving the middle
@@ -1533,8 +1404,9 @@ mod compact_parser_tests {
             bytes.extend_from_slice(&[0; 32]);
         }
         let section = super::Section {
+            id: 4,
             position: 0,
-            size: bytes.len(),
+            size: bytes.len() as u64,
         };
         super::parse_compact_matrices(&mut Cursor::new(&bytes), &section, &header).unwrap();
         // Both overflow into the preceding row and underfill from moving to a
@@ -1551,10 +1423,10 @@ mod compact_parser_tests {
         }
     }
 
-    #[test]
-    fn compact_parse_keeps_coefficient_passes_sequential() {
-        let mut reader = RejectRelativeSeek(Cursor::new(ZKEY));
-        super::read_zkey(&mut reader).expect("compact fixture should parse without relative seeks");
+    fn compact_parse_keeps_coefficient_passes_sequential<E: TestCurve>() {
+        let mut reader = RejectRelativeSeek(Cursor::new(E::ZKEY));
+        super::read_zkey_for::<E, _>(&mut reader)
+            .expect("compact fixture should parse without relative seeks");
     }
 
     fn section_position(bytes: &[u8], wanted: u32) -> usize {
@@ -1622,4 +1494,11 @@ mod compact_parser_tests {
             self.0.seek(position)
         }
     }
+
+    for_each_curve!(
+        first_pass_rejects_an_invalid_matrix_index,
+        second_pass_revalidates_coefficient_indices,
+        second_pass_rejects_changed_row_counts_with_the_same_total_and_last_row,
+        compact_parse_keeps_coefficient_passes_sequential,
+    );
 }

@@ -2,16 +2,18 @@
 
 use std::io::Read;
 
+#[cfg(feature = "bn254")]
 use ark_bn254::{Bn254, Fr};
 #[cfg(feature = "parallel")]
 use rayon::prelude::*;
 use sha2::{Digest, Sha256};
 
 use super::{
-    ProofBundle, SECTION_HEADER_BYTES, StreamingConfig, StreamingError,
-    StreamingGroth16ProofBuilder, ZKEY_SECTIONS, hex_digest, invalid, le_u64,
+    ProofBundle, StreamingConfig, StreamingError, StreamingGroth16ProofBuilder, hex_digest,
 };
-use crate::CircomCurve;
+use crate::qap::WipeOnDrop;
+use crate::zkey_format::{FILE_HEADER_BYTES, SECTION_HEADER_BYTES, u64_at};
+use crate::{CircomCurve, ZkeyError};
 
 // Preserve the original type path for existing streaming callers. Manifest
 // construction errors now belong to the shared artifact layer.
@@ -39,6 +41,7 @@ pub struct ManifestGroth16ProofStream<E: CircomCurve> {
     framer: ZkeyFramer<E>,
 }
 
+#[cfg(feature = "bn254")]
 /// The BN254 manifest stream.
 #[deprecated(
     note = "BN254 is removed in a future release; use `curvy_prover::bls12_381::ManifestProofStream`"
@@ -51,12 +54,13 @@ impl<E: CircomCurve> ManifestGroth16ProofStream<E> {
         manifest: ZkeyChunkManifest,
         config: StreamingConfig,
     ) -> Result<Self, StreamingError> {
+        let mut assignment = WipeOnDrop(assignment);
         let mut pending = Vec::new();
         pending
             .try_reserve_exact(manifest.chunk_bytes)
-            .map_err(|_| StreamingError::InvalidZkey("cannot allocate manifest chunk".into()))?;
+            .map_err(|_| ZkeyError::Allocation)?;
         let builder = StreamingGroth16ProofBuilder::<E>::new_manifest_authenticated(
-            assignment,
+            std::mem::take(&mut assignment.0),
             manifest.zkey_sha256(),
             config,
         )?
@@ -76,9 +80,11 @@ impl<E: CircomCurve> ManifestGroth16ProofStream<E> {
         self.received = self
             .received
             .checked_add(bytes.len() as u64)
-            .ok_or_else(|| StreamingError::InvalidZkey("zkey byte count overflow".into()))?;
+            .ok_or(StreamingError::InvalidState("zkey byte count overflow"))?;
         if self.received > self.manifest.zkey_bytes {
-            return invalid("zkey stream exceeds manifest size");
+            return Err(StreamingError::InvalidState(
+                "zkey stream exceeds manifest size",
+            ));
         }
         while !bytes.is_empty() {
             let wanted = self.manifest.chunk_bytes - self.pending.len();
@@ -110,7 +116,7 @@ impl<E: CircomCurve> ManifestGroth16ProofStream<E> {
                 .manifest
                 .chunk_hashes
                 .get(self.next_chunk)
-                .ok_or_else(|| StreamingError::InvalidZkey("too many zkey chunks".into()))?;
+                .ok_or(StreamingError::InvalidState("too many zkey chunks"))?;
             let previous = self.authenticated.take();
             let framer = &mut self.framer;
             let (actual, framed) = rayon::join(
@@ -140,16 +146,20 @@ impl<E: CircomCurve> ManifestGroth16ProofStream<E> {
 
     fn check_complete_chunk(&self, bytes: &[u8]) -> Result<(), StreamingError> {
         if !self.pending.is_empty() {
-            return invalid("cannot mix partial and complete manifest chunks");
+            return Err(StreamingError::InvalidState(
+                "cannot mix partial and complete manifest chunks",
+            ));
         }
         let remaining = self
             .manifest
             .zkey_bytes
             .checked_sub(self.received)
-            .ok_or_else(|| StreamingError::InvalidZkey("zkey byte count overflow".into()))?;
+            .ok_or(StreamingError::InvalidState("zkey byte count overflow"))?;
         let expected = remaining.min(self.manifest.chunk_bytes as u64) as usize;
         if expected == 0 || bytes.len() != expected {
-            return invalid("complete zkey chunk has the wrong size");
+            return Err(StreamingError::InvalidState(
+                "complete zkey chunk has the wrong size",
+            ));
         }
         Ok(())
     }
@@ -174,30 +184,34 @@ impl<E: CircomCurve> ManifestGroth16ProofStream<E> {
 
     fn push_complete_chunks_ref(&mut self, bytes: &[u8]) -> Result<(), StreamingError> {
         if !self.pending.is_empty() || bytes.is_empty() {
-            return invalid("invalid complete zkey chunk batch");
+            return Err(StreamingError::InvalidState(
+                "invalid complete zkey chunk batch",
+            ));
         }
         self.frame_authenticated()?;
         let remaining = self
             .manifest
             .zkey_bytes
             .checked_sub(self.received)
-            .ok_or_else(|| StreamingError::InvalidZkey("zkey byte count overflow".into()))?;
+            .ok_or(StreamingError::InvalidState("zkey byte count overflow"))?;
         if bytes.len() as u64 > remaining
             || (bytes.len() as u64 != remaining
                 && !bytes.len().is_multiple_of(self.manifest.chunk_bytes))
         {
-            return invalid("complete zkey chunk batch has the wrong size");
+            return Err(StreamingError::InvalidState(
+                "complete zkey chunk batch has the wrong size",
+            ));
         }
         let chunk_count = bytes.len().div_ceil(self.manifest.chunk_bytes);
         let hash_end = self
             .next_chunk
             .checked_add(chunk_count)
-            .ok_or_else(|| StreamingError::InvalidZkey("zkey chunk count overflow".into()))?;
+            .ok_or(StreamingError::InvalidState("zkey chunk count overflow"))?;
         let expected = self
             .manifest
             .chunk_hashes
             .get(self.next_chunk..hash_end)
-            .ok_or_else(|| StreamingError::InvalidZkey("too many zkey chunks".into()))?;
+            .ok_or(StreamingError::InvalidState("too many zkey chunks"))?;
         let verify = |(offset, (chunk, expected)): (usize, (&[u8], &[u8; HASH_BYTES]))| {
             let actual: [u8; HASH_BYTES] = Sha256::digest(chunk).into();
             if &actual == expected {
@@ -240,7 +254,9 @@ impl<E: CircomCurve> ManifestGroth16ProofStream<E> {
             self.authenticate_pending(false)?;
         }
         if self.next_chunk != self.manifest.chunk_hashes.len() {
-            return invalid("zkey chunk count disagrees with manifest size");
+            return Err(StreamingError::InvalidState(
+                "zkey chunk count disagrees with manifest size",
+            ));
         }
         self.frame_authenticated()?;
         let builder = self.framer.finish()?;
@@ -253,9 +269,7 @@ impl<E: CircomCurve> ManifestGroth16ProofStream<E> {
         if refill {
             self.pending
                 .try_reserve_exact(self.manifest.chunk_bytes)
-                .map_err(|_| {
-                    StreamingError::InvalidZkey("cannot allocate manifest chunk".into())
-                })?;
+                .map_err(|_| ZkeyError::Allocation)?;
         }
         Ok(())
     }
@@ -266,7 +280,7 @@ impl<E: CircomCurve> ManifestGroth16ProofStream<E> {
             .manifest
             .chunk_hashes
             .get(self.next_chunk)
-            .ok_or_else(|| StreamingError::InvalidZkey("too many zkey chunks".into()))?;
+            .ok_or(StreamingError::InvalidState("too many zkey chunks"))?;
         let actual: [u8; HASH_BYTES] = Sha256::digest(bytes).into();
         if &actual != expected {
             return Err(StreamingError::ZkeyChunkHashMismatch {
@@ -285,7 +299,6 @@ struct ZkeyFramer<E: CircomCurve> {
     builder: Option<StreamingGroth16ProofBuilder<E>>,
     state: FrameState,
     header: Vec<u8>,
-    sections: u32,
 }
 
 enum FrameState {
@@ -301,7 +314,6 @@ impl<E: CircomCurve> ZkeyFramer<E> {
             builder: Some(builder),
             state: FrameState::FileHeader,
             header: Vec::with_capacity(SECTION_HEADER_BYTES),
-            sections: 0,
         }
     }
 
@@ -309,6 +321,7 @@ impl<E: CircomCurve> ZkeyFramer<E> {
         while !bytes.is_empty() {
             match self.state {
                 FrameState::FileHeader | FrameState::SectionHeader => {
+                    const _: () = assert!(FILE_HEADER_BYTES == SECTION_HEADER_BYTES);
                     let wanted = SECTION_HEADER_BYTES - self.header.len();
                     let take = wanted.min(bytes.len());
                     self.header.extend_from_slice(&bytes[..take]);
@@ -324,7 +337,7 @@ impl<E: CircomCurve> ZkeyFramer<E> {
                             self.state = FrameState::SectionHeader;
                         }
                         FrameState::SectionHeader => {
-                            let length = le_u64(&header[4..])?;
+                            let length = u64_at(&header, 4);
                             self.builder_mut()?.begin_section(&header)?;
                             if length == 0 {
                                 self.end_section()?;
@@ -333,13 +346,15 @@ impl<E: CircomCurve> ZkeyFramer<E> {
                             }
                         }
                         FrameState::SectionBody(_) | FrameState::Done => {
-                            return invalid("header completed in an invalid stream state");
+                            return Err(StreamingError::InvalidState(
+                                "header completed in an invalid stream state",
+                            ));
                         }
                     }
                 }
                 FrameState::SectionBody(remaining) => {
                     let take = usize::try_from(remaining.min(bytes.len() as u64))
-                        .map_err(|_| StreamingError::InvalidZkey("section size overflow".into()))?;
+                        .map_err(|_| StreamingError::InvalidState("section size overflow"))?;
                     self.builder_mut()?.push_section_chunk(&bytes[..take])?;
                     bytes = &bytes[take..];
                     let remaining = remaining - take as u64;
@@ -349,25 +364,29 @@ impl<E: CircomCurve> ZkeyFramer<E> {
                         self.state = FrameState::SectionBody(remaining);
                     }
                 }
-                FrameState::Done => return invalid("trailing bytes after zkey sections"),
+                FrameState::Done => return Err(ZkeyError::TrailingBytes.into()),
             }
         }
         Ok(())
     }
 
+    /// The builder of a stream that has ended. A zkey that ends early is
+    /// reported as truncated.
     fn finish(mut self) -> Result<StreamingGroth16ProofBuilder<E>, StreamingError> {
-        if !matches!(self.state, FrameState::Done) || !self.header.is_empty() {
-            return invalid("incomplete framed zkey stream");
-        }
-        self.builder
+        let builder = self
+            .builder
             .take()
-            .ok_or_else(|| StreamingError::InvalidZkey("missing proof builder".into()))
+            .ok_or(StreamingError::InvalidState("missing proof builder"))?;
+        if !matches!(self.state, FrameState::Done) {
+            builder.walk.finish()?;
+            return Err(StreamingError::UnexpectedEof);
+        }
+        Ok(builder)
     }
 
     fn end_section(&mut self) -> Result<(), StreamingError> {
         self.builder_mut()?.end_section()?;
-        self.sections += 1;
-        self.state = if self.sections == ZKEY_SECTIONS {
+        self.state = if self.builder_mut()?.walk.is_complete() {
             FrameState::Done
         } else {
             FrameState::SectionHeader
@@ -378,10 +397,11 @@ impl<E: CircomCurve> ZkeyFramer<E> {
     fn builder_mut(&mut self) -> Result<&mut StreamingGroth16ProofBuilder<E>, StreamingError> {
         self.builder
             .as_mut()
-            .ok_or_else(|| StreamingError::InvalidZkey("missing proof builder".into()))
+            .ok_or(StreamingError::InvalidState("missing proof builder"))
     }
 }
 
+#[cfg(feature = "bn254")]
 /// Prove a BN254 zkey read once through a pinned manifest.
 #[deprecated(note = "BN254 is removed in a future release")]
 pub fn prove_reader_with_manifest_owned<R: Read>(
@@ -412,7 +432,7 @@ pub(crate) fn prove_reader_with_manifest_owned_for<E: CircomCurve, R: Read>(
     let mut received = 0_u64;
     while received != zkey_bytes {
         let count = usize::try_from((zkey_bytes - received).min(batch_bytes as u64))
-            .map_err(|_| StreamingError::InvalidZkey("zkey chunk size overflow".into()))?;
+            .map_err(|_| StreamingError::InvalidState("zkey chunk size overflow"))?;
         reader
             .read_exact(&mut bytes[..count])
             .map_err(|error| match error.kind() {
@@ -423,7 +443,9 @@ pub(crate) fn prove_reader_with_manifest_owned_for<E: CircomCurve, R: Read>(
         received += count as u64;
     }
     if reader.read(&mut bytes[..1])? != 0 {
-        return invalid("zkey stream exceeds manifest size");
+        return Err(StreamingError::InvalidState(
+            "zkey stream exceeds manifest size",
+        ));
     }
     stream.finish()
 }

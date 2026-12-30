@@ -1,5 +1,5 @@
 //! Development-only phase timing (`bench`): named spans around the resident
-//! load and proof phases, read back in order with [`take`] (natively, and as
+//! load and proof phases, read back in order with `take` (natively, and as
 //! `takePhaseTimings` in a `--bench` WASM build). Without `bench`, the
 //! crate-internal `phase!` macro is just its body.
 //!

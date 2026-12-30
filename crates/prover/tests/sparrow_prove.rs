@@ -1,4 +1,4 @@
-#![cfg(feature = "sparrow")]
+#![cfg(all(feature = "bn254", feature = "sparrow"))]
 #![allow(deprecated)]
 
 use std::io::Cursor;
