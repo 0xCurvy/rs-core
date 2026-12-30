@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1.7
 
 FROM node:22-bookworm@sha256:8a34c4ab3ea2c5cd194f07e317b2a8f09461d3c8b05c4e34c8ccd56d56024c4d AS node_runtime
-FROM rust@sha256:2c3a22f0a5533ea2dd5a16627bc841228151faa2d4de2644ac9987e4a2f1f2fa AS build
+FROM rust:1.99.0-slim-bookworm@sha256:2c3a22f0a5533ea2dd5a16627bc841228151faa2d4de2644ac9987e4a2f1f2fa AS build
 COPY --from=node_runtime /usr/local/bin/node /usr/local/bin/node
 COPY --from=node_runtime /usr/local/lib/node_modules /usr/local/lib/node_modules
 RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
@@ -40,9 +40,10 @@ COPY . .
 
 RUN cd bindings/node && npm ci --ignore-scripts
 
+# Only downloads are cached between builds: /src/target starts empty, so the
+# binary is compiled from these sources alone.
 RUN --mount=type=cache,target=/root/.cargo/registry \
     --mount=type=cache,target=/root/.cargo/git \
-    --mount=type=cache,target=/src/target \
     set -eux; \
     case "${NODE_RELEASE_TARGET}" in \
       linux-x64) \
@@ -71,6 +72,7 @@ RUN --mount=type=cache,target=/root/.cargo/registry \
     commit="$(rustc -vV | sed -n 's/^commit-hash: //p')"; \
     export RUSTFLAGS="--remap-path-prefix=${CARGO_HOME}=/cargo-home --remap-path-prefix=${sysroot}/lib/rustlib/src/rust=/rustc/${commit}"; \
     cd bindings/node; \
+    clang --version; ld.lld --version; \
     npm run build -- --target "${rust_target}" ${cross_flag} -- --locked; \
     if [ "${NODE_RELEASE_TARGET}" != windows-x64 ]; then npm test; fi; \
     test -s "${output}"; \

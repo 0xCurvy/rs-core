@@ -1,6 +1,5 @@
 //! The deprecated BN254 exports: the resident prover, the two notes-tree forms
-//! and the calldata binding. Each forwards to the curve-generic code with the
-//! BN254 pairing and scalar field.
+//! and the calldata binding.
 #![allow(deprecated)]
 
 use ark_bn254::{Bn254, Fr};
@@ -9,13 +8,20 @@ use napi::{
     bindgen_prelude::{AsyncTask, Buffer, Object, ObjectFinalize},
 };
 use napi_derive::napi;
+use zeroize::Zeroizing;
 
 use crate::{
     PendingCommitmentInput, ResidentProverOptions,
-    bound::{BoundPendingCommitmentInput, CalldataBinding, calldata_json, calldata_packed},
+    calldata::{CalldataBinding, calldata_json, calldata_packed},
+    input::{Packed, u32_from_js},
     resident::{InitializeTask, Resident, ResidentClass},
-    trees::{Frontier, IndexedTree},
 };
+
+mod bound;
+mod trees;
+
+use bound::BoundPendingCommitmentInput;
+use trees::{Frontier, IndexedTree};
 
 /// HAWK resident prover. Circuit identity and dimensions come only from the
 /// authenticated witness graph and zkey, so the same API serves every Circom
@@ -105,7 +111,7 @@ impl ResidentProver {
 
     #[napi(ts_return_type = "Promise<ProofResult>", catch_unwind)]
     pub fn prove<'env>(&self, env: &'env Env, input_json: String) -> Result<Object<'env>> {
-        self.resident.prove(env, input_json)
+        self.resident.prove(env, Ok(Zeroizing::new(input_json)))
     }
 
     /// Stop accepting proofs and release the native key and worker pool.
@@ -146,11 +152,11 @@ impl ResidentClass for ResidentProver {
 /// calldata-bound pending-notes circuit, `build_pending_commitment` for the
 /// SHA-256 one it replaces.
 ///
-/// @deprecated BN254 is removed in a future release; use `Bls12381IndexedMerkleTree`
-#[deprecated(note = "BN254 is removed in a future release; use `Bls12381IndexedMerkleTree`")]
+/// @deprecated BN254 is removed in a future release
+#[deprecated(note = "BN254 is removed in a future release")]
 #[napi]
 pub struct IndexedMerkleTree {
-    tree: IndexedTree<Fr>,
+    tree: IndexedTree,
 }
 
 #[napi]
@@ -175,7 +181,7 @@ impl IndexedMerkleTree {
     pub fn build_bound_pending_commitment_packed(
         &mut self,
         batch_size: f64,
-        pending_note_ids: Buffer,
+        #[napi(ts_arg_type = "Buffer")] pending_note_ids: Packed,
     ) -> Result<BoundPendingCommitmentInput> {
         self.tree
             .build_bound_pending_commitment_packed(batch_size, &pending_note_ids)
@@ -192,8 +198,10 @@ impl IndexedMerkleTree {
 
 #[napi]
 impl IndexedMerkleTree {
+    /// A tree of `depth` from 0 to 31 holding the leaves of a JSON array.
     #[napi(constructor, catch_unwind)]
-    pub fn new(depth: u32, leaves_json: String) -> Result<Self> {
+    pub fn new(depth: f64, leaves_json: String) -> Result<Self> {
+        let depth = u32_from_js(depth, "depth")?;
         Ok(Self {
             tree: IndexedTree::new(depth, &leaves_json)?,
         })
@@ -202,7 +210,11 @@ impl IndexedMerkleTree {
     /// Construct directly from concatenated canonical 32-byte big-endian
     /// BN254 field elements, avoiding decimal strings and a JSON array.
     #[napi(factory, js_name = "fromPackedLeaves", catch_unwind)]
-    pub fn from_packed_leaves(depth: u32, packed_leaves: Buffer) -> Result<Self> {
+    pub fn from_packed_leaves(
+        depth: f64,
+        #[napi(ts_arg_type = "Buffer")] packed_leaves: Packed,
+    ) -> Result<Self> {
+        let depth = u32_from_js(depth, "depth")?;
         Ok(Self {
             tree: IndexedTree::from_packed_leaves(depth, &packed_leaves)?,
         })
@@ -245,7 +257,7 @@ impl IndexedMerkleTree {
     pub fn build_pending_commitment_packed(
         &mut self,
         batch_size: f64,
-        pending_note_ids: Buffer,
+        #[napi(ts_arg_type = "Buffer")] pending_note_ids: Packed,
     ) -> Result<PendingCommitmentInput> {
         self.tree
             .build_pending_commitment_packed(batch_size, &pending_note_ids)
@@ -264,11 +276,11 @@ impl IndexedMerkleTree {
 /// earlier leaf is in the tree, and notice that a note id is already in it.
 /// Only a repeat inside one batch is rejected here.
 ///
-/// @deprecated BN254 is removed in a future release; use `Bls12381NotesFrontier`
-#[deprecated(note = "BN254 is removed in a future release; use `Bls12381NotesFrontier`")]
+/// @deprecated BN254 is removed in a future release
+#[deprecated(note = "BN254 is removed in a future release")]
 #[napi]
 pub struct NotesFrontier {
-    frontier: Frontier<Fr>,
+    frontier: Frontier,
 }
 
 #[napi]
@@ -294,7 +306,7 @@ impl NotesFrontier {
     pub fn build_bound_pending_commitment_packed(
         &mut self,
         batch_size: f64,
-        pending_note_ids: Buffer,
+        #[napi(ts_arg_type = "Buffer")] pending_note_ids: Packed,
     ) -> Result<BoundPendingCommitmentInput> {
         self.frontier
             .build_bound_pending_commitment_packed(batch_size, &pending_note_ids)
@@ -311,10 +323,13 @@ impl NotesFrontier {
 
 #[napi]
 impl NotesFrontier {
-    /// An empty frontier. `shardHeight` must match whoever else reads the
-    /// snapshot; it does not affect roots or commitment inputs.
+    /// An empty frontier, with `1 <= shardHeight < depth <= 31`. `shardHeight`
+    /// must match whoever else reads the snapshot; it does not affect roots or
+    /// commitment inputs.
     #[napi(constructor, catch_unwind)]
-    pub fn new(depth: u32, shard_height: u32) -> Result<Self> {
+    pub fn new(depth: f64, shard_height: f64) -> Result<Self> {
+        let depth = u32_from_js(depth, "depth")?;
+        let shard_height = u32_from_js(shard_height, "shardHeight")?;
         Ok(Self {
             frontier: Frontier::new(depth, shard_height)?,
         })
@@ -332,7 +347,7 @@ impl NotesFrontier {
     /// format with each block, so a prover can start from the block whose root
     /// the chain has instead of replaying every leaf.
     #[napi(factory, js_name = "fromSnapshot", catch_unwind)]
-    pub fn from_snapshot(snapshot: Buffer) -> Result<Self> {
+    pub fn from_snapshot(#[napi(ts_arg_type = "Buffer")] snapshot: Packed) -> Result<Self> {
         Ok(Self {
             frontier: Frontier::from_snapshot(&snapshot)?,
         })
@@ -377,7 +392,7 @@ impl NotesFrontier {
     /// Packed counterpart to `append`. Each leaf is a canonical 32-byte
     /// big-endian BN254 field element.
     #[napi(js_name = "appendPacked", catch_unwind)]
-    pub fn append_packed(&mut self, leaves: Buffer) -> Result<()> {
+    pub fn append_packed(&mut self, #[napi(ts_arg_type = "Buffer")] leaves: Packed) -> Result<()> {
         self.frontier.append_packed(&leaves)
     }
 
@@ -404,7 +419,7 @@ impl NotesFrontier {
     pub fn build_pending_commitment_packed(
         &mut self,
         batch_size: f64,
-        pending_note_ids: Buffer,
+        #[napi(ts_arg_type = "Buffer")] pending_note_ids: Packed,
     ) -> Result<PendingCommitmentInput> {
         self.frontier
             .build_pending_commitment_packed(batch_size, &pending_note_ids)
@@ -430,6 +445,8 @@ pub fn bind_calldata(words_json: String) -> Result<CalldataBinding> {
 /// @deprecated BN254 is removed in a future release; use `bls12381BindCalldataPacked`
 #[deprecated(note = "BN254 is removed in a future release; use `bls12381BindCalldataPacked`")]
 #[napi(js_name = "bindCalldataPacked", catch_unwind)]
-pub fn bind_calldata_packed(words: Buffer) -> Result<CalldataBinding> {
+pub fn bind_calldata_packed(
+    #[napi(ts_arg_type = "Buffer")] words: Packed,
+) -> Result<CalldataBinding> {
     calldata_packed::<Fr>(&words)
 }

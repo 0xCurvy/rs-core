@@ -8,11 +8,12 @@ BN254 API is deprecated.
 over the BLS12-381 scalar field with its matching snarkjs BLS12-381 zkey. A BN254
 zkey or graph is refused when the prover loads.
 
+The package has no v4 notes tree, account or spend calls. A v4 service uses
+[`@0xcurvy/rs-core-wasm`](../../crates/wasm/README.md) for them.
+
 | Export | Contents |
 |---|---|
 | `Bls12381ResidentProver` | the resident prover: `create`, the constructor, metadata getters, `prove`, `close` |
-| `Bls12381IndexedMerkleTree` | the indexed Poseidon notes tree |
-| `Bls12381NotesFrontier` | the constant-space notes frontier |
 | `bls12381BindCalldata`, `bls12381BindCalldataPacked` | the calldata binding of the aggregator's bound circuits |
 | `ResidentProverOptions`, `ProofResult`, `PendingCommitmentInput`, `BoundPendingCommitmentInput`, `CalldataBinding` | plain data objects of both curves |
 | `rsCoreVersion()` | the package version |
@@ -25,18 +26,15 @@ carries `@deprecated` and names the counterpart.
 | BN254 | BLS12-381 |
 |---|---|
 | `ResidentProver` | `Bls12381ResidentProver` |
-| `IndexedMerkleTree` | `Bls12381IndexedMerkleTree` |
-| `NotesFrontier` | `Bls12381NotesFrontier` |
 | `bindCalldata` | `bls12381BindCalldata` |
 | `bindCalldataPacked` | `bls12381BindCalldataPacked` |
+| `IndexedMerkleTree`, `NotesFrontier` | none |
 
 A counterpart has the same methods, getters, argument order, array order, JSON
 keys, packed layouts and error codes; only the field changes. `ResidentProverOptions`,
 `ProofResult`, `PendingCommitmentInput`, `BoundPendingCommitmentInput` and
-`CalldataBinding` hold no field-specific content and are not deprecated: both
-curves take and return them. To move a service over, load a BLS12-381 zkey and
-witness graph into `Bls12381ResidentProver`, and rebuild each notes tree and
-frontier from BLS12-381 leaves or a BLS12-381 snapshot.
+`CalldataBinding` are not deprecated. To move a prover over, load a BLS12-381 zkey
+and witness graph into `Bls12381ResidentProver`.
 
 ```js
 const { Bls12381ResidentProver } = require("@0xcurvy/rs-core-node");
@@ -55,6 +53,10 @@ const proof = JSON.parse(result.proofJson); // "curve": "bls12381"
 const publicSignals = JSON.parse(result.publicSignalsJson);
 ```
 
+`prove` takes the circuit input as a string or as UTF-8 bytes in a `Buffer`. An input that
+holds a spend key belongs in a `Buffer`: call `fill(0)` on it once `prove` has returned its
+promise.
+
 `Bls12381ResidentProver.create(options)` reads, authenticates and parses the
 artifacts and builds the thread pool on a native task, without blocking the event
 loop. `new Bls12381ResidentProver(options)` does the same synchronously.
@@ -64,27 +66,22 @@ these fields in service metrics alongside the phase timings. `verifyingKeyDigest
 is the SHA-256 of the loaded key's verifying key: compare it with the deployed
 verifier's key before submitting proofs.
 
-## BLS12-381 boundary
+## Inputs
 
-The field elements that the tree, frontier and calldata exports take and return
-are elements of the BLS12-381 scalar field,
-`52435875175126190479447740508185965837690552500527637822603658699938581184513`,
+Field elements are elements of the scalar field of the export's curve,
+BLS12-381 `52435875175126190479447740508185965837690552500527637822603658699938581184513`
+or BN254 `21888242871839275222246405745257275088548364400416034343698204186575808495617`,
 in canonical form. Nothing is reduced: a value outside its range is refused with
 code `InvalidArg`, and the call changes nothing.
 
 | Input | Accepted | Refused |
 |---|---|---|
-| decimal string | digits only, no sign, no leading zero (except `"0"`), below the modulus | a sign, a space, a fraction, a leading zero, a value at or above the modulus; a decimal longer than the modulus' 77 digits is refused before it is parsed |
+| decimal string | digits only, no sign, no leading zero (except `"0"`), below the modulus | a sign, a space, a fraction, a leading zero, a value at or above the modulus |
 | JSON array | a JSON array of decimal strings | any other JSON; more elements than the call takes, refused before any element is parsed |
-| packed element | 32 bytes, big-endian, below the modulus | a buffer whose length is not a multiple of 32, an element at or above the modulus |
+| packed input (`Buffer`) | 32 bytes per element, big-endian, below the modulus | a detached buffer, a length that is not a multiple of 32, an element at or above the modulus |
 | `batchSize` | an integer from 1 to 4096 | a fraction, a negative number, `NaN`, a larger number: rejected, not converted |
-| `depth`, `shardHeight` | an integer from 0 to 4294967295 | a fraction, a negative number, `NaN`, a larger number: rejected, not converted |
-| frontier snapshot | bytes of `snapshot()` taken over BLS12-381 | a BN254 snapshot, which `Bls12381NotesFrontier.fromSnapshot` names as such |
-
-The deprecated BN254 classes apply the same rules over the BN254 scalar field,
-except that their `depth` and `shardHeight` are converted as JavaScript's
-`ToUint32` does: a fraction is truncated, a negative or larger number wraps and
-`NaN` is 0.
+| `depth` of an `IndexedMerkleTree` | an integer from 0 to 31 | anything else: rejected, not converted |
+| `depth`, `shardHeight` of a `NotesFrontier` | integers with `1 <= shardHeight < depth <= 31` | anything else: rejected, not converted |
 
 `prove()` reads its circuit input the way circom's witness calculator does, and
 reduces every value modulo the scalar field. A value is a decimal string with an
@@ -127,42 +124,40 @@ resource management. Each prover reports its zkey size to V8 as external memory;
 - Tree construction is serial: this package does not enable `curvy-core`'s
   `parallel` feature.
 
-Large tree inputs can stay binary. `Bls12381IndexedMerkleTree.fromPackedLeaves`,
-`rootPacked`, and `buildPendingCommitmentPacked` use concatenated canonical
-32-byte big-endian BLS12-381 scalar-field elements; the JSON methods are also
-available.
+## BN254 notes trees
 
-## Notes frontier
+Both classes are deprecated and take BN254 field elements. Large inputs can stay
+binary: `IndexedMerkleTree.fromPackedLeaves`, `rootPacked`, `appendPacked` and
+the packed commitment builders use concatenated canonical 32-byte big-endian
+elements.
 
-`Bls12381NotesFrontier` is the constant-space form of the notes tree: the completed
+`NotesFrontier` is the constant-space form of the notes tree: the completed
 subtrees along its right-hand edge and the leaf count, at most 1,015 bytes as a
 depth-30 snapshot. `append` and `appendPacked` add leaves, and
 `buildPendingCommitment` and its packed counterpart return the same circuit
-input as `Bls12381IndexedMerkleTree` does for the same tree and notes. A batch
-prover only appends, so it can hold a frontier instead of every leaf.
+input as `IndexedMerkleTree` does for the same tree and notes. A batch prover
+only appends, so it can hold a frontier instead of every leaf.
 
 ```js
-const { Bls12381NotesFrontier } = require("@0xcurvy/rs-core-node");
+const { NotesFrontier } = require("@0xcurvy/rs-core-node");
 
 // From the snapshot the indexer stores with each block ...
-const frontier = Bls12381NotesFrontier.fromSnapshot(snapshotBytes);
+const frontier = NotesFrontier.fromSnapshot(snapshotBytes);
 // ... or rebuilt from the committed notes, a page at a time.
-const rebuilt = Bls12381NotesFrontier.production();
+const rebuilt = NotesFrontier.production();
 for (const page of pages) rebuilt.appendPacked(page);
 
 const before = frontier.snapshot();
 const input = frontier.buildPendingCommitment(batchSize, JSON.stringify(noteIds));
 // If the commit built from `input` does not land, go back:
-const undone = Bls12381NotesFrontier.fromSnapshot(before);
+const undone = NotesFrontier.fromSnapshot(before);
 ```
 
 - A frontier is only as correct as the snapshot or leaves it came from: compare
   `root()` and `leafCount` with the contract before proving.
-- A snapshot records its field: `fromSnapshot` refuses one taken over BN254.
 - It holds no leaves, so it cannot prove that an earlier leaf is in the tree or
   detect a note id already in it; only a repeat inside one batch is rejected.
-- One `append` call takes at most 1,048,576 leaves, all or none. Depth is at
-  most 31.
+- One `append` call takes at most 1,048,576 leaves, all or none.
 
 ## Calldata-bound circuits
 
@@ -178,10 +173,10 @@ in that order.
   that many compact decimals, so send it without whitespace.
 
 `buildBoundPendingCommitment` and `buildBoundPendingCommitmentPacked`, on both
-`Bls12381IndexedMerkleTree` and `Bls12381NotesFrontier`, append a batch and
+BN254 notes trees, append a batch and
 return the calldata-bound pending-notes circuit's input. Nothing changes unless
 every id is accepted: at least one, at most `batchSize`, none zero, none repeated,
-and for `Bls12381IndexedMerkleTree` none already in the tree. A refused batch
+and for `IndexedMerkleTree` none already in the tree. A refused batch
 throws with code `InvalidArg`; a full tree, or any other failure, with
 `GenericFailure`.
 
@@ -267,5 +262,5 @@ package and compiled binary versions. Build with `npm run build`
 
 ## Releasing
 
-`scripts/publish.sh node` builds, checks and publishes these packages; see
+The release workflow builds, checks and publishes these packages; see
 [RELEASING.md](../../RELEASING.md).

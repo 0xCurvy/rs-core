@@ -8,7 +8,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { createRequire } from "node:module";
 
-import { digest, multiplierGraph, packFields } from "./support/fixtures.mjs";
+import { BN254_MODULUS, digest, multiplierGraph, packFields } from "./support/fixtures.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const require = createRequire(import.meta.url);
@@ -103,6 +103,22 @@ test("defaults to one worker and rejects unsafe thread counts", async () => {
   assert.equal(new binding.ResidentProver(options).threads, 1);
   assert.throws(() => new binding.ResidentProver({ ...options, threads: 0 }), /between 1 and 64/);
   assert.throws(() => new binding.ResidentProver({ ...options, threads: 65 }), /between 1 and 64/);
+});
+
+test("threads and maxPendingProofs are integers from 1 to 64, not coerced to one", () => {
+  // The refusal comes before the artifacts are read.
+  const options = { zkeyPath, zkeySha256, witnessGraphSha256: zkeySha256 };
+  for (const Prover of [binding.ResidentProver, binding.Bls12381ResidentProver]) {
+    for (const name of ["threads", "maxPendingProofs"]) {
+      for (const value of [1.5, -1, 0, 65, 2 ** 32 + 1, Number.NaN]) {
+        assert.throws(
+          () => new Prover({ ...options, [name]: value }),
+          invalidArg(new RegExp(`^${name} must be an integer between 1 and 64; received `)),
+          `${Prover.name} ${name} ${value}`,
+        );
+      }
+    }
+  }
 });
 
 test("constructs pending-commitment input with the native indexed tree", () => {
@@ -275,6 +291,7 @@ const calldataVectors = JSON.parse(
 
 const fieldModulus = 21888242871839275222246405745257275088548364400416034343698204186575808495617n;
 const invalidArg = (pattern) => (error) => error.code === "InvalidArg" && pattern.test(error.message);
+const modulus = String(BN254_MODULUS);
 
 test("binds calldata like the bound circuits, from JSON and packed words", () => {
   // The proofs' vectors, then 1, 15 and 30 words from an independent implementation.
@@ -686,4 +703,240 @@ test("zkey file size is bounded before hashing", async () => {
       zkeyPath: path, zkeySha256, witnessGraphPath: zkeyPath, witnessGraphSha256: zkeySha256,
     }), /byte limit/);
   } finally { await rm(directory, { recursive: true, force: true, maxRetries: 3 }); }
+});
+
+test("decimal field elements are canonical and below the modulus, never reduced", () => {
+  const refused = [
+    ["the modulus", modulus, /greater than or equal to the field modulus/],
+    ["the modulus plus one", String(BN254_MODULUS + 1n), /greater than or equal to the field modulus/],
+    ["2^256", String(2n ** 256n), /greater than or equal to the field modulus/],
+    ["a leading zero", "01", /non-canonical/],
+    ["leading zeros past the modulus' length", "0".repeat(80) + "1", /non-canonical/],
+    ["a decimal with 78 digits", "1".repeat(78), /greater than or equal to the field modulus/],
+    ["a decimal of 100,000 digits", "9".repeat(100_000), /greater than or equal to the field modulus/],
+    ["a sign", "+1", /invalid unsigned decimal/],
+    ["a negative", "-1", /invalid unsigned decimal/],
+    ["a space", " 1", /invalid unsigned decimal/],
+    ["a fraction", "1.5", /invalid unsigned decimal/],
+    ["hex", "0x1", /invalid unsigned decimal/],
+    ["an empty string", "", /invalid unsigned decimal/],
+  ];
+  for (const [name, value, pattern] of refused) {
+    const array = JSON.stringify([value]);
+    const error = (thrown) => thrown.code === "InvalidArg" && pattern.test(thrown.message);
+    // A batch's JSON has a byte budget that a very long decimal exceeds first.
+    const inBatch = (thrown) => error(thrown) || (thrown.code === "InvalidArg" && /batch byte budget/.test(thrown.message));
+    assert.throws(() => new binding.IndexedMerkleTree(4, array), error, `constructor, ${name}`);
+    assert.throws(() => new binding.NotesFrontier(4, 2).append(array), error, `append, ${name}`);
+    assert.throws(() => new binding.IndexedMerkleTree(4, "[]").buildPendingCommitment(2, array), inBatch, `pending commitment, ${name}`);
+    assert.throws(() => new binding.NotesFrontier(4, 2).buildPendingCommitment(2, array), inBatch, `pending commitment, ${name}`);
+    assert.throws(() => new binding.IndexedMerkleTree(4, "[]").buildBoundPendingCommitment(2, array), inBatch, `bound commitment, ${name}`);
+    assert.throws(() => new binding.NotesFrontier(4, 2).buildBoundPendingCommitment(2, array), inBatch, `bound commitment, ${name}`);
+  }
+  // A JSON number or a non-array is the wrong shape, not a decimal.
+  for (const json of ["[1]", '{"0":"1"}', '"1"', "[null]", "not json"]) {
+    assert.throws(() => new binding.IndexedMerkleTree(4, json), invalidArg(/JSON array of decimal strings/), json);
+  }
+  // The largest element is accepted and stays itself.
+  const largest = String(BN254_MODULUS - 1n);
+  const tree = new binding.IndexedMerkleTree(4, JSON.stringify([largest]));
+  assert.equal(tree.leafCount, 1);
+  // The error names the position of the element and never echoes it.
+  assert.throws(
+    () => new binding.IndexedMerkleTree(4, JSON.stringify(["1", "2", "9".repeat(90)])),
+    (error) => /leaves field element 2/.test(error.message) && !error.message.includes("9999"),
+  );
+});
+
+test("packed field elements are 32-byte canonical values below the modulus", () => {
+  const encoded = (value) => packFields([value]);
+  const notCanonical = invalidArg(/packed element 0 is not canonical/);
+  for (const bad of [BN254_MODULUS, BN254_MODULUS + 1n, 2n ** 256n - 1n]) {
+    const leaves = encoded(bad);
+    assert.throws(() => binding.IndexedMerkleTree.fromPackedLeaves(4, leaves), notCanonical, String(bad));
+    assert.throws(() => new binding.NotesFrontier(4, 2).appendPacked(leaves), notCanonical, String(bad));
+    assert.throws(() => new binding.IndexedMerkleTree(4, "[]").buildPendingCommitmentPacked(2, leaves), notCanonical, String(bad));
+    assert.throws(() => new binding.NotesFrontier(4, 2).buildPendingCommitmentPacked(2, leaves), notCanonical, String(bad));
+    assert.throws(() => new binding.IndexedMerkleTree(4, "[]").buildBoundPendingCommitmentPacked(2, leaves), notCanonical, String(bad));
+    assert.throws(() => new binding.NotesFrontier(4, 2).buildBoundPendingCommitmentPacked(2, leaves), notCanonical, String(bad));
+  }
+  // The element after a good one is reported by its position.
+  assert.throws(
+    () => binding.IndexedMerkleTree.fromPackedLeaves(4, Buffer.concat([encoded(1n), encoded(BN254_MODULUS)])),
+    invalidArg(/packed element 1 is not canonical/),
+  );
+  assert.equal(binding.IndexedMerkleTree.fromPackedLeaves(4, encoded(BN254_MODULUS - 1n)).leafCount, 1);
+
+  const multipleOf32 = invalidArg(/not a multiple of 32/);
+  for (const length of [1, 31, 33, 63, 65]) {
+    const bytes = Buffer.alloc(length);
+    assert.throws(() => binding.IndexedMerkleTree.fromPackedLeaves(4, bytes), multipleOf32, `${length} bytes`);
+    assert.throws(() => new binding.NotesFrontier(4, 2).appendPacked(bytes), multipleOf32, `${length} bytes`);
+    assert.throws(() => new binding.IndexedMerkleTree(4, "[]").buildPendingCommitmentPacked(4, bytes), multipleOf32, `${length} bytes`);
+    assert.throws(() => new binding.NotesFrontier(4, 2).buildBoundPendingCommitmentPacked(4, bytes), multipleOf32, `${length} bytes`);
+  }
+  assert.equal(binding.IndexedMerkleTree.fromPackedLeaves(4, Buffer.alloc(0)).leafCount, 0);
+  // More ids than the batch holds is refused before any is decoded.
+  assert.throws(
+    () => new binding.IndexedMerkleTree(4, "[]").buildPendingCommitmentPacked(1, Buffer.alloc(64)),
+    invalidArg(/pending note ids exceed batch size/),
+  );
+});
+
+test("a tree that cannot hold its leaves is refused", () => {
+  assert.throws(() => new binding.IndexedMerkleTree(64, "[]"), /initialize native Merkle tree: tree: depth 64 is above the maximum of 31/);
+  assert.throws(() => new binding.IndexedMerkleTree(2, JSON.stringify(["1", "2", "3", "4", "5"])), /tree is full/);
+  assert.throws(() => binding.IndexedMerkleTree.fromPackedLeaves(2, packFields([1, 2, 3, 4, 5])), /tree is full/);
+  assert.throws(() => new binding.IndexedMerkleTree(4, JSON.stringify(["1", "1"])), /leaf already exists/);
+});
+
+test("a constructor's leaves are counted against the tree's capacity as they are read", () => {
+  // Depth 2 holds four leaves.
+  const tooMany = (error) => error.code === "GenericFailure" && /depth-2 tree is full/.test(error.message);
+  assert.equal(new binding.IndexedMerkleTree(2, JSON.stringify(["1", "2", "3", "4"])).leafCount, 4);
+  assert.equal(new binding.IndexedMerkleTree(0, JSON.stringify(["1"])).leafCount, 1);
+  assert.throws(() => new binding.IndexedMerkleTree(0, JSON.stringify(["1", "2"])), /depth-0 tree is full/);
+  assert.throws(() => new binding.IndexedMerkleTree(2, JSON.stringify(["1", "2", "3", "4", "5"])), tooMany);
+  assert.throws(() => new binding.IndexedMerkleTree(2, JSON.stringify(Array.from({ length: 100_000 }, (_, index) => String(index)))), tooMany);
+  // The count is refused before any leaf is parsed, so a bad first leaf is not reported.
+  assert.throws(() => new binding.IndexedMerkleTree(2, JSON.stringify(["x", "1", "2", "3", "4"])), tooMany);
+  // An element that is not a string is a malformed array wherever it stands.
+  assert.throws(() => new binding.IndexedMerkleTree(2, JSON.stringify(["1", "2", "3", "4", "5", 6])), invalidArg(/JSON array of decimal strings/));
+  assert.throws(() => new binding.IndexedMerkleTree(2, '["1", "2"] []'), invalidArg(/JSON array of decimal strings/));
+  // A depth no tree has is refused before the leaves are read.
+  assert.throws(() => new binding.IndexedMerkleTree(64, '["x"]'), /depth 64 is above the maximum of 31/);
+});
+
+test("append takes at most 1,048,576 leaves per call, counted before they are parsed", () => {
+  const limit = 1_048_576;
+  const frontier = binding.NotesFrontier.production();
+  frontier.append(JSON.stringify(["1", "2"]));
+  const before = frontier.snapshot();
+  const tooMany = invalidArg(/^append accepts at most 1048576 leaves per call$/);
+  const ones = (count) => Array.from({ length: count }, () => "1");
+
+  assert.throws(() => frontier.append(JSON.stringify(ones(limit + 1))), tooMany);
+  // The count is refused before any leaf is parsed, so a bad first leaf is not reported.
+  assert.throws(() => frontier.append(JSON.stringify(["x", ...ones(limit)])), tooMany);
+  assert.throws(() => frontier.appendPacked(Buffer.alloc((limit + 1) * 32)), tooMany);
+  // An element that is not a string is a malformed array wherever it stands.
+  assert.throws(() => frontier.append(JSON.stringify([...ones(limit + 1), 1])), invalidArg(/JSON array of decimal strings/));
+  assert.deepEqual(frontier.snapshot(), before);
+  assert.equal(frontier.leafCount, 2);
+});
+
+test("a pending-ids JSON over the byte budget of its batch is refused before it is parsed", () => {
+  // The budget is 82 bytes for each id the batch holds, and 2.
+  for (const batchSize of [1, 4]) {
+    const budget = 82 * batchSize + 2;
+    const pad = (ids) => ids + " ".repeat(budget - ids.length);
+    const refused = invalidArg(new RegExp(`^pending note ids JSON exceeds the batch byte budget of ${budget} bytes$`));
+    for (const create of [() => new binding.IndexedMerkleTree(30, "[]"), () => binding.NotesFrontier.production()]) {
+      for (const method of ["buildPendingCommitment", "buildBoundPendingCommitment"]) {
+        const label = `${method}, batch ${batchSize}`;
+        assert.equal(create()[method](batchSize, pad('["1"]')).newNotesRoot.length > 0, true, label);
+        assert.throws(() => create()[method](batchSize, `${pad('["1"]')} `), refused, label);
+        // The budget is checked first: this is also not a canonical decimal.
+        assert.throws(() => create()[method](batchSize, `${pad('["x"]')} `), refused, label);
+      }
+    }
+  }
+});
+
+/** A frontier snapshot of the BN254 frontier with the given geometry and leaf count and arbitrary canonical nodes. */
+function frontierSnapshot({ depth, shardHeight = 14, leafCount = 0n }) {
+  const bytes = [Buffer.from(binding.NotesFrontier.production().snapshot().subarray(0, 24))];
+  bytes[0][9] = depth;
+  bytes[0][10] = shardHeight;
+  bytes[0].writeBigUInt64BE(BigInt(leafCount), 12);
+  bytes[0].writeUInt32BE(depth + 1, 20);
+  for (let level = 0; level <= depth; level++) {
+    const present = (BigInt(leafCount) >> BigInt(level)) & 1n;
+    bytes.push(present ? Buffer.concat([Buffer.from([1]), packFields([level + 1])]) : Buffer.from([0]));
+  }
+  return Buffer.concat(bytes);
+}
+
+test("a restored snapshot is refused beyond depth 31, which a u32 leafCount holds in full", () => {
+  assert.deepEqual(frontierSnapshot({ depth: 30 }), binding.NotesFrontier.production().snapshot());
+  assert.equal(binding.NotesFrontier.fromSnapshot(frontierSnapshot({ depth: 31 })).depth, 31);
+  for (const depth of [32, 33, 63]) {
+    for (const leafCount of [0n, 2n ** 32n]) {
+      assert.throws(
+        () => binding.NotesFrontier.fromSnapshot(frontierSnapshot({ depth, leafCount })),
+        new RegExp(`restore notes frontier: tree: depth ${depth} is above the maximum of 31`),
+        `depth ${depth}, ${leafCount} leaves`,
+      );
+    }
+  }
+});
+
+test("leafCount is a u32: it reports counts past 65,535 and up to 2^31", () => {
+  for (const leafCount of [65_535n, 65_536n, 65_537n, 2n ** 31n - 1n, 2n ** 31n]) {
+    const frontier = binding.NotesFrontier.fromSnapshot(frontierSnapshot({ depth: 31, leafCount }));
+    assert.equal(frontier.leafCount, Number(leafCount), `${leafCount} leaves`);
+  }
+  const leaves = Array.from({ length: 65_537 }, (_, index) => BigInt(index + 1));
+  assert.equal(binding.IndexedMerkleTree.fromPackedLeaves(17, packFields(leaves)).leafCount, 65_537);
+});
+
+test("tree depths and shard heights are integers in range, not coerced to one", () => {
+  const refused = [
+    [2 ** 32 + 1, "4294967297"],
+    [4.9, "4.9"],
+    [-1, "-1"],
+    [Number.NaN, "NaN"],
+    [Number.POSITIVE_INFINITY, "Infinity"],
+    [Number.NEGATIVE_INFINITY, "-Infinity"],
+    [1e300, "1e300"],
+  ];
+  for (const [value, shown] of refused) {
+    const error = (name) => invalidArg(new RegExp(`^${name} must be an integer between 0 and 4294967295; received ${shown}$`));
+    assert.throws(() => new binding.IndexedMerkleTree(value, "[]"), error("depth"), shown);
+    assert.throws(() => binding.IndexedMerkleTree.fromPackedLeaves(value, Buffer.alloc(0)), error("depth"), shown);
+    assert.throws(() => new binding.NotesFrontier(value, 1), error("depth"), shown);
+    assert.throws(() => new binding.NotesFrontier(4, value), error("shardHeight"), shown);
+  }
+  // The arguments are checked before the leaves are read.
+  assert.throws(() => new binding.IndexedMerkleTree(4.9, "not json"), invalidArg(/^depth must be an integer/));
+  assert.throws(() => binding.IndexedMerkleTree.fromPackedLeaves(4.9, Buffer.alloc(7)), invalidArg(/^depth must be an integer/));
+
+  // Depth 31 is the deepest tree.
+  const tooDeep = (error) => /depth 32 is above the maximum of 31/.test(error.message);
+  assert.throws(() => new binding.IndexedMerkleTree(32, "[]"), tooDeep);
+  assert.throws(() => binding.IndexedMerkleTree.fromPackedLeaves(32, Buffer.alloc(0)), tooDeep);
+  assert.throws(() => new binding.NotesFrontier(32, 14), invalidArg(/frontier depth must be at most 31; received 32/));
+
+  // Whole numbers in range are accepted, -0 as 0.
+  assert.equal(new binding.IndexedMerkleTree(-0, JSON.stringify(["1"])).leafCount, 1);
+  assert.equal(new binding.NotesFrontier(31, 1).depth, 31);
+});
+
+test("a detached buffer is refused where packed bytes are read", () => {
+  const detached = () => {
+    const buffer = Buffer.from(new ArrayBuffer(32));
+    structuredClone(buffer.buffer, { transfer: [buffer.buffer] });
+    return buffer;
+  };
+  const refused = (error) => error.code === "InvalidArg" && /buffer is detached/.test(error.message);
+  const frontier = new binding.NotesFrontier(4, 2);
+  const tree = new binding.IndexedMerkleTree(4, "[]");
+  for (const call of [
+    () => binding.IndexedMerkleTree.fromPackedLeaves(4, detached()),
+    () => tree.buildPendingCommitmentPacked(2, detached()),
+    () => tree.buildBoundPendingCommitmentPacked(2, detached()),
+    () => frontier.appendPacked(detached()),
+    () => frontier.buildPendingCommitmentPacked(2, detached()),
+    () => frontier.buildBoundPendingCommitmentPacked(2, detached()),
+    () => binding.NotesFrontier.fromSnapshot(detached()),
+    () => binding.bindCalldataPacked(detached()),
+    () => binding.bls12381BindCalldataPacked(detached()),
+  ]) {
+    assert.throws(call, refused);
+  }
+  assert.equal(frontier.leafCount, 0);
+  // An empty buffer that is not detached is an empty page.
+  frontier.appendPacked(Buffer.alloc(0));
+  frontier.appendPacked(Buffer.from(new SharedArrayBuffer(0)));
+  assert.equal(binding.IndexedMerkleTree.fromPackedLeaves(4, Buffer.alloc(0)).leafCount, 0);
 });

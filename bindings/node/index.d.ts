@@ -17,150 +17,6 @@ export interface Bls12381ResidentProver {
 }
 
 /**
- * Native indexed Poseidon tree over the BLS12-381 scalar field, used by
- * backend services. `buildBoundPendingCommitment` is the adapter for the
- * calldata-bound pending-notes circuit, `buildPendingCommitment` for the
- * SHA-256 one.
- */
-export declare class Bls12381IndexedMerkleTree {
-  /**
-   * `depth` is an integer from 0 to 4294967295 and `leavesJson` a JSON array
-   * of at most `2 ** depth` canonical decimal strings; anything else throws
-   * `InvalidArg` or, for more leaves than the tree holds, `GenericFailure`.
-   */
-  constructor(depth: number, leavesJson: string)
-  /**
-   * Construct directly from concatenated canonical 32-byte big-endian
-   * BLS12-381 scalar-field elements, avoiding decimal strings and a JSON
-   * array. `depth` is an integer from 0 to 4294967295.
-   */
-  static fromPackedLeaves(depth: number, packedLeaves: Buffer): Bls12381IndexedMerkleTree
-  root(): string
-  /** Return the root as one canonical 32-byte big-endian field element. */
-  rootPacked(): Buffer
-  get leafCount(): number
-  /**
-   * Advance the tree transactionally: the live tree changes only after all
-   * insertions, sibling proofs, and the circuit input hash succeed.
-   *
-   * The input of the SHA-256 pending-notes circuit. The calldata-bound
-   * circuit takes `buildBoundPendingCommitment`'s.
-   */
-  buildPendingCommitment(batchSize: number, pendingNoteIdsJson: string): PendingCommitmentInput
-  /**
-   * Packed counterpart to `buildPendingCommitment`. Each pending note id is
-   * a canonical 32-byte big-endian BLS12-381 scalar-field element.
-   */
-  buildPendingCommitmentPacked(batchSize: number, pendingNoteIds: Buffer): PendingCommitmentInput
-  /**
-   * Append the batch and return the calldata-bound pending-notes circuit's
-   * input for it. Nothing changes unless every id is accepted: `batchSize` an
-   * integer from 1 to 4096, at least one id, at most `batchSize`, none zero,
-   * none repeated, none already in the tree.
-   */
-  buildBoundPendingCommitment(batchSize: number, pendingNoteIdsJson: string): BoundPendingCommitmentInput
-  /**
-   * Packed counterpart to `buildBoundPendingCommitment`. Each pending note id
-   * is a canonical 32-byte big-endian BLS12-381 scalar-field element.
-   */
-  buildBoundPendingCommitmentPacked(batchSize: number, pendingNoteIds: Buffer): BoundPendingCommitmentInput
-  /**
-   * The calldata-bound circuit's `frontier` input for the next batch: the
-   * left-hand node at each level where the next free leaf's path turns right,
-   * and zero where it turns left. Decimal strings, bottom to top.
-   */
-  nextLeafFrontier(): Array<string>
-}
-
-/**
- * Constant-space frontier of the notes tree over the BLS12-381 scalar field:
- * the completed subtrees along its right-hand edge, at most one per level, and
- * the leaf count.
- *
- * It appends leaves and builds the pending-notes-commitment circuit input
- * exactly as `Bls12381IndexedMerkleTree` does, but holds no leaf, so its size
- * does not depend on how many notes the tree contains (a depth-30 snapshot is
- * at most 1,015 bytes). A prover that only ever appends needs nothing more.
- *
- * Two things it cannot do, because it has forgotten the leaves: prove that an
- * earlier leaf is in the tree, and notice that a note id is already in it.
- * Only a repeat inside one batch is rejected here.
- *
- * A snapshot carries the field it was taken over: a BN254 snapshot is refused.
- */
-export declare class Bls12381NotesFrontier {
-  /**
-   * An empty frontier. `depth` and `shardHeight` are integers from 0 to
-   * 4294967295, and `depth` at most 31. `shardHeight` must match whoever
-   * else reads the snapshot; it does not affect roots or commitment inputs.
-   */
-  constructor(depth: number, shardHeight: number)
-  /** An empty frontier with the production notes-tree geometry. */
-  static production(): Bls12381NotesFrontier
-  /**
-   * Restore a frontier from `snapshot()` bytes. The indexer stores the same
-   * format with each block, so a prover can start from the block whose root
-   * the chain has instead of replaying every leaf.
-   */
-  static fromSnapshot(snapshot: Buffer): Bls12381NotesFrontier
-  /** The canonical versioned snapshot of this frontier. */
-  snapshot(): Buffer
-  root(): string
-  /** Return the root as one canonical 32-byte big-endian field element. */
-  rootPacked(): Buffer
-  get leafCount(): number
-  /**
-   * Depth of the tree this frontier belongs to. A restored snapshot carries
-   * its own, so check it against the depth the caller expects.
-   */
-  get depth(): number
-  /**
-   * Append leaves in order, all or none. This is how a frontier is rebuilt
-   * from the committed notes, a page at a time, when no snapshot is at hand.
-   */
-  append(leavesJson: string): void
-  /**
-   * Packed counterpart to `append`. Each leaf is a canonical 32-byte
-   * big-endian BLS12-381 scalar-field element.
-   */
-  appendPacked(leaves: Buffer): void
-  /**
-   * Advance the frontier transactionally and return the same circuit input
-   * `Bls12381IndexedMerkleTree.buildPendingCommitment` returns for the same
-   * tree and notes. Take `snapshot()` first to be able to go back if the
-   * commit built from this input does not land.
-   *
-   * The input of the SHA-256 pending-notes circuit. The calldata-bound
-   * circuit takes `buildBoundPendingCommitment`'s.
-   */
-  buildPendingCommitment(batchSize: number, pendingNoteIdsJson: string): PendingCommitmentInput
-  /**
-   * Packed counterpart to `buildPendingCommitment`. Each pending note id is
-   * a canonical 32-byte big-endian BLS12-381 scalar-field element.
-   */
-  buildPendingCommitmentPacked(batchSize: number, pendingNoteIds: Buffer): PendingCommitmentInput
-  /**
-   * Append the batch and return the calldata-bound pending-notes circuit's
-   * input for it. Nothing changes unless every id is accepted: `batchSize` an
-   * integer from 1 to 4096, at least one id, at most `batchSize`, none zero,
-   * none repeated. A frontier holds no leaves, so an id already in the tree
-   * goes unnoticed.
-   */
-  buildBoundPendingCommitment(batchSize: number, pendingNoteIdsJson: string): BoundPendingCommitmentInput
-  /**
-   * Packed counterpart to `buildBoundPendingCommitment`. Each pending note id
-   * is a canonical 32-byte big-endian BLS12-381 scalar-field element.
-   */
-  buildBoundPendingCommitmentPacked(batchSize: number, pendingNoteIds: Buffer): BoundPendingCommitmentInput
-  /**
-   * The calldata-bound circuit's `frontier` input for the next batch: the
-   * left-hand node at each level where the next free leaf's path turns right,
-   * and zero where it turns left. Decimal strings, bottom to top.
-   */
-  nextLeafFrontier(): Array<string>
-}
-
-/**
  * HAWK resident prover over BLS12-381. Circuit identity and dimensions come
  * only from the authenticated witness graph and zkey: a snarkjs BLS12-381
  * Groth16 key and a witness graph, SIGNET or compiled SAGE, over the BLS12-381
@@ -190,7 +46,12 @@ export declare class Bls12381ResidentProver {
   get r1csSha256(): string
   /** True once `close()` has been called. */
   get closed(): boolean
-  prove(inputJson: string): Promise<ProofResult>
+  /**
+   * Prove one circuit input, JSON as a string or as UTF-8 bytes. An input that
+   * holds a secret belongs in a `Buffer`, which the caller erases with
+   * `fill(0)` once this returns; a string cannot be erased.
+   */
+  prove(inputJson: string | Buffer): Promise<ProofResult>
   /**
    * Stop accepting proofs and release the native key and worker pool.
    * Proofs accepted before `close()` still settle normally; the promise
@@ -208,7 +69,7 @@ export declare class Bls12381ResidentProver {
  * calldata-bound pending-notes circuit, `build_pending_commitment` for the
  * SHA-256 one it replaces.
  *
- * @deprecated BN254 is removed in a future release; use `Bls12381IndexedMerkleTree`
+ * @deprecated BN254 is removed in a future release
  */
 export declare class IndexedMerkleTree {
   /**
@@ -229,6 +90,7 @@ export declare class IndexedMerkleTree {
    * and zero where it turns left. Decimal strings, bottom to top.
    */
   nextLeafFrontier(): Array<string>
+  /** A tree of `depth` from 0 to 31 holding the leaves of a JSON array. */
   constructor(depth: number, leavesJson: string)
   /**
    * Construct directly from concatenated canonical 32-byte big-endian
@@ -267,7 +129,7 @@ export declare class IndexedMerkleTree {
  * earlier leaf is in the tree, and notice that a note id is already in it.
  * Only a repeat inside one batch is rejected here.
  *
- * @deprecated BN254 is removed in a future release; use `Bls12381NotesFrontier`
+ * @deprecated BN254 is removed in a future release
  */
 export declare class NotesFrontier {
   /**
@@ -290,8 +152,9 @@ export declare class NotesFrontier {
    */
   nextLeafFrontier(): Array<string>
   /**
-   * An empty frontier. `shardHeight` must match whoever else reads the
-   * snapshot; it does not affect roots or commitment inputs.
+   * An empty frontier, with `1 <= shardHeight < depth <= 31`. `shardHeight`
+   * must match whoever else reads the snapshot; it does not affect roots or
+   * commitment inputs.
    */
   constructor(depth: number, shardHeight: number)
   /** An empty frontier with the production notes-tree geometry. */
@@ -403,8 +266,7 @@ export declare function bindCalldata(wordsJson: string): CalldataBinding
 export declare function bindCalldataPacked(words: Buffer): CalldataBinding
 
 /**
- * Bind calldata words the way the aggregator's BLS12-381 bound circuits and
- * contract do: `commitment` is the Poseidon chain over the words, `x` is
+ * Bind calldata words the way the pool's circuits and contract do: `commitment` is the Poseidon chain over the words, `x` is
  * `keccak256(words ‖ commitment) mod r` and `y` the words evaluated at `x`,
  * with `r` the BLS12-381 scalar modulus. `wordsJson` is a JSON array of at
  * most 8,192 canonical decimal strings, each below `r`.
@@ -479,13 +341,13 @@ export interface ResidentProverOptions {
   zkeyManifestPath?: string
   zkeyManifestSha256?: string
   /**
-   * Number of Rayon workers used by this prover. Defaults to one so a
-   * backend cannot accidentally consume every host core.
+   * Number of Rayon workers used by this prover, an integer from 1 to 64.
+   * Defaults to one.
    */
   threads?: number
   /**
    * Maximum accepted proofs, including the running proof. Defaults to 8;
-   * excess requests reject immediately. Must be between 1 and 64.
+   * excess requests reject immediately. An integer from 1 to 64.
    */
   maxPendingProofs?: number
   /**

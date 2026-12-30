@@ -1,31 +1,25 @@
-//! The notes trees over any [`ProtocolField`]: parsing of untrusted field
-//! elements, the indexed tree, the frontier and the SHA-256 pending-notes
-//! commitment. Each curve's `#[napi]` classes wrap [`IndexedTree`] and
-//! [`Frontier`] and forward to them. Field elements cross as canonical decimal
-//! strings, or packed as 32-byte big-endian values in the `*_packed` calls;
-//! nothing is reduced.
+//! The BN254 notes trees: the indexed tree, the frontier and the SHA-256
+//! pending-notes commitment. The `#[napi]` classes wrap [`IndexedTree`] and
+//! [`Frontier`] and forward to them.
 
-use std::{collections::HashSet, fmt};
+use std::collections::HashSet;
 
 use curvy_core::{
+    field::{Fr, fr_from_be_32_packed, fr_to_be_32, fr_to_biguint, fr_to_dec},
     hash_utils::sha256_bigint,
-    protocol::{
-        field::{CanonicalFr, ProtocolField, from_be_32_packed, to_be_32, to_biguint, to_dec},
-        tree::{IndexedMerkleTree, NotesFrontier, TreeError},
-        witness::MAX_PENDING_BATCH_SIZE,
-    },
+    imt::{IndexedMerkleTree, NotesFrontier, TreeError},
+    witness::MAX_PENDING_BATCH_SIZE,
 };
 use napi::{Error, Result, Status};
-use serde::de::{self, DeserializeSeed, Deserializer, SeqAccess, Visitor};
 
-use crate::{PendingCommitmentInput, native_error};
-
-/// The integer from `min` to `max` that a JavaScript number holds. A `u32`
-/// conversion would wrap `2 ** 32 + 4` and truncate `4.9`, both to 4.
-fn integer_from_js(value: f64, min: u32, max: u32) -> Option<u32> {
-    (value.fract() == 0.0 && (f64::from(min)..=f64::from(max)).contains(&value))
-        .then_some(value as u32)
-}
+use crate::{
+    PendingCommitmentInput,
+    input::{
+        DECIMAL_JSON_BYTES_PER_FIELD, fields_from_decimals, integer_from_js,
+        parse_fields_json_at_most, strings_json_at_most,
+    },
+    native_error,
+};
 
 /// A JavaScript number is a batch size only as an integer from 1 to
 /// `MAX_PENDING_BATCH_SIZE`, padding included.
@@ -40,187 +34,14 @@ pub(crate) fn batch_size_from_js(batch_size: f64) -> Result<usize> {
         })
 }
 
-/// A JavaScript number is a tree depth or shard height only as an integer from
-/// 0 to `u32::MAX`. The error names `name` and the value received.
-pub(crate) fn u32_from_js(value: f64, name: &str) -> Result<u32> {
-    integer_from_js(value, 0, u32::MAX).ok_or_else(|| {
-        Error::new(
-            Status::InvalidArg,
-            format!(
-                "{name} must be an integer between 0 and {}; received {}",
-                u32::MAX,
-                js_number(value)
-            ),
-        )
-    })
-}
-
-/// A number as JavaScript prints it: `NaN` and the infinities by name, and an
-/// exponent for magnitudes that would otherwise print as dozens of digits.
-fn js_number(value: f64) -> String {
-    if value.is_nan() {
-        "NaN".to_owned()
-    } else if value.is_infinite() {
-        if value > 0.0 { "Infinity" } else { "-Infinity" }.to_owned()
-    } else if value != 0.0 && !(1e-6..1e21).contains(&value.abs()) {
-        format!("{value:e}")
-    } else {
-        value.to_string()
-    }
-}
-
-/// JSON bytes budgeted per decimal field element: 77 digits, two quotes and a
-/// comma, with room to spare. Both fields have 77-digit moduli.
-pub(crate) const DECIMAL_JSON_BYTES_PER_FIELD: usize = 82;
-
 /// Resource ceiling for one frontier `append` call: 32 MiB of packed leaves.
 const MAX_APPEND_LEAVES: usize = 1 << 20;
 /// `leafCount` is a `u32`, which holds every count up to a full depth-31 tree.
 const MAX_FRONTIER_DEPTH: u32 = 31;
 
-/// A JSON array of at most `max` canonical decimal field elements. A longer
-/// array is refused with `too_many(length)` before any value is parsed, and
-/// only the first `max` strings are held while it is read. A value that is not
-/// a canonical decimal is the caller's mistake, like a malformed array.
-pub(crate) fn parse_fields_json_at_most<F: ProtocolField>(
-    json: &str,
-    label: &str,
-    max: usize,
-    too_many: impl FnOnce(usize) -> Error,
-) -> Result<Vec<F>> {
-    fields_from_decimals(&strings_json_at_most(json, label, max, too_many)?, label)
-}
-
-/// The strings of a JSON array of at most `max` strings.
-fn strings_json_at_most(
-    json: &str,
-    label: &str,
-    max: usize,
-    too_many: impl FnOnce(usize) -> Error,
-) -> Result<Vec<String>> {
-    let strings = decimal_strings_json(json, label, max)?;
-    if strings.length > max {
-        return Err(too_many(strings.length));
-    }
-    Ok(strings.kept)
-}
-
-/// The first `max` strings of a JSON array and the array's length.
-struct DecimalStrings {
-    kept: Vec<String>,
-    length: usize,
-}
-
-fn decimal_strings_json(json: &str, label: &str, max: usize) -> Result<DecimalStrings> {
-    let malformed = |_| {
-        Error::new(
-            Status::InvalidArg,
-            format!("expected {label} as a JSON array of decimal strings"),
-        )
-    };
-    let mut deserializer = serde_json::Deserializer::from_str(json);
-    let strings = BoundedStrings { max }
-        .deserialize(&mut deserializer)
-        .map_err(malformed)?;
-    deserializer.end().map_err(malformed)?;
-    Ok(strings)
-}
-
-/// Reads a JSON array of strings into a [`DecimalStrings`]. Strings past the
-/// first `max` are checked to be strings and counted, not kept.
-struct BoundedStrings {
-    max: usize,
-}
-
-impl<'de> DeserializeSeed<'de> for BoundedStrings {
-    type Value = DecimalStrings;
-
-    fn deserialize<D: Deserializer<'de>>(
-        self,
-        deserializer: D,
-    ) -> std::result::Result<DecimalStrings, D::Error> {
-        deserializer.deserialize_seq(self)
-    }
-}
-
-impl<'de> Visitor<'de> for BoundedStrings {
-    type Value = DecimalStrings;
-
-    fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
-        formatter.write_str("an array of strings")
-    }
-
-    fn visit_seq<A: SeqAccess<'de>>(
-        self,
-        mut seq: A,
-    ) -> std::result::Result<DecimalStrings, A::Error> {
-        let mut kept = Vec::new();
-        while kept.len() < self.max {
-            match seq.next_element::<String>()? {
-                Some(value) => kept.push(value),
-                None => {
-                    let length = kept.len();
-                    return Ok(DecimalStrings { kept, length });
-                }
-            }
-        }
-        let mut length = kept.len();
-        while seq.next_element_seed(DroppedString)?.is_some() {
-            length += 1;
-        }
-        Ok(DecimalStrings { kept, length })
-    }
-}
-
-/// A JSON string that is read and not kept.
-struct DroppedString;
-
-impl<'de> DeserializeSeed<'de> for DroppedString {
-    type Value = ();
-
-    fn deserialize<D: Deserializer<'de>>(
-        self,
-        deserializer: D,
-    ) -> std::result::Result<(), D::Error> {
-        deserializer.deserialize_str(self)
-    }
-}
-
-impl<'de> Visitor<'de> for DroppedString {
-    type Value = ();
-
-    fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
-        formatter.write_str("a string")
-    }
-
-    fn visit_str<E: de::Error>(self, _: &str) -> std::result::Result<(), E> {
-        Ok(())
-    }
-}
-
-fn fields_from_decimals<F: ProtocolField>(values: &[String], label: &str) -> Result<Vec<F>> {
-    values
-        .iter()
-        .enumerate()
-        .map(|(index, value)| {
-            CanonicalFr::<F>::try_from_dec(value)
-                .map(CanonicalFr::into_inner)
-                .map_err(|error| {
-                    Error::new(
-                        Status::InvalidArg,
-                        format!("{label} field element {index}: {error}"),
-                    )
-                })
-        })
-        .collect()
-}
-
 /// Pending note ids as JSON, refused before parsing once they exceed the byte
 /// budget of a full batch, or the batch size.
-pub(crate) fn parse_pending_note_ids_json<F: ProtocolField>(
-    json: &str,
-    batch_size: usize,
-) -> Result<Vec<F>> {
+pub(crate) fn parse_pending_note_ids_json(json: &str, batch_size: usize) -> Result<Vec<Fr>> {
     let budget = batch_size * DECIMAL_JSON_BYTES_PER_FIELD + 2;
     if json.len() > budget {
         return Err(Error::new(
@@ -236,17 +57,17 @@ pub(crate) fn parse_pending_note_ids_json<F: ProtocolField>(
     })
 }
 
-pub(crate) fn parse_fields_packed<F: ProtocolField>(bytes: &[u8], label: &str) -> Result<Vec<F>> {
-    from_be_32_packed(bytes)
+pub(crate) fn parse_fields_packed(bytes: &[u8], label: &str) -> Result<Vec<Fr>> {
+    fr_from_be_32_packed(bytes)
         .map_err(|error| Error::new(Status::InvalidArg, format!("{label}: {error}")))
 }
 
-/// Native indexed Poseidon tree over `F`.
-pub(crate) struct IndexedTree<F: ProtocolField> {
-    pub(crate) tree: IndexedMerkleTree<F>,
+/// Native indexed Poseidon tree.
+pub(crate) struct IndexedTree {
+    pub(crate) tree: IndexedMerkleTree,
 }
 
-impl<F: ProtocolField> IndexedTree<F> {
+impl IndexedTree {
     /// A tree of `depth` over the leaves of a JSON array of at most `2 ** depth`
     /// decimals.
     pub(crate) fn new(depth: u32, leaves_json: &str) -> Result<Self> {
@@ -268,17 +89,17 @@ impl<F: ProtocolField> IndexedTree<F> {
         Self::from_leaves(depth, &leaves)
     }
 
-    fn from_leaves(depth: u32, leaves: &[F]) -> Result<Self> {
+    fn from_leaves(depth: u32, leaves: &[Fr]) -> Result<Self> {
         let tree = IndexedMerkleTree::from_leaves(depth as usize, leaves).map_err(tree_error)?;
         Ok(Self { tree })
     }
 
     pub(crate) fn root(&self) -> String {
-        to_dec(&self.tree.root())
+        fr_to_dec(&self.tree.root())
     }
 
     pub(crate) fn root_packed(&self) -> Vec<u8> {
-        to_be_32(&self.tree.root()).to_vec()
+        fr_to_be_32(&self.tree.root()).to_vec()
     }
 
     pub(crate) fn leaf_count(&self) -> u32 {
@@ -302,12 +123,12 @@ impl<F: ProtocolField> IndexedTree<F> {
     }
 }
 
-/// Constant-space frontier of the notes tree over `F`.
-pub(crate) struct Frontier<F: ProtocolField> {
-    pub(crate) frontier: NotesFrontier<F>,
+/// Constant-space frontier of the notes tree over `Fr`.
+pub(crate) struct Frontier {
+    pub(crate) frontier: NotesFrontier,
 }
 
-impl<F: ProtocolField> Frontier<F> {
+impl Frontier {
     pub(crate) fn new(depth: u32, shard_height: u32) -> Result<Self> {
         validate_frontier_depth(depth as usize)?;
         let frontier = NotesFrontier::new(depth as usize, shard_height as usize)
@@ -324,7 +145,6 @@ impl<F: ProtocolField> Frontier<F> {
     pub(crate) fn from_snapshot(snapshot: &[u8]) -> Result<Self> {
         let frontier = NotesFrontier::from_snapshot_bytes(snapshot)
             .map_err(|error| native_error("restore notes frontier", error))?;
-        validate_frontier_depth(frontier.depth())?;
         Ok(Self { frontier })
     }
 
@@ -333,7 +153,7 @@ impl<F: ProtocolField> Frontier<F> {
     }
 
     pub(crate) fn root(&self) -> String {
-        to_dec(&self.frontier.root())
+        fr_to_dec(&self.frontier.root())
     }
 
     pub(crate) fn root_packed(&self) -> Vec<u8> {
@@ -360,7 +180,7 @@ impl<F: ProtocolField> Frontier<F> {
         self.append_fields(parse_fields_packed(leaves, "leaves")?)
     }
 
-    fn append_fields(&mut self, leaves: Vec<F>) -> Result<()> {
+    fn append_fields(&mut self, leaves: Vec<Fr>) -> Result<()> {
         let mut work = self.frontier.clone();
         work.append_many(&leaves)
             .map_err(|error| native_error("append leaves", error))?;
@@ -444,28 +264,24 @@ fn pending_commitment_packed<T: PendingNotesTree>(
 /// What the pending-commitment adapter needs from a notes tree: take one note,
 /// and say which siblings prove it in the tree as it then stands.
 pub(crate) trait PendingNotesTree: Clone {
-    type Field: ProtocolField;
-
     fn depth(&self) -> usize;
-    fn root(&self) -> Self::Field;
+    fn root(&self) -> Fr;
     fn leaf_count(&self) -> usize;
-    fn insert_with_siblings(&mut self, note_id: Self::Field) -> Result<Vec<Self::Field>>;
+    fn insert_with_siblings(&mut self, note_id: Fr) -> Result<Vec<Fr>>;
 
     /// The refusals the tree itself cannot make while inserting. The default
     /// has none: a tree that holds its leaves refuses a repeat as it inserts.
-    fn check_batch(&self, _note_ids: &[Self::Field]) -> Result<()> {
+    fn check_batch(&self, _note_ids: &[Fr]) -> Result<()> {
         Ok(())
     }
 }
 
-impl<F: ProtocolField> PendingNotesTree for IndexedMerkleTree<F> {
-    type Field = F;
-
+impl PendingNotesTree for IndexedMerkleTree {
     fn depth(&self) -> usize {
         IndexedMerkleTree::depth(self)
     }
 
-    fn root(&self) -> F {
+    fn root(&self) -> Fr {
         IndexedMerkleTree::root(self)
     }
 
@@ -473,7 +289,7 @@ impl<F: ProtocolField> PendingNotesTree for IndexedMerkleTree<F> {
         IndexedMerkleTree::leaf_count(self)
     }
 
-    fn insert_with_siblings(&mut self, note_id: F) -> Result<Vec<F>> {
+    fn insert_with_siblings(&mut self, note_id: Fr) -> Result<Vec<Fr>> {
         self.insert(note_id)
             .map_err(|error| native_error("insert pending note", error))?;
         let proof = self
@@ -483,14 +299,12 @@ impl<F: ProtocolField> PendingNotesTree for IndexedMerkleTree<F> {
     }
 }
 
-impl<F: ProtocolField> PendingNotesTree for NotesFrontier<F> {
-    type Field = F;
-
+impl PendingNotesTree for NotesFrontier {
     fn depth(&self) -> usize {
         NotesFrontier::depth(self)
     }
 
-    fn root(&self) -> F {
+    fn root(&self) -> Fr {
         NotesFrontier::root(self)
     }
 
@@ -498,7 +312,7 @@ impl<F: ProtocolField> PendingNotesTree for NotesFrontier<F> {
         NotesFrontier::leaf_count(self)
     }
 
-    fn insert_with_siblings(&mut self, note_id: F) -> Result<Vec<F>> {
+    fn insert_with_siblings(&mut self, note_id: Fr) -> Result<Vec<Fr>> {
         self.append_with_siblings(note_id)
             .map(|(_, siblings)| siblings)
             .map_err(|error| native_error("insert pending note", error))
@@ -506,9 +320,9 @@ impl<F: ProtocolField> PendingNotesTree for NotesFrontier<F> {
 
     /// A frontier holds no leaves, so the only repeat it can see is one inside
     /// the batch.
-    fn check_batch(&self, note_ids: &[F]) -> Result<()> {
+    fn check_batch(&self, note_ids: &[Fr]) -> Result<()> {
         let mut seen = HashSet::with_capacity(note_ids.len());
-        let zero = F::from(0u64);
+        let zero = Fr::from(0u64);
         for note_id in note_ids {
             if *note_id != zero && !seen.insert(*note_id) {
                 return Err(native_error(
@@ -528,7 +342,7 @@ impl<F: ProtocolField> PendingNotesTree for NotesFrontier<F> {
 fn build_pending_commitment_input<T: PendingNotesTree>(
     tree: &mut T,
     batch_size: usize,
-    pending_note_ids: Vec<T::Field>,
+    pending_note_ids: Vec<Fr>,
 ) -> Result<PendingCommitmentInput> {
     tree.check_batch(&pending_note_ids)?;
     if pending_note_ids.is_empty() {
@@ -549,7 +363,7 @@ fn build_pending_commitment_input<T: PendingNotesTree>(
 
     let current_notes_root = tree.root();
     let current_note_index = tree.leaf_count();
-    let zero = T::Field::from(0u64);
+    let zero = Fr::from(0u64);
     let mut padded_note_ids = pending_note_ids;
     padded_note_ids.resize(batch_size, zero);
 
@@ -561,20 +375,23 @@ fn build_pending_commitment_input<T: PendingNotesTree>(
             continue;
         }
         let proof_siblings = work.insert_with_siblings(note_id)?;
-        siblings.push(proof_siblings.iter().map(to_dec).collect::<Vec<_>>());
+        siblings.push(proof_siblings.iter().map(fr_to_dec).collect::<Vec<_>>());
     }
 
     let new_notes_root = work.root();
     let new_note_index = work.leaf_count();
-    let mut hash_inputs = padded_note_ids.iter().map(to_biguint).collect::<Vec<_>>();
-    hash_inputs.push(to_biguint(&current_notes_root));
-    hash_inputs.push(to_biguint(&new_notes_root));
+    let mut hash_inputs = padded_note_ids
+        .iter()
+        .map(fr_to_biguint)
+        .collect::<Vec<_>>();
+    hash_inputs.push(fr_to_biguint(&current_notes_root));
+    hash_inputs.push(fr_to_biguint(&new_notes_root));
     hash_inputs.push(current_note_index.into());
     hash_inputs.push(new_note_index.into());
     let input_hash = sha256_bigint(&hash_inputs).to_str_radix(10);
-    let padded_note_ids = padded_note_ids.iter().map(to_dec).collect::<Vec<_>>();
-    let current_notes_root = to_dec(&current_notes_root);
-    let new_notes_root = to_dec(&new_notes_root);
+    let padded_note_ids = padded_note_ids.iter().map(fr_to_dec).collect::<Vec<_>>();
+    let current_notes_root = fr_to_dec(&current_notes_root);
+    let new_notes_root = fr_to_dec(&new_notes_root);
 
     let circuit_input_json = serde_json::json!({
         "currentNoteIndex": current_note_index.to_string(),
@@ -598,122 +415,19 @@ fn build_pending_commitment_input<T: PendingNotesTree>(
 mod tests {
     use super::*;
 
-    /// A quoted modulus-sized decimal and its comma fit the per-element budget.
-    fn budget_covers<F: ProtocolField>() {
-        assert!(F::MODULUS_DEC.len() + 3 <= DECIMAL_JSON_BYTES_PER_FIELD);
-    }
-
-    #[test]
-    fn the_json_budget_covers_every_field() {
-        budget_covers::<ark_bn254::Fr>();
-        budget_covers::<curvy_core::bls12_381::Fr>();
-    }
-
-    type Bn254Fr = ark_bn254::Fr;
-    type Bls12381Fr = curvy_core::bls12_381::Fr;
-
     fn invalid_arg(error: &Error) -> &str {
         assert_eq!(error.status, Status::InvalidArg);
         &error.reason
     }
 
     #[test]
-    fn integers_are_taken_from_numbers_that_hold_one() {
-        assert_eq!(integer_from_js(0.0, 0, 9), Some(0));
-        assert_eq!(integer_from_js(-0.0, 0, 9), Some(0));
-        assert_eq!(integer_from_js(9.0, 0, 9), Some(9));
-        assert_eq!(
-            integer_from_js(4_294_967_295.0, 0, u32::MAX),
-            Some(u32::MAX)
-        );
-        for value in [
-            -1.0,
-            10.0,
-            4.9,
-            0.5,
-            4_294_967_296.0,
-            4_294_967_300.0,
-            f64::NAN,
-            f64::INFINITY,
-            f64::NEG_INFINITY,
-        ] {
-            assert_eq!(integer_from_js(value, 0, 9), None, "{value}");
-        }
-        assert_eq!(integer_from_js(0.0, 1, 9), None);
-        assert_eq!(integer_from_js(-0.0, 1, 9), None);
-    }
-
-    #[test]
-    fn a_geometry_error_names_the_parameter_and_the_value() {
-        assert_eq!(u32_from_js(7.0, "depth").unwrap(), 7);
-        for (value, shown) in [
-            (4_294_967_298.0, "4294967298"),
-            (4.9, "4.9"),
-            (-1.0, "-1"),
-            (f64::NAN, "NaN"),
-            (f64::INFINITY, "Infinity"),
-            (f64::NEG_INFINITY, "-Infinity"),
-            (1e300, "1e300"),
-            (1e-7, "1e-7"),
-        ] {
-            let error = u32_from_js(value, "shardHeight").unwrap_err();
-            assert_eq!(
-                invalid_arg(&error),
-                format!(
-                    "shardHeight must be an integer between 0 and 4294967295; received {shown}"
-                )
-            );
-        }
+    fn a_batch_size_is_an_integer_up_to_the_maximum() {
         let error = batch_size_from_js(4097.0).unwrap_err();
         assert_eq!(
             invalid_arg(&error),
             "batchSize must be an integer between 1 and 4096"
         );
         assert_eq!(batch_size_from_js(4096.0).unwrap(), 4096);
-    }
-
-    #[test]
-    fn an_array_is_read_up_to_its_bound_and_counted_past_it() {
-        let strings = decimal_strings_json(r#"["1","2","3","4","5"]"#, "values", 2).unwrap();
-        assert_eq!(strings.kept, ["1", "2"]);
-        assert_eq!(strings.length, 5);
-
-        let strings = decimal_strings_json(r#"[ "1" , "\u0032" ]"#, "values", 5).unwrap();
-        assert_eq!(strings.kept, ["1", "2"]);
-        assert_eq!(strings.length, 2);
-        let strings = decimal_strings_json("[]", "values", 0).unwrap();
-        assert_eq!((strings.kept.len(), strings.length), (0, 0));
-
-        // A value past the bound is counted before it is parsed as a decimal.
-        let refused =
-            parse_fields_json_at_most::<Bn254Fr>(r#"["1","x","y"]"#, "values", 1, |count| {
-                Error::new(Status::InvalidArg, format!("{count} values"))
-            })
-            .unwrap_err();
-        assert_eq!(invalid_arg(&refused), "3 values");
-        let refused =
-            parse_fields_json_at_most::<Bn254Fr>(r#"["x"]"#, "values", 1, |_| unreachable!())
-                .unwrap_err();
-        assert!(invalid_arg(&refused).starts_with("values field element 0:"));
-
-        // Whatever stands past the bound is still a string in an array.
-        for json in [
-            r#"["1","2",3]"#,
-            r#"["1","2","3",null]"#,
-            r#"["1","2",["3"]]"#,
-            r#"["1","2","3""#,
-            r#"["1","2","3"] ["4"]"#,
-            r#"["1","2","3",]"#,
-            r#"{"a":"1"}"#,
-            "",
-        ] {
-            let error = decimal_strings_json(json, "values", 1).err().expect(json);
-            assert_eq!(
-                invalid_arg(&error),
-                "expected values as a JSON array of decimal strings",
-                "{json}"
-            );
-        }
     }
 
     #[test]
@@ -744,27 +458,13 @@ mod tests {
         for batch_size in [1, 4, 4096] {
             let budget = 82 * batch_size + 2;
             let padded = |length: usize| format!(r#"["1"]{}"#, " ".repeat(length - 5));
-            let ids = parse_pending_note_ids_json::<Bn254Fr>(&padded(budget), batch_size).unwrap();
+            let ids = parse_pending_note_ids_json(&padded(budget), batch_size).unwrap();
             assert_eq!(ids.len(), 1);
-            let error = parse_pending_note_ids_json::<Bls12381Fr>(&padded(budget + 1), batch_size)
-                .unwrap_err();
+            let error = parse_pending_note_ids_json(&padded(budget + 1), batch_size).unwrap_err();
             assert_eq!(
                 invalid_arg(&error),
                 format!("pending note ids JSON exceeds the batch byte budget of {budget} bytes")
             );
         }
-    }
-
-    #[test]
-    fn a_decimal_is_parsed_in_its_own_field() {
-        let bn254_modulus = <ark_bn254::Fr as ProtocolField>::MODULUS_DEC.to_owned();
-        let values = vec![bn254_modulus];
-        assert!(fields_from_decimals::<ark_bn254::Fr>(&values, "leaves").is_err());
-        assert_eq!(
-            fields_from_decimals::<curvy_core::bls12_381::Fr>(&values, "leaves")
-                .expect("below the BLS12-381 modulus")
-                .len(),
-            1
-        );
     }
 }

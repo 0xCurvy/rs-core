@@ -1,10 +1,8 @@
 //! Node-API bindings for the Curvy core and Groth16 prover.
 //!
 //! The BLS12-381 classes and functions are in `bls12_381`. The BN254 ones are in
-//! `bn254`. Both are thin `#[napi]` wrappers over the curve-generic code in
-//! `resident` (the resident prover), `trees` (the notes trees) and `bound` (the
-//! calldata-bound circuits). The plain data objects below are shared by both
-//! curves.
+//! `bn254`. Both wrap the curve-generic code in `resident` (the resident prover)
+//! and `calldata` (the calldata binding).
 
 use std::time::Instant;
 
@@ -13,19 +11,16 @@ use napi_derive::napi;
 
 mod bls12_381;
 mod bn254;
-mod bound;
+mod calldata;
+mod input;
 mod queue;
 mod resident;
-mod trees;
 
 // Test builds omit the Node-API registration, which is what makes the
 // functions reachable.
 pub use bls12_381::{bls12_381_bind_calldata, bls12_381_bind_calldata_packed};
 #[allow(deprecated)]
 pub use bn254::{bind_calldata, bind_calldata_packed};
-
-const DEFAULT_PROVER_THREADS: u32 = 1;
-const MAX_PROVER_THREADS: u32 = 64;
 
 #[napi(object)]
 pub struct ResidentProverOptions {
@@ -42,12 +37,12 @@ pub struct ResidentProverOptions {
     /// Independently pinned chunk manifest for one-pass resident key loading.
     pub zkey_manifest_path: Option<String>,
     pub zkey_manifest_sha256: Option<String>,
-    /// Number of Rayon workers used by this prover. Defaults to one so a
-    /// backend cannot accidentally consume every host core.
-    pub threads: Option<u32>,
+    /// Number of Rayon workers used by this prover, an integer from 1 to 64.
+    /// Defaults to one.
+    pub threads: Option<f64>,
     /// Maximum accepted proofs, including the running proof. Defaults to 8;
-    /// excess requests reject immediately. Must be between 1 and 64.
-    pub max_pending_proofs: Option<u32>,
+    /// excess requests reject immediately. An integer from 1 to 64.
+    pub max_pending_proofs: Option<f64>,
     /// Accept artifacts up to the batch-prover budget (8,000,000 graph nodes,
     /// a 96 MiB graph) instead of the client budget (2,000,000 nodes, 64 MiB).
     /// The 20- and 50-note pending-commitment circuits need it. Defaults to
@@ -118,7 +113,7 @@ mod tests {
             zkey_sha256: zkey_sha256.into(),
             witness_graph_path: Some(path.to_string_lossy().into_owned()),
             witness_graph_sha256: graph_sha256.into(),
-            threads: Some(1),
+            threads: Some(1.0),
             max_pending_proofs: None,
             batch_profile: None,
             use_sage: None,
