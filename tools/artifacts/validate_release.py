@@ -83,6 +83,8 @@ def validate(args):
                       'verificationKeyEquality', 'witnessReference', 'sageWitnessReference']:
             if report.get(check) != 'passed':
                 raise ValueError(f'required release check did not pass: {check}; build validator with --features sage')
+        if report.get('phase2Contributions', 0) < 1:
+            raise ValueError('required release check did not pass: phase2Contributions')
         aliases = {'vk': 'verificationKey', 'wtns': 'wtnsFixture', 'input': 'inputFixture'}
         for key, pin in pins.items():
             if digest(stage / NAMES[key]) != pin:

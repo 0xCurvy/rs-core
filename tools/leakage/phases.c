@@ -42,7 +42,7 @@ static uint64_t random_word(void) {
 int main(int argc, char **argv) {
   if (argc != 4) return 2;
   int operation = find_case(argv[1]);
-  if (operation != 5 && operation != 6) return 2;
+  if (operation < 0 || (!is_case(operation, "sign_seed") && !is_case(operation, "sign_scalar"))) return 2;
   bool sparse = !strcmp(argv[2], "sparse-dense");
   if (!sparse && strcmp(argv[2], "fixed-random")) return 2;
   char *end;

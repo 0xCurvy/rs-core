@@ -87,7 +87,10 @@ fn check_redaction(json: &str, error: &WitnessError) {
         );
     }
     let echoed = match error {
-        WitnessError::UnknownInput(name) | WitnessError::InputLength { name, .. } => Some(name),
+        WitnessError::UnknownInput(name)
+        | WitnessError::InputLength { name, .. }
+        | WitnessError::InvalidInputValue { name }
+        | WitnessError::DuplicateInput { name } => Some(name),
         _ => None,
     };
     let unechoed = match echoed {

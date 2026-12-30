@@ -1,5 +1,6 @@
 #![no_main]
-//! BLS12-381 proving formats: the first byte picks a parser.
+//! BLS12-381 proving formats: the first byte picks a parser. The fixture's own
+//! bytes must load and prove the fixture's public signals on every path.
 //!
 //! | `byte % 8` | input after the selector |
 //! |---|---|
@@ -30,6 +31,24 @@ const STREAMING: StreamingConfig =
 
 static GRAPH_PIN: LazyLock<String> = LazyLock::new(|| hex(&Sha256::digest(GRAPH)));
 
+/// The fixture's `[out, sum, y]` for `INPUT`.
+static PUBLICS: LazyLock<String> = LazyLock::new(|| {
+    curvy_prover::bls12_381::Prover::from_zkey_bytes(ZKEY, &hex(&Sha256::digest(ZKEY)))
+        .and_then(|prover| prover.prove_wtns(WTNS))
+        .expect("the fixture proves")
+        .public_signals_json
+});
+
+/// A result over mutated input may be an error; over the intact fixture it must
+/// be a proof of the fixture's public signals.
+fn check<E: std::fmt::Display>(intact: bool, result: Result<curvy_prover::ProofBundle, E>) {
+    match result {
+        Ok(bundle) if intact => assert_eq!(bundle.public_signals_json, *PUBLICS),
+        Err(error) if intact => panic!("the fixture was refused: {error}"),
+        _ => {}
+    }
+}
+
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -50,6 +69,7 @@ fn manifest_for(zkey: &[u8]) -> Option<(ZkeyChunkManifest, Vec<u8>, String)> {
 /// Frame `zkey` into a proof builder as an external reader would: the file
 /// header, then each section's header and its bytes `piece` at a time.
 fn frame(zkey: &[u8], piece: usize) {
+    let intact = zkey == ZKEY;
     let pin = hex(&Sha256::digest(zkey));
     let Ok(mut builder) =
         curvy_prover::bls12_381::StreamingProofBuilder::new(WITNESS.calculate_json(INPUT).unwrap(), &pin, STREAMING)
@@ -78,7 +98,7 @@ fn frame(zkey: &[u8], piece: usize) {
         }
         offset = end;
     }
-    let _ = builder.finish();
+    check(intact, builder.finish());
 }
 
 fuzz_target!(|data: &[u8]| {
@@ -128,6 +148,7 @@ fuzz_target!(|data: &[u8]| {
                     for piece in ZKEY.chunks(777) {
                         if stream.push(piece).is_err() { return; }
                     }
+                    // A manifest that parses may still carry wrong chunk hashes.
                     let _ = stream.finish();
                 }
             }
@@ -140,13 +161,16 @@ fuzz_target!(|data: &[u8]| {
                 if let Ok(prover) =
                     curvy_prover::bls12_381::Prover::from_zkey_manifest_reader(&mut Cursor::new(data), &manifest)
                 {
-                    let _ = prover.prove_wtns(WTNS);
+                    check(data == ZKEY, prover.prove_wtns(WTNS));
                 }
                 if let Ok(mut stream) = curvy_prover::bls12_381::ManifestProofStream::new(WITNESS.calculate_json(INPUT).unwrap(), manifest, STREAMING) {
                     for piece in data.chunks(777) {
-                        if stream.push(piece).is_err() { return; }
+                        if stream.push(piece).is_err() {
+                            assert!(data != ZKEY, "the fixture was refused");
+                            return;
+                        }
                     }
-                    let _ = stream.finish();
+                    check(data == ZKEY, stream.finish());
                 }
             }
         }
@@ -160,9 +184,9 @@ fuzz_target!(|data: &[u8]| {
                 curvy_witness::Limits::client(),
                 STREAMING,
             ) {
-                let _ = prover.prove_json(INPUT, &mut Cursor::new(data));
+                check(data == ZKEY, prover.prove_json(INPUT, &mut Cursor::new(data)));
                 if let Some((_, encoded, pin)) = manifest_for(data) {
-                    let _ = prover.prove_json_with_manifest(INPUT, &mut Cursor::new(data), &encoded, &pin);
+                    check(data == ZKEY, prover.prove_json_with_manifest(INPUT, &mut Cursor::new(data), &encoded, &pin));
                 }
             }
         }
@@ -175,11 +199,14 @@ fuzz_target!(|data: &[u8]| {
         // fixture's witness and its self-verification.
         _ => {
             let pin = hex(&Sha256::digest(data));
-            if let Ok(prover) = curvy_prover::bls12_381::Prover::from_zkey_bytes(data, &pin) {
-                let _ = prover.prove_wtns(WTNS);
-            }
-            if let Ok(prover) = curvy_prover::bls12_381::Prover::from_zkey_reader(&mut Cursor::new(data), &pin) {
-                let _ = prover.prove_wtns(WTNS);
+            for loaded in [
+                curvy_prover::bls12_381::Prover::from_zkey_bytes(data, &pin),
+                curvy_prover::bls12_381::Prover::from_zkey_reader(&mut Cursor::new(data), &pin),
+            ] {
+                match loaded {
+                    Ok(prover) => check(data == ZKEY, prover.prove_wtns(WTNS)),
+                    Err(error) => assert!(data != ZKEY, "the fixture was refused: {error}"),
+                }
             }
         }
     }

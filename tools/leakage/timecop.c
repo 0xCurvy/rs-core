@@ -17,13 +17,15 @@ int main(int argc, char **argv) {
   memset(input, 0x42, sizeof(input));
   constrain_input(operation, input);
   curvy_leakage_run(operation, input, output);
-  if (operation == 8) curvy_leakage_check_poseidon_arities(input);
+  const int arities = is_case(operation, "poseidon_secret");
+  if (arities) curvy_leakage_check_poseidon_arities(input);
   for (unsigned pattern = 0; pattern < 3; pattern++) {
     memset(input, pattern == 0 ? 0 : pattern == 1 ? 0xff : 0x42, sizeof(input));
     constrain_input(operation, input);
-    VALGRIND_MAKE_MEM_UNDEFINED(input, operation == 9 || operation == 10 ? 78 : operation >= 2 && operation <= 4 ? 64 : operation == 7 ? 64 : operation == 16 ? 48 : 32);
+    /* Every byte of the input is secret, amounts and token ids included. */
+    VALGRIND_MAKE_MEM_UNDEFINED(input, sizeof(input));
     curvy_leakage_run(operation, input, output);
-    if (operation == 8) curvy_leakage_check_poseidon_arities(input);
+    if (arities) curvy_leakage_check_poseidon_arities(input);
     VALGRIND_MAKE_MEM_DEFINED(input, sizeof(input));
     VALGRIND_MAKE_MEM_DEFINED(output, sizeof(output));
   }

@@ -16,27 +16,27 @@
 //! recipients, and the withdrawal spends the change as read from its record.
 
 use std::fs;
+use std::num::{NonZeroU16, NonZeroU64};
 use std::path::PathBuf;
 use std::time::Instant;
 
 use curvy_core::account_secret::AccountSecret;
 use curvy_core::bls12_381::calldata::CalldataBinding;
+use curvy_core::bls12_381::delivery::AddressRecord;
 use curvy_core::bls12_381::field::{Fr, fr_to_be_32, fr_to_dec};
 use curvy_core::bls12_381::hash_ownership::{SpendKey, delivered_note, note_id, owner_hash};
 use curvy_core::bls12_381::notes_mmr::NotesMmr;
 use curvy_core::bls12_381::spend::{
     NotesRootName, PROOF_POINTS_LEN, PortalRecoveryCall, PreparedSpend, SpendBuilder, SpendSize,
-    SpendTarget, SpendTerms, prepare_portal_recovery, proof_points,
+    SpendTarget, SpendTerms, decode_records, prepare_portal_recovery, proof_points,
 };
-use curvy_core::mlkem_delivery::{
-    MlKem1024ViewKey, NoteSlot, PaymentOutput, SpendContext, send_payment,
-};
+use curvy_core::mlkem_delivery::{MlKem1024ViewKey, NoteSlot, SpendContext};
 use curvy_prover::bls12_381::ResidentProver;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 const TARGET: SpendTarget = SpendTarget {
-    chain_id: 11_155_111,
+    chain_id: NonZeroU64::new(11_155_111).unwrap(),
     pool: [0x44; 20],
 };
 const TOKEN: u32 = 2;
@@ -46,6 +46,7 @@ const FEE_RATE: u16 = 2;
 const OTHER_DEPOSITS: u64 = 69;
 
 struct Account {
+    address: AddressRecord,
     spend_key: SpendKey,
     view_key: MlKem1024ViewKey,
 }
@@ -54,6 +55,7 @@ impl Account {
     fn new(fill: u8) -> Self {
         let secret = AccountSecret::from_device_copy(&[fill; 32]).expect("a non-zero secret");
         Self {
+            address: AddressRecord::of_account(&secret, 1),
             spend_key: SpendKey::from_account_secret(&secret),
             view_key: MlKem1024ViewKey::from_account_secret(&secret, 1),
         }
@@ -122,7 +124,7 @@ fn main() {
         }
     }
     let call = PortalRecoveryCall {
-        chain_id: 42161,
+        chain_id: NonZeroU64::new(42161).unwrap(),
         portal: [0x12; 20],
         token: [0xee; 20],
         to: [0xbe; 20],
@@ -137,14 +139,10 @@ fn pay_and_withdraw(run: &Run, size: SpendSize) -> Value {
     let [payer, payee, fees] = [7, 8, 9].map(Account::new);
     let own = payer.spend_key.pk_hash();
     let inputs = size.inputs();
-    let output = |amount| PaymentOutput {
-        amount,
-        token_id: TOKEN,
-    };
     let slot = |index| NoteSlot::new(index).expect("a note slot");
     let terms = |notes_root| SpendTerms {
         target: TARGET,
-        version: 1,
+        version: NonZeroU16::MIN,
         size,
         token: TOKEN,
         notes_root,
@@ -171,49 +169,25 @@ fn pay_and_withdraw(run: &Run, size: SpendSize) -> Value {
             .add_input(secret, deposits[leaf as usize].1, path)
             .expect("the payer's note");
     }
-    let paid = send_payment(payee.view_key.view_public_key(), &output(300_000)).expect("random");
-    let payee_owner = payee.spend_key.pk_hash();
     spend
-        .set_output(slot(0), payee_owner, &paid.note_secret, 300_000)
+        .pay(slot(0), &payee.address, 300_000)
         .expect("the payee's note");
-    spend
-        .set_record(slot(0), &paid.announcement)
-        .expect("a record of a known size");
     let fee = spend.protocol_fee(FEE_RATE).expect("a rate");
     let change = spend.total() - 300_000 - fee;
-    let records = payer.view_key.self_records(&SpendContext {
-        chain_id: TARGET.chain_id,
-        pool: TARGET.pool,
-        first_nullifier: fr_to_be_32(&spend.first_nullifier().expect("an input")),
-    });
     let change_id = spend
-        .set_output(slot(1), own, &records.note_secret(slot(1)), change)
+        .keep(slot(1), &payer.view_key, change)
         .expect("the change");
     let change_id = fr_to_be_32(&change_id);
-    let change_record = records
-        .seal(slot(1), &output(change), &change_id)
-        .expect("an amount");
-    spend
-        .set_record(slot(1), &change_record)
-        .expect("a record of a known size");
-    let fee_paid = send_payment(fees.view_key.view_public_key(), &output(fee)).expect("random");
-    spend
-        .set_fee_note(&fee_paid.note_secret, fee)
-        .expect("a note secret");
-    spend
-        .set_record(slot(3), &fee_paid.announcement)
-        .expect("a record of a known size");
+    spend.pay_fee(FEE_RATE, &fees.address).expect("the fee");
     let fee_owner = fees.spend_key.pk_hash();
     let payment = spend.aggregation(FEE_RATE, fee_owner).expect("a payment");
     let circuit = format!("verifyAggregationV4Bound_{inputs}_3");
     let payment_points = run.prove(&circuit, payment.circuit_input(), &payment.bound().binding);
 
     let note_ids = &payment.bound().words[inputs..inputs + 4];
-    for (reader, slot, announcement) in [
-        (&payee, 0, &paid.announcement),
-        (&fees, 3, &fee_paid.announcement),
-    ] {
-        let read = reader.view_key.scan_announcement(announcement);
+    let records = decode_records(payment.records()).expect("four records");
+    for (reader, slot) in [(&payee, 0), (&fees, 3)] {
+        let read = reader.view_key.scan_announcement(records[slot]);
         let read = read.expect("the recipient opens its record").output;
         let owner = reader.spend_key.pk_hash();
         let note = delivered_note(owner, &read.note_secret, read.amount, TOKEN).expect("a note");
@@ -227,8 +201,18 @@ fn pay_and_withdraw(run: &Run, size: SpendSize) -> Value {
     let change_leaf = tree.append(&made).expect("room") + 1;
     let count = tree.note_count();
     let payment_root = tree.root_at(count).expect("the current root");
-    let read = records
-        .open(slot(1), &change_record, &change_id)
+    let read = payer
+        .view_key
+        .self_records(&SpendContext {
+            chain_id: TARGET.chain_id,
+            pool: TARGET.pool,
+            first_nullifier: fr_to_be_32(&payment.nullifiers()[0]),
+        })
+        .open(
+            slot(1),
+            records[1].try_into().expect("a short record"),
+            &change_id,
+        )
         .expect("the payer opens its change");
     let mut spend = SpendBuilder::new(&payer.spend_key, terms(payment_root));
     let path = tree.path(change_leaf, count).expect("a held block");

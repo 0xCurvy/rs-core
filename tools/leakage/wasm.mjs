@@ -86,67 +86,80 @@ try {
           if (delta > 0) minimumTick = Math.min(minimumTick, delta);
         }
         const results = [];
-        for (const operation of operations) {
-          for (const family of ['fixed-random', 'sparse-dense']) {
-            const input = new Uint8Array(samples * 96);
-            const classes = new Uint8Array(samples);
-            for (let i = 0; i < samples; i++) {
-              classes[i] = random() & 1;
-              const bytes = input.subarray(i * 96, i * 96 + 96);
-              for (let j = 0; j < 96; j++) bytes[j] = random() & 255;
-              if (family === 'sparse-dense') bytes.fill(classes[i] ? 255 : 0);
-              else if (!classes[i]) bytes.fill(0x42);
-              bytes[31] = (bytes[31] & 1) | 2;
-              bytes[63] &= 127;
-              if (operation === 8 || operation === 11) bytes[0] &= 31;
-              if (operation === 15 || operation === 16 || operation === 18) bytes[0] &= 63;
-              if (operation === 16 || operation === 18) {
-                // A big-endian amount from 1 to 2 ** 96 - 1.
-                bytes.fill(0, 32, 36);
-                bytes[47] |= 1;
-              }
-              if (operation === 17) bytes[43] |= 1;
-              if (operation === 9 || operation === 10) {
-                for (let j = 0; j < 78; j++) bytes[j] = 48 + bytes[j] % 10;
-                bytes[0] = bytes[1] = 48;
-              }
+        const failures = [];
+        const measure = async (operation, family) => {
+          const name = names[operation];
+          const input = new Uint8Array(samples * 96);
+          const classes = new Uint8Array(samples);
+          for (let i = 0; i < samples; i++) {
+            classes[i] = random() & 1;
+            const bytes = input.subarray(i * 96, i * 96 + 96);
+            for (let j = 0; j < 96; j++) bytes[j] = random() & 255;
+            if (family === 'sparse-dense') bytes.fill(classes[i] ? 255 : 0);
+            else if (!classes[i]) bytes.fill(0x42);
+            bytes[31] = (bytes[31] & 1) | 2;
+            bytes[63] &= 127;
+            if (name === 'poseidon_secret' || name === 'poseidon_vartime') bytes[0] &= 31;
+            const amountCase = name === 'delivered_note' || name === 'spend_input';
+            if (amountCase || name === 'nullifier') bytes[0] &= 63;
+            if (amountCase) {
+              // A big-endian amount from 1 to 2 ** 96 - 1.
+              bytes.fill(0, 32, 36);
+              bytes[47] |= 1;
             }
-            for (let i = 0; i < 2000; i++) wasm.runCase(operation, input.subarray(i * 96, i * 96 + 96));
-            const distributions = [{ n: 0, mean: 0, m2: 0 }, { n: 0, mean: 0, m2: 0 }];
-            const measurementStarted = performance.now();
-            let measured = 0;
-            let sink = 0;
-            for (let i = 0; i < samples; i++) {
-              const bytes = input.subarray(i * 96, i * 96 + 96);
-              const start = performance.now();
-              const value = wasm.runCase(operation, bytes);
-              const elapsed = performance.now() - start;
-              sink ^= value[0];
-              const group = distributions[classes[i]];
-              group.n++;
-              const delta = elapsed - group.mean;
-              group.mean += delta / group.n;
-              group.m2 += delta * (elapsed - group.mean);
-              measured++;
-              if (secondsPerCase !== null && measured >= 1024 && measured % 256 === 0
-                  && performance.now() - measurementStarted >= secondsPerCase * 1000) break;
-            }
-            const [a, b] = distributions;
-            const t = (a.mean - b.mean) / Math.sqrt(a.m2 / (a.n - 1) / a.n + b.m2 / (b.n - 1) / b.n);
-            const status = !Number.isFinite(t) || a.n < 400 || b.n < 400 ? 'inconclusive' : Math.abs(t) > 10 ? 'timing_difference_detected' : 'no_timing_difference_detected';
-            const item = { case: names[operation], family, requestedSamples: samples, samples: measured,
-              stoppedByTimeBudget: measured < samples, t, status, distributions, sink };
-            results.push(item);
-            await window.recordLeakageCase(item);
-            if (operation === 0 && status !== 'timing_difference_detected') {
-              return { validControl: false, results, minimumTick, userAgent: navigator.userAgent };
+            if (name === 'short_record') bytes[43] |= 1;
+            if (name === 'decimal' || name === 'owner_hash_decimal') {
+              for (let j = 0; j < 78; j++) bytes[j] = 48 + bytes[j] % 10;
+              bytes[0] = bytes[1] = 48;
             }
           }
+          for (let i = 0; i < 2000; i++) wasm.runCase(operation, input.subarray(i * 96, i * 96 + 96));
+          const distributions = [{ n: 0, mean: 0, m2: 0 }, { n: 0, mean: 0, m2: 0 }];
+          const measurementStarted = performance.now();
+          let measured = 0;
+          let sink = 0;
+          for (let i = 0; i < samples; i++) {
+            const bytes = input.subarray(i * 96, i * 96 + 96);
+            const start = performance.now();
+            const value = wasm.runCase(operation, bytes);
+            const elapsed = performance.now() - start;
+            sink ^= value[0];
+            const group = distributions[classes[i]];
+            group.n++;
+            const delta = elapsed - group.mean;
+            group.mean += delta / group.n;
+            group.m2 += delta * (elapsed - group.mean);
+            measured++;
+            if (secondsPerCase !== null && measured >= 1024 && measured % 256 === 0
+                && performance.now() - measurementStarted >= secondsPerCase * 1000) break;
+          }
+          const [a, b] = distributions;
+          const t = (a.mean - b.mean) / Math.sqrt(a.m2 / (a.n - 1) / a.n + b.m2 / (b.n - 1) / b.n);
+          const status = !Number.isFinite(t) || a.n < 400 || b.n < 400 ? 'inconclusive' : Math.abs(t) > 10 ? 'timing_difference_detected' : 'no_timing_difference_detected';
+          const item = { case: name, family, requestedSamples: samples, samples: measured,
+            stoppedByTimeBudget: measured < samples, t, status, distributions, sink };
+          results.push(item);
+          await window.recordLeakageCase(item);
+          return status;
+        };
+        for (const operation of operations) {
+          const name = names[operation];
+          const mayDiffer = ['control', 'sign_scalar', 'poseidon_vartime'].includes(name);
+          for (const family of ['fixed-random', 'sparse-dense']) {
+            let status = await measure(operation, family);
+            if (name === 'control' && status !== 'timing_difference_detected') {
+              return { validControl: false, results, minimumTick, userAgent: navigator.userAgent };
+            }
+            // A difference counts when a second run finds it again.
+            if (!mayDiffer && status === 'timing_difference_detected') status = await measure(operation, family);
+            if (!mayDiffer && status === 'timing_difference_detected') failures.push(`${name} ${family}`);
+          }
         }
-        return { validControl: true, results, minimumTick, userAgent: navigator.userAgent, crossOriginIsolated };
+        return { validControl: true, failures, results, minimumTick, userAgent: navigator.userAgent, crossOriginIsolated };
       }, { url, samples: +requested, secondsPerCase, selectedCases });
       Object.assign(engineResult, result, { status: 'completed' });
-      failed ||= !result.validControl;
+      failed ||= !result.validControl || result.failures.length > 0;
+      for (const failure of result.failures ?? []) console.error(name, 'timing difference confirmed:', failure);
       await writeFile(join(out, 'validation.json'), `${JSON.stringify(report, null, 2)}\n`);
       console.log(name, result.validControl ? 'control detected; assessment recorded' : 'control not detected; assessment invalid');
     } finally { await browser.close(); }

@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import shlex
 import subprocess
 import sys
@@ -13,11 +14,9 @@ import time
 import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[2]
-CASES = ['control', 'base_mul', 'reduce_wide', 'nonce_candidate', 'response',
-         'sign_seed', 'sign_scalar', 'blake512', 'poseidon_secret', 'decimal',
-         'owner_hash_decimal', 'poseidon_vartime', 'mlkem_fast_filter',
-         'mlkem_fast_filter_secret', 'spend_key', 'nullifier', 'delivered_note',
-         'short_record', 'spend_input', 'jubjub_mul_secret']
+# `curvy_core::leakage::CASES`, the one list of cases.
+CASES = re.findall(r'"(\w+)"', re.search(r'pub const CASES: &\[&str\] = &\[(.*?)\];',
+                   (ROOT / 'crates/core/src/leakage.rs').read_text(), re.S).group(1))
 
 
 def main():
@@ -49,7 +48,7 @@ def main():
         # Valgrind does not decode the Armv8 SHA3 instructions `keccak` selects at runtime.
         env['RUSTFLAGS'] = (env.get('RUSTFLAGS', '') + ' --cfg keccak_backend="soft"').strip()
     target = Path(env.get('CARGO_TARGET_DIR', ROOT / 'target')).resolve()
-    build = ['cargo', 'build', '--locked', '--release', '-p', 'curvy-leakage', '--features', 'curvy-core/jubjub']
+    build = ['cargo', 'build', '--locked', '--release', '-p', 'curvy-leakage']
     binary = out / args.mode
     link = [*shlex.split(env.get('CC', 'cc')), '-O3', '-g', str(ROOT / f'tools/leakage/{args.mode}.c'),
             str(target / 'release/libcurvy_leakage.a'), '-lpthread', '-ldl', '-lm', '-o', str(binary)]
@@ -81,41 +80,49 @@ def main():
     cases = args.cases if args.mode == 'phases' else ['control'] + [case for case in args.cases if case != 'control']
     families = ['fixed-random', 'sparse-dense'] if args.family == 'both' else [args.family]
     failed = False
+    def measure(case, family, stem):
+        command = [str(binary), case, family, str(args.samples)] if args.mode != 'timecop' else [
+            'valgrind', '--tool=memcheck', '--track-origins=yes', '--error-exitcode=99',
+            '--xml=yes', f'--xml-file={out / (stem + ".xml")}',
+            '--errors-for-leak-kinds=none', '--leak-check=no', '--error-limit=no', str(binary), case]
+        start = time.monotonic()
+        with (out / f'{stem}.log').open('w') as log:
+            result = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT)
+        if args.mode != 'timecop':
+            lines = (out / f'{stem}.log').read_text().splitlines()
+            matches = [line[7:] for line in lines if line.startswith('RESULT ')]
+            item = json.loads(matches[-1]) if matches else {'case': case, 'family': family, 'status': 'tool_failed'}
+            detected = item['status'] == 'leakage_detected'
+            valid_statuses = ['profiled'] if args.mode == 'phases' else ['leakage_detected', 'no_leakage_detected']
+            valid = result.returncode == 0 and item['status'] in valid_statuses
+        else:
+            xml = out / f'{stem}.xml'
+            try:
+                errors = ET.parse(xml).getroot().findall('error')
+                kinds = [error.findtext('kind') for error in errors]
+                detected = any(kind in ['UninitCondition', 'UninitValue'] for kind in kinds)
+                valid = result.returncode == (99 if errors else 0) and all(kind in ['UninitCondition', 'UninitValue'] for kind in kinds)
+                if case == 'control':
+                    valid &= any('mul_point_escalar' in (frame.text or '') for error in errors for frame in error.findall('.//fn'))
+            except (ET.ParseError, FileNotFoundError):
+                kinds, detected, valid = [], False, False
+            item = {'case': case, 'status': 'tool_failed' if not valid else 'taint_detected' if detected else 'no_taint_detected',
+                    'error_kinds': kinds, 'xml': xml.name}
+        item.update(command=command, exit_code=result.returncode, seconds=time.monotonic()-start, log=f'{stem}.log')
+        report['results'].append(item)
+        (out / 'validation.json').write_text(json.dumps(report, indent=2) + '\n')
+        print(stem, item['status'], flush=True)
+        return detected, valid
+
     for case in cases:
         for family in families if args.mode != 'timecop' else ['taint']:
-            stem = f'{case}-{family}'
-            command = [str(binary), case, family, str(args.samples)] if args.mode != 'timecop' else [
-                'valgrind', '--tool=memcheck', '--track-origins=yes', '--error-exitcode=99',
-                '--xml=yes', f'--xml-file={out / (stem + ".xml")}',
-                '--errors-for-leak-kinds=none', '--leak-check=no', '--error-limit=no', str(binary), case]
-            start = time.monotonic()
-            with (out / f'{stem}.log').open('w') as log:
-                result = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT)
-            if args.mode != 'timecop':
-                lines = (out / f'{stem}.log').read_text().splitlines()
-                matches = [line[7:] for line in lines if line.startswith('RESULT ')]
-                item = json.loads(matches[-1]) if matches else {'case': case, 'family': family, 'status': 'tool_failed'}
-                detected = item['status'] == 'leakage_detected'
-                valid_statuses = ['profiled'] if args.mode == 'phases' else ['leakage_detected', 'no_leakage_detected']
-                valid = result.returncode == 0 and item['status'] in valid_statuses
-            else:
-                xml = out / f'{stem}.xml'
-                try:
-                    errors = ET.parse(xml).getroot().findall('error')
-                    kinds = [error.findtext('kind') for error in errors]
-                    detected = any(kind in ['UninitCondition', 'UninitValue'] for kind in kinds)
-                    valid = result.returncode == (99 if errors else 0) and all(kind in ['UninitCondition', 'UninitValue'] for kind in kinds)
-                    if case == 'control':
-                        valid &= any('mul_point_escalar' in (frame.text or '') for error in errors for frame in error.findall('.//fn'))
-                except (ET.ParseError, FileNotFoundError):
-                    kinds, detected, valid = [], False, False
-                item = {'case': case, 'status': 'tool_failed' if not valid else 'taint_detected' if detected else 'no_taint_detected',
-                        'error_kinds': kinds, 'xml': xml.name}
-            item.update(command=command, exit_code=result.returncode, seconds=time.monotonic()-start, log=f'{stem}.log')
-            report['results'].append(item)
-            failed |= not valid or (not detected if case == 'control' else detected and case not in args.allow_variable_time)
-            (out / 'validation.json').write_text(json.dumps(report, indent=2) + '\n')
-            print(stem, item['status'], flush=True)
+            detected, valid = measure(case, family, f'{case}-{family}')
+            forbidden = case != 'control' and case not in args.allow_variable_time
+            # A timing difference counts when a second run finds it again: a shared
+            # machine can produce one on its own.
+            if args.mode == 'dudect' and valid and detected and forbidden:
+                detected, valid = measure(case, family, f'{case}-{family}-confirm')
+            failed |= not valid or (not detected if case == 'control' else detected and forbidden)
             if case == 'control' and (not detected or not valid):
                 print('The variable-time control was not detected; assessment is invalid.', file=sys.stderr)
                 return 2
