@@ -16,6 +16,7 @@ use crate::ops;
 /// `graph`/`len` must describe a readable region; `expected_sha256` must be a
 /// NUL-terminated 64-character hex string.
 #[unsafe(no_mangle)]
+#[must_use]
 pub unsafe extern "C" fn curvy_bls12_381_witness_graph_new(
     graph: *const u8,
     len: usize,
@@ -23,17 +24,20 @@ pub unsafe extern "C" fn curvy_bls12_381_witness_graph_new(
     batch_profile: bool,
     out: *mut u64,
 ) -> CurvyStatus {
+    // SAFETY: this function\'s contract is that of the body it calls.
     unsafe {
         ops::prover::witness_graph_new::<Bls12381>(graph, len, expected_sha256, batch_profile, out)
     }
 }
 
 #[unsafe(no_mangle)]
+#[must_use]
 pub extern "C" fn curvy_bls12_381_witness_graph_free(handle: u64) -> CurvyStatus {
     ops::prover::witness_graph_free::<Bls12381>(handle)
 }
 
 #[unsafe(no_mangle)]
+#[must_use]
 pub extern "C" fn curvy_bls12_381_witness_graph_assignment_size(
     handle: u64,
     out: *mut u32,
@@ -47,11 +51,13 @@ pub extern "C" fn curvy_bls12_381_witness_graph_assignment_size(
 /// # Safety
 /// `input_json` must be a NUL-terminated UTF-8 JSON string.
 #[unsafe(no_mangle)]
+#[must_use]
 pub unsafe extern "C" fn curvy_bls12_381_witness_graph_calculate(
     handle: u64,
     input_json: *const c_char,
     out: *mut *mut c_char,
 ) -> CurvyStatus {
+    // SAFETY: this function\'s contract is that of the body it calls.
     unsafe { ops::prover::witness_graph_calculate::<Bls12381>(handle, input_json, out) }
 }
 
@@ -61,11 +67,13 @@ pub unsafe extern "C" fn curvy_bls12_381_witness_graph_calculate(
 /// # Safety
 /// `input_json` must be a NUL-terminated UTF-8 JSON string.
 #[unsafe(no_mangle)]
+#[must_use]
 pub unsafe extern "C" fn curvy_bls12_381_witness_graph_calculate_packed(
     handle: u64,
     input_json: *const c_char,
     out: *mut CurvyBytes,
 ) -> CurvyStatus {
+    // SAFETY: this function\'s contract is that of the body it calls.
     unsafe { ops::prover::witness_graph_calculate_packed::<Bls12381>(handle, input_json, out) }
 }
 
@@ -73,21 +81,25 @@ pub unsafe extern "C" fn curvy_bls12_381_witness_graph_calculate_packed(
 /// `zkey`/`len` must describe a readable region; `expected_sha256` must be a
 /// NUL-terminated 64-character hex string.
 #[unsafe(no_mangle)]
+#[must_use]
 pub unsafe extern "C" fn curvy_bls12_381_prover_new(
     zkey: *const u8,
     len: usize,
     expected_sha256: *const c_char,
     out: *mut u64,
 ) -> CurvyStatus {
+    // SAFETY: this function\'s contract is that of the body it calls.
     unsafe { ops::prover::prover_new::<Bls12381>(zkey, len, expected_sha256, out) }
 }
 
 #[unsafe(no_mangle)]
+#[must_use]
 pub extern "C" fn curvy_bls12_381_prover_free(handle: u64) -> CurvyStatus {
     ops::prover::prover_free::<Bls12381>(handle)
 }
 
 #[unsafe(no_mangle)]
+#[must_use]
 pub extern "C" fn curvy_bls12_381_prover_num_constraints(
     handle: u64,
     out: *mut u32,
@@ -96,6 +108,7 @@ pub extern "C" fn curvy_bls12_381_prover_num_constraints(
 }
 
 #[unsafe(no_mangle)]
+#[must_use]
 pub extern "C" fn curvy_bls12_381_prover_num_public(handle: u64, out: *mut u32) -> CurvyStatus {
     ops::prover::prover_num_public::<Bls12381>(handle, out)
 }
@@ -108,24 +121,32 @@ pub extern "C" fn curvy_bls12_381_prover_num_public(handle: u64, out: *mut u32) 
 /// `out` must be writable and the returned string must be released with
 /// `curvy_string_free`.
 #[unsafe(no_mangle)]
+#[must_use]
 pub unsafe extern "C" fn curvy_bls12_381_prover_verifying_key_digest(
     handle: u64,
     out: *mut *mut c_char,
 ) -> CurvyStatus {
+    // SAFETY: this function\'s contract is that of the body it calls.
     unsafe { ops::prover::prover_verifying_key_digest::<Bls12381>(handle, out) }
 }
 
-/// Prove from a serialised `.wtns` witness.
+/// Prove from a serialised `.wtns` witness. Writes
+/// `{"proof":{…},"publicSignals":["…"]}`: the snarkjs proof object, with `pi_a`,
+/// `pi_b`, `pi_c`, `protocol` and `curve`, and the public signals as decimal strings.
+/// `curvy_bls12_381_proof_points` and `curvy_bls12_381_spend_proof_bytes` take the
+/// object under `proof`.
 ///
 /// # Safety
 /// `wtns`/`len` must describe a readable region.
 #[unsafe(no_mangle)]
+#[must_use]
 pub unsafe extern "C" fn curvy_bls12_381_prover_prove(
     handle: u64,
     wtns: *const u8,
     len: usize,
     out: *mut *mut c_char,
 ) -> CurvyStatus {
+    // SAFETY: this function\'s contract is that of the body it calls.
     unsafe { ops::prover::prover_prove::<Bls12381>(handle, wtns, len, out) }
 }
 
@@ -133,6 +154,7 @@ pub unsafe extern "C" fn curvy_bls12_381_prover_prove(
 /// Both buffer pointers must describe readable regions; both sha256 pointers
 /// must be NUL-terminated 64-character hex strings.
 #[unsafe(no_mangle)]
+#[must_use]
 pub unsafe extern "C" fn curvy_bls12_381_resident_prover_new(
     zkey: *const u8,
     zkey_len: usize,
@@ -142,6 +164,7 @@ pub unsafe extern "C" fn curvy_bls12_381_resident_prover_new(
     expected_graph_sha256: *const c_char,
     out: *mut u64,
 ) -> CurvyStatus {
+    // SAFETY: this function\'s contract is that of the body it calls.
     unsafe {
         ops::prover::resident_prover_new::<Bls12381>(
             zkey,
@@ -156,6 +179,7 @@ pub unsafe extern "C" fn curvy_bls12_381_resident_prover_new(
 }
 
 #[unsafe(no_mangle)]
+#[must_use]
 pub extern "C" fn curvy_bls12_381_resident_prover_free(handle: u64) -> CurvyStatus {
     ops::prover::resident_prover_free::<Bls12381>(handle)
 }
@@ -166,6 +190,7 @@ pub extern "C" fn curvy_bls12_381_resident_prover_free(handle: u64) -> CurvyStat
 /// Buffer pointers must describe readable regions; hashes must be NUL-terminated
 /// hex strings. `out` must be writable. Client artifact limits apply.
 #[unsafe(no_mangle)]
+#[must_use]
 pub unsafe extern "C" fn curvy_bls12_381_resident_prover_new_sage(
     zkey: *const u8,
     zkey_len: usize,
@@ -175,6 +200,7 @@ pub unsafe extern "C" fn curvy_bls12_381_resident_prover_new_sage(
     expected_graph_sha256: *const c_char,
     out: *mut u64,
 ) -> CurvyStatus {
+    // SAFETY: this function\'s contract is that of the body it calls.
     unsafe {
         ops::prover::resident_prover_new_sage::<Bls12381>(
             zkey,
@@ -195,6 +221,7 @@ pub unsafe extern "C" fn curvy_bls12_381_resident_prover_new_sage(
 /// Buffer pointers must describe readable regions; all three hashes must be
 /// NUL-terminated hex strings. `out` must be writable. Client limits apply.
 #[unsafe(no_mangle)]
+#[must_use]
 pub unsafe extern "C" fn curvy_bls12_381_resident_prover_new_compiled_sage(
     zkey: *const u8,
     zkey_len: usize,
@@ -205,6 +232,7 @@ pub unsafe extern "C" fn curvy_bls12_381_resident_prover_new_compiled_sage(
     expected_graph_sha256: *const c_char,
     out: *mut u64,
 ) -> CurvyStatus {
+    // SAFETY: this function\'s contract is that of the body it calls.
     unsafe {
         ops::prover::resident_prover_new_compiled_sage::<Bls12381>(
             zkey,
@@ -220,6 +248,7 @@ pub unsafe extern "C" fn curvy_bls12_381_resident_prover_new_compiled_sage(
 }
 
 #[unsafe(no_mangle)]
+#[must_use]
 pub extern "C" fn curvy_bls12_381_resident_prover_num_constraints(
     handle: u64,
     out: *mut u32,
@@ -228,6 +257,7 @@ pub extern "C" fn curvy_bls12_381_resident_prover_num_constraints(
 }
 
 #[unsafe(no_mangle)]
+#[must_use]
 pub extern "C" fn curvy_bls12_381_resident_prover_num_public(
     handle: u64,
     out: *mut u32,
@@ -241,10 +271,12 @@ pub extern "C" fn curvy_bls12_381_resident_prover_num_public(
 /// `out` must be writable and the returned string must be released with
 /// `curvy_string_free`.
 #[unsafe(no_mangle)]
+#[must_use]
 pub unsafe extern "C" fn curvy_bls12_381_resident_prover_mode(
     handle: u64,
     out: *mut *mut c_char,
 ) -> CurvyStatus {
+    // SAFETY: this function\'s contract is that of the body it calls.
     unsafe { ops::prover::resident_prover_mode::<Bls12381>(handle, out) }
 }
 
@@ -254,10 +286,12 @@ pub unsafe extern "C" fn curvy_bls12_381_resident_prover_mode(
 /// `out` must be writable and the returned string must be released with
 /// `curvy_string_free`.
 #[unsafe(no_mangle)]
+#[must_use]
 pub unsafe extern "C" fn curvy_bls12_381_resident_prover_profile(
     handle: u64,
     out: *mut *mut c_char,
 ) -> CurvyStatus {
+    // SAFETY: this function\'s contract is that of the body it calls.
     unsafe { ops::prover::resident_prover_profile::<Bls12381>(handle, out) }
 }
 
@@ -269,22 +303,30 @@ pub unsafe extern "C" fn curvy_bls12_381_resident_prover_profile(
 /// `out` must be writable and the returned string must be released with
 /// `curvy_string_free`.
 #[unsafe(no_mangle)]
+#[must_use]
 pub unsafe extern "C" fn curvy_bls12_381_resident_prover_verifying_key_digest(
     handle: u64,
     out: *mut *mut c_char,
 ) -> CurvyStatus {
+    // SAFETY: this function\'s contract is that of the body it calls.
     unsafe { ops::prover::resident_prover_verifying_key_digest::<Bls12381>(handle, out) }
 }
 
-/// Calculates, proves, and self-verifies without exporting the witness.
+/// Calculates, proves, and self-verifies without exporting the witness. Writes
+/// `{"proof":{…},"publicSignals":["…"]}`: the snarkjs proof object, with `pi_a`,
+/// `pi_b`, `pi_c`, `protocol` and `curve`, and the public signals as decimal strings.
+/// `curvy_bls12_381_proof_points` and `curvy_bls12_381_spend_proof_bytes` take the
+/// object under `proof`.
 ///
 /// # Safety
 /// `input_json` must be a NUL-terminated UTF-8 JSON string.
 #[unsafe(no_mangle)]
+#[must_use]
 pub unsafe extern "C" fn curvy_bls12_381_resident_prover_prove(
     handle: u64,
     input_json: *const c_char,
     out: *mut *mut c_char,
 ) -> CurvyStatus {
+    // SAFETY: this function\'s contract is that of the body it calls.
     unsafe { ops::prover::resident_prover_prove::<Bls12381>(handle, input_json, out) }
 }

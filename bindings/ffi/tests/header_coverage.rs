@@ -218,7 +218,7 @@ fn every_declared_bls12_381_function_is_used_by_a_test() {
     let header = fs::read_to_string(root.join("include/curvy.h")).expect("include/curvy.h");
     let declared = declared(&header);
     assert!(
-        declared.len() > 100 && declared.contains("curvy_bls12_381_poseidon"),
+        declared.len() > 60 && declared.contains("curvy_bls12_381_poseidon"),
         "the header scan found {} functions",
         declared.len()
     );

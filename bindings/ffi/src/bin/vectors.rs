@@ -73,6 +73,39 @@ fn take_bytes(call: impl FnOnce(*mut CurvyBytes) -> CurvyStatus) -> Vec<u8> {
 
 type Report = serde_json::Map<String, serde_json::Value>;
 
+/// `[amount, tokenId, noteSecretHex]` of an opened output, or nothing.
+fn opened(output: &[u8]) -> Vec<String> {
+    if output.is_empty() {
+        return Vec::new();
+    }
+    let mut token_id = 0;
+    let amount = take_string(|out| unsafe {
+        curvy_mlkem1024_decode_opened_output(output.as_ptr(), output.len(), out, &mut token_id)
+    });
+    vec![amount, token_id.to_string(), hex(&output[20..])]
+}
+
+/// `[paymentSecretHex, amount, tokenId, noteSecretHex]` of a scanned payment, or
+/// nothing.
+fn payment(found: &[u8]) -> Vec<String> {
+    if found.is_empty() {
+        return Vec::new();
+    }
+    [vec![hex(&found[..32])], opened(&found[32..])].concat()
+}
+
+/// The rows of a page scan as a JSON string array: the index, then `row` of the rest.
+fn rows(found: &[u8], len: usize, row: impl Fn(&[u8]) -> Vec<String>) -> String {
+    let flat: Vec<String> = found
+        .chunks_exact(len)
+        .flat_map(|chunk| {
+            let index = u32::from_be_bytes(chunk[..4].try_into().expect("4 bytes"));
+            [vec![index.to_string()], row(&chunk[4..])].concat()
+        })
+        .collect();
+    serde_json::to_string(&flat).expect("encode rows")
+}
+
 /// A payment and a withdrawal of two notes of an account in a tree of its own, and a
 /// recovery of a portal of the account.
 fn spend_vectors(report: &mut Report) {
@@ -210,6 +243,77 @@ fn spend_vectors(report: &mut Report) {
     report.insert(
         "bls12_381_spend_withdrawal".into(),
         list(described(withdrawal)).into(),
+    );
+
+    // Change kept in slot 2, what was posted read back, and a note received once.
+    let view_key =
+        handle(|out| unsafe { curvy_mlkem1024_view_key_from_account_secret(account, 0, out) });
+    let change = build(2);
+    let whole = c("1000");
+    let note_id = take_bytes(|out| unsafe {
+        curvy_bls12_381_spend_builder_keep(change, 2, view_key, whole.as_ptr(), out)
+    });
+    let fee_owner = c("43");
+    let kept = handle(|out| unsafe {
+        curvy_bls12_381_spend_builder_aggregation(change, 2, fee_owner.as_ptr(), out)
+    });
+    let mut values = vec![hex(&note_id)];
+    values.extend(described(kept));
+    let effects = take_bytes(|out| unsafe { curvy_bls12_381_spend_effects(kept, out) });
+    values.push(take_string(|out| unsafe {
+        curvy_bls12_381_decode_effects(effects.as_ptr(), effects.len(), out)
+    }));
+    let proof_bytes = take_bytes(|out| unsafe {
+        curvy_bls12_381_spend_proof_bytes(kept, proof.as_ptr(), 0, 0, out)
+    });
+    let mut lengths = [0_usize; 4];
+    let records = take_bytes(|out| unsafe {
+        curvy_bls12_381_decode_records(
+            proof_bytes[549..].as_ptr(),
+            proof_bytes.len() - 549,
+            out,
+            lengths.as_mut_ptr(),
+        )
+    });
+    values.push(format!("{lengths:?}:{}", hex(&records)));
+    report.insert("bls12_381_spend_keep".into(), list(values).into());
+
+    let mut output = 400_u128.to_be_bytes().to_vec();
+    output.extend(7_u32.to_be_bytes());
+    output.extend(secrets[0]);
+    let posted = take_string(|out| unsafe {
+        curvy_bls12_381_hash_ownership_owner_hash(own.as_ptr(), secrets[0].as_ptr(), 32, out)
+    });
+    let posted = c(&posted);
+    let posted = take_string(|out| unsafe {
+        curvy_bls12_381_hash_ownership_note_id(posted.as_ptr(), amounts[0].as_ptr(), 7, out)
+    });
+    let posted = c(&posted);
+    let posted = take_bytes(|out| unsafe { curvy_bls12_381_field_to_bytes(posted.as_ptr(), out) });
+    let notes = handle(|out| unsafe {
+        curvy_bls12_381_received_notes_new(own.as_ptr(), std::ptr::null(), 0, out)
+    });
+    let owner_hash = take_bytes(|out| unsafe {
+        curvy_bls12_381_received_notes_receive(
+            notes,
+            output.as_ptr(),
+            output.len(),
+            posted.as_ptr(),
+            posted.len(),
+            out,
+        )
+    });
+    let counted = take_bytes(|out| unsafe { curvy_bls12_381_received_notes_note_ids(notes, out) });
+    report.insert(
+        "bls12_381_received_note".into(),
+        list(vec![hex(&owner_hash), hex(&counted)]).into(),
+    );
+    report.insert(
+        "bls12_381_account_address_record_version_3".into(),
+        hex(&take_bytes(|out| unsafe {
+            curvy_bls12_381_account_address_record(account, 3, out)
+        }))
+        .into(),
     );
 
     let recovery = handle(|out| unsafe {
@@ -430,7 +534,7 @@ fn main() {
         CurvyStatus::Ok
     );
     report.insert("merkle_proof_verifies".into(), (valid == 1).into());
-    curvy_proof_free(proof);
+    assert_eq!(curvy_proof_free(proof), CurvyStatus::Ok);
     report.insert(
         "merkle_next_leaf_frontier_depth8_leaves1to5".into(),
         hex(&take_bytes(|out| {
@@ -452,7 +556,7 @@ fn main() {
         })
         .into(),
     );
-    curvy_merkle_free(tree);
+    assert_eq!(curvy_merkle_free(tree), CurvyStatus::Ok);
 
     // Sharded notes tree
     let mut sharded: u64 = 0;
@@ -474,7 +578,7 @@ fn main() {
         CurvyStatus::Ok
     );
     report.insert("sharded_completed_shard_count".into(), completed.into());
-    curvy_sharded_free(sharded);
+    assert_eq!(curvy_sharded_free(sharded), CurvyStatus::Ok);
 
     // Frontier
     let mut frontier: u64 = 0;
@@ -507,7 +611,7 @@ fn main() {
         })
         .into(),
     );
-    curvy_frontier_free(frontier);
+    assert_eq!(curvy_frontier_free(frontier), CurvyStatus::Ok);
 
     // Account secret
     report.insert(
@@ -531,7 +635,13 @@ fn main() {
     };
     let counting: [u8; 32] = std::array::from_fn(|i| i as u8);
     let derived = take_secret(&|out| unsafe {
-        curvy_account_secret_from_passkey_prf(counting.as_ptr(), counting.len(), out)
+        curvy_account_secret_from_passkey_prf(
+            counting.as_ptr(),
+            counting.len(),
+            std::ptr::null(),
+            0,
+            out,
+        )
     });
     report.insert(
         "account_secret_from_passkey_prf_0_to_31".into(),
@@ -568,7 +678,7 @@ fn main() {
         "account_secret_phrase_from_passkey_prf_0_to_31".into(),
         take_string(|out| unsafe { curvy_account_secret_phrase(derived, out) }).into(),
     );
-    curvy_account_secret_free(derived);
+    assert_eq!(curvy_account_secret_free(derived), CurvyStatus::Ok);
 
     let copy = take_secret(&|out| unsafe {
         curvy_account_secret_from_device_copy(counting.as_ptr(), counting.len(), out)
@@ -577,30 +687,26 @@ fn main() {
         "account_secret_phrase_device_copy_0_to_31".into(),
         take_string(|out| unsafe { curvy_account_secret_phrase(copy, out) }).into(),
     );
-    curvy_account_secret_free(copy);
+    assert_eq!(curvy_account_secret_free(copy), CurvyStatus::Ok);
 
     let phrase_outcome = |phrase: &str| -> String {
         let phrase = c(phrase);
         let mut handle = 0_u64;
-        let mut error = CurvyPhraseError {
-            code: CurvyPhraseErrorCode::None,
-            value: 0,
-        };
-        let status =
-            unsafe { curvy_account_secret_from_phrase(phrase.as_ptr(), &mut handle, &mut error) };
+        let status = unsafe { curvy_account_secret_from_phrase(phrase.as_ptr(), &mut handle) };
         if status == CurvyStatus::Ok {
             let secret = hex(&take_bytes(|out| unsafe {
                 curvy_account_secret_export_for_device_copy(handle, out)
             }));
-            curvy_account_secret_free(handle);
+            assert_eq!(curvy_account_secret_free(handle), CurvyStatus::Ok);
             return secret;
         }
-        match error.code {
-            CurvyPhraseErrorCode::WordCount => format!("word-count:{}", error.value),
-            CurvyPhraseErrorCode::UnknownWord => format!("unknown-word:{}", error.value),
-            CurvyPhraseErrorCode::Checksum => "checksum".into(),
-            CurvyPhraseErrorCode::ZeroSecret => "zero-secret".into(),
-            CurvyPhraseErrorCode::None => panic!("rejected phrase without a reason"),
+        let value = curvy_last_error_value();
+        match curvy_last_error_code() {
+            CurvyErrorCode::WordCount => format!("word-count:{value}"),
+            CurvyErrorCode::UnknownWord => format!("unknown-word:{value}"),
+            CurvyErrorCode::Checksum => "checksum".into(),
+            CurvyErrorCode::ZeroSecret => "zero-secret".into(),
+            code => panic!("rejected phrase with {code:?}"),
         }
     };
     let zero_phrase = [vec!["abandon"; 23], vec!["art"]].concat();
@@ -672,7 +778,13 @@ fn main() {
         .into(),
     );
     let secret = take_secret(&|out| unsafe {
-        curvy_account_secret_from_passkey_prf(counting.as_ptr(), counting.len(), out)
+        curvy_account_secret_from_passkey_prf(
+            counting.as_ptr(),
+            counting.len(),
+            std::ptr::null(),
+            0,
+            out,
+        )
     });
     let versioned =
         take_secret(&|out| unsafe { curvy_mlkem1024_view_key_from_account_secret(secret, 7, out) });
@@ -683,8 +795,8 @@ fn main() {
         }))
         .into(),
     );
-    curvy_mlkem1024_view_key_free(versioned);
-    curvy_account_secret_free(secret);
+    assert_eq!(curvy_mlkem1024_view_key_free(versioned), CurvyStatus::Ok);
+    assert_eq!(curvy_account_secret_free(secret), CurvyStatus::Ok);
 
     let announcements: Vec<Vec<u8>> = delivery["payments"]
         .as_array()
@@ -692,18 +804,17 @@ fn main() {
         .iter()
         .map(|payment| unhex(payment["announcement"].as_str().unwrap()))
         .collect();
-    let scans: Vec<serde_json::Value> = announcements
+    let scans: Vec<Vec<String>> = announcements
         .iter()
         .map(|announcement| {
-            let json = take_string(|out| unsafe {
+            payment(&take_bytes(|out| unsafe {
                 curvy_mlkem1024_view_key_scan_announcement(
                     view_key,
                     announcement.as_ptr(),
                     announcement.len(),
                     out,
                 )
-            });
-            serde_json::from_str(&json).expect("scan output is JSON")
+            }))
         })
         .collect();
     report.insert(
@@ -716,16 +827,20 @@ fn main() {
     let lengths: Vec<usize> = page.iter().map(Vec::len).collect();
     report.insert(
         "mlkem1024_scan_announcements_vector_page_key_0".into(),
-        take_string(|out| unsafe {
-            curvy_mlkem1024_view_key_scan_announcements(
-                view_key,
-                data.as_ptr(),
-                data.len(),
-                lengths.as_ptr(),
-                lengths.len(),
-                out,
-            )
-        })
+        rows(
+            &take_bytes(|out| unsafe {
+                curvy_mlkem1024_view_key_scan_announcements(
+                    view_key,
+                    data.as_ptr(),
+                    data.len(),
+                    lengths.as_ptr(),
+                    lengths.len(),
+                    out,
+                )
+            }),
+            88,
+            payment,
+        )
         .into(),
     );
     let records: Vec<Vec<u8>> = delivery["portalRecords"]
@@ -736,7 +851,8 @@ fn main() {
         .collect();
     // The ciphertext of a portal record stands in for an account challenge.
     let challenge = &records[0][..1568];
-    let context = b"service|login|record|id|expiry";
+    let (service, action, id) = (c("curvy.example"), c("login"), c("7c1f"));
+    let (parameters, parameter_lengths) = (b"record".as_slice(), [3_usize, 3]);
     report.insert(
         "mlkem1024_answer_account_challenge_vector_portal_record_0_key_0".into(),
         hex(&take_bytes(|out| unsafe {
@@ -744,8 +860,14 @@ fn main() {
                 view_key,
                 challenge.as_ptr(),
                 challenge.len(),
-                context.as_ptr(),
-                context.len(),
+                service.as_ptr(),
+                action.as_ptr(),
+                id.as_ptr(),
+                1_900_000_000,
+                parameters.as_ptr(),
+                parameters.len(),
+                parameter_lengths.as_ptr(),
+                parameter_lengths.len(),
                 out,
             )
         }))
@@ -755,16 +877,20 @@ fn main() {
     let records = records.concat();
     report.insert(
         "mlkem1024_scan_portal_records_vector_page_key_0".into(),
-        take_string(|out| unsafe {
-            curvy_mlkem1024_view_key_scan_portal_records(
-                view_key,
-                records.as_ptr(),
-                records.len(),
-                record_lengths.as_ptr(),
-                record_lengths.len(),
-                out,
-            )
-        })
+        rows(
+            &take_bytes(|out| unsafe {
+                curvy_mlkem1024_view_key_scan_portal_records(
+                    view_key,
+                    records.as_ptr(),
+                    records.len(),
+                    record_lengths.as_ptr(),
+                    record_lengths.len(),
+                    out,
+                )
+            }),
+            36,
+            |blinding| vec![hex(blinding)],
+        )
         .into(),
     );
     assert_eq!(
@@ -773,16 +899,20 @@ fn main() {
     );
     report.insert(
         "mlkem1024_scan_announcements_vector_page_key_0_fast".into(),
-        take_string(|out| unsafe {
-            curvy_mlkem1024_view_key_scan_announcements(
-                view_key,
-                data.as_ptr(),
-                data.len(),
-                lengths.as_ptr(),
-                lengths.len(),
-                out,
-            )
-        })
+        rows(
+            &take_bytes(|out| unsafe {
+                curvy_mlkem1024_view_key_scan_announcements(
+                    view_key,
+                    data.as_ptr(),
+                    data.len(),
+                    lengths.as_ptr(),
+                    lengths.len(),
+                    out,
+                )
+            }),
+            88,
+            payment,
+        )
         .into(),
     );
 
@@ -871,7 +1001,7 @@ fn main() {
                 )
             });
             made.push(hex(&record));
-            made.push(take_string(|out| unsafe {
+            let found = take_bytes(|out| unsafe {
                 curvy_mlkem1024_short_records_open(
                     records,
                     slot,
@@ -881,15 +1011,16 @@ fn main() {
                     note_id.len(),
                     out,
                 )
-            }));
+            });
+            made.push(serde_json::to_string(&opened(&found)).expect("encode output"));
         }
-        curvy_mlkem1024_short_records_free(records);
+        assert_eq!(curvy_mlkem1024_short_records_free(records), CurvyStatus::Ok);
         report.insert(
             format!("mlkem1024_{kind}_records"),
             serde_json::to_string(&made).expect("encode records").into(),
         );
     }
-    curvy_mlkem1024_view_key_free(view_key);
+    assert_eq!(curvy_mlkem1024_view_key_free(view_key), CurvyStatus::Ok);
 
     bls12_381(&mut report);
 
@@ -902,21 +1033,6 @@ fn main() {
         "{}",
         serde_json::to_string_pretty(&report).expect("could not encode report")
     );
-}
-
-/// The BLS12-381 generator of G1.
-const G1_X: &str = "3685416753713387016781088315183077757961620795782546409894578378688607592378376318836054947676345821548104185464507";
-const G1_Y: &str = "1339506544944476473020471379941921221584933875938349620426543736416511423956333506472724655353366534992391756441569";
-/// A point of `y^2 = x^3 + 4` outside the prime-order subgroup.
-const G1_ORDER_3: &str = "0.2";
-const STEALTH_VECTORS: &str =
-    include_str!("../../../../crates/core/testdata/stealth_bls12_381_vectors.json");
-
-fn flag(call: impl FnOnce(*mut c_int) -> CurvyStatus) -> bool {
-    let mut valid: c_int = -1;
-    assert_eq!(call(&mut valid), CurvyStatus::Ok, "{}", last_error());
-    assert!(valid == 0 || valid == 1);
-    valid == 1
 }
 
 /// The BLS12-381 entries of the report.
@@ -932,345 +1048,11 @@ fn bls12_381(report: &mut Report) {
         "bls12_381_poseidon_42".into(),
         take_string(|out| unsafe { curvy_bls12_381_poseidon(single.as_ptr(), out) }).into(),
     );
-    let (x, y, secret) = (c("1"), c("2"), c("3"));
-    report.insert(
-        "bls12_381_owner_hash".into(),
-        take_string(|out| unsafe {
-            curvy_bls12_381_owner_hash(x.as_ptr(), y.as_ptr(), secret.as_ptr(), out)
-        })
-        .into(),
-    );
-    let (owner, amount, token) = (c("7"), c("1000000"), c("5"));
-    report.insert(
-        "bls12_381_note_id".into(),
-        take_string(|out| unsafe {
-            curvy_bls12_381_note_id(owner.as_ptr(), amount.as_ptr(), token.as_ptr(), out)
-        })
-        .into(),
-    );
-    report.insert(
-        "bls12_381_nullifier".into(),
-        take_string(|out| unsafe {
-            curvy_bls12_381_nullifier(secret.as_ptr(), x.as_ptr(), y.as_ptr(), out)
-        })
-        .into(),
-    );
     report.insert(
         "bls12_381_bind_calldata_1_2_3".into(),
         take_string(|out| unsafe { curvy_bls12_381_bind_calldata(one_two_three.as_ptr(), out) })
             .into(),
     );
-
-    // Jubjub and EdDSA
-    let private_key = c("1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef");
-    report.insert(
-        "bls12_381_pub_from_private_key".into(),
-        take_string(|out| unsafe {
-            curvy_bls12_381_pub_from_private_key(private_key.as_ptr(), out)
-        })
-        .into(),
-    );
-    let scalar = c("2736030358979909402780800718157159386076813972158567259200215660948447373040");
-    let public =
-        take_string(|out| unsafe { curvy_bls12_381_pub_from_scalar(scalar.as_ptr(), out) });
-    report.insert("bls12_381_pub_from_scalar".into(), public.clone().into());
-    let message = c("1234567890");
-    report.insert(
-        "bls12_381_sign".into(),
-        take_string(|out| unsafe {
-            curvy_bls12_381_sign(message.as_ptr(), private_key.as_ptr(), out)
-        })
-        .into(),
-    );
-    let signature = take_string(|out| unsafe {
-        curvy_bls12_381_sign_with_scalar(message.as_ptr(), scalar.as_ptr(), out)
-    });
-    report.insert(
-        "bls12_381_sign_with_scalar".into(),
-        signature.clone().into(),
-    );
-
-    // Verify the signature with the public key the scalar derives, not a
-    // value both sides print.
-    let strings = |json: &str| -> Vec<CString> {
-        serde_json::from_str::<Vec<String>>(json)
-            .expect("a JSON array of strings")
-            .iter()
-            .map(|value| c(value))
-            .collect()
-    };
-    let (public, signature) = (strings(&public), strings(&signature));
-    let verify = |message: &CString| {
-        flag(|out| unsafe {
-            curvy_bls12_381_verify_signature(
-                message.as_ptr(),
-                public[0].as_ptr(),
-                public[1].as_ptr(),
-                signature[0].as_ptr(),
-                signature[1].as_ptr(),
-                signature[2].as_ptr(),
-                out,
-            )
-        })
-    };
-    report.insert("bls12_381_verify_signature".into(), verify(&message).into());
-    report.insert(
-        "bls12_381_verify_signature_wrong_message".into(),
-        verify(&c("1234567891")).into(),
-    );
-
-    // Note cipher
-    let (enc_amount, enc_token, shared, ekx, eky) =
-        (c("1000000"), c("5"), c("999"), c(G1_X), c(G1_Y));
-    let encrypted = take_string(|out| unsafe {
-        curvy_bls12_381_encrypt_amount_token(
-            enc_amount.as_ptr(),
-            enc_token.as_ptr(),
-            shared.as_ptr(),
-            ekx.as_ptr(),
-            eky.as_ptr(),
-            out,
-        )
-    });
-    report.insert(
-        "bls12_381_encrypt_amount_token".into(),
-        encrypted.clone().into(),
-    );
-    let pair: Vec<String> = serde_json::from_str(&encrypted).expect("encrypt returned non-JSON");
-    let (cipher_amount, cipher_token) = (c(&pair[0]), c(&pair[1]));
-    report.insert(
-        "bls12_381_decrypt_amount_token".into(),
-        take_string(|out| unsafe {
-            curvy_bls12_381_decrypt_amount_token(
-                cipher_amount.as_ptr(),
-                cipher_token.as_ptr(),
-                shared.as_ptr(),
-                ekx.as_ptr(),
-                eky.as_ptr(),
-                out,
-            )
-        })
-        .into(),
-    );
-
-    // Stealth
-    let (k, v) = (
-        c("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"),
-        c("0edcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"),
-    );
-    let meta = take_string(|out| unsafe { curvy_bls12_381_get_meta(k.as_ptr(), v.as_ptr(), out) });
-    report.insert("bls12_381_get_meta".into(), meta.clone().into());
-    let meta: Vec<String> = serde_json::from_str(&meta).expect("get_meta returned non-JSON");
-    let spend_key = c(&meta[2]);
-    report.insert(
-        "bls12_381_shared_secret".into(),
-        take_string(|out| unsafe { curvy_bls12_381_shared_secret(spend_key.as_ptr(), out) }).into(),
-    );
-    let generator = c(&format!("{G1_X}.{G1_Y}"));
-    let order_3 = c(G1_ORDER_3);
-    report.insert(
-        "bls12_381_is_valid_g1_point_generator".into(),
-        (unsafe { curvy_bls12_381_is_valid_g1_point(generator.as_ptr()) } == 1).into(),
-    );
-    report.insert(
-        "bls12_381_is_valid_g1_point_order_3".into(),
-        (unsafe { curvy_bls12_381_is_valid_g1_point(order_3.as_ptr()) } == 1).into(),
-    );
-    let (gx, gy) = (c(G1_X), c(G1_Y));
-    let limbs = take_string(|out| unsafe {
-        curvy_bls12_381_encode_ephemeral_key(gx.as_ptr(), gy.as_ptr(), out)
-    });
-    report.insert(
-        "bls12_381_encode_ephemeral_key".into(),
-        limbs.clone().into(),
-    );
-    let limbs: Vec<String> = serde_json::from_str(&limbs).expect("encode returned non-JSON");
-    let (hi, lo) = (c(&limbs[0]), c(&limbs[1]));
-    report.insert(
-        "bls12_381_decode_ephemeral_key".into(),
-        take_string(|out| unsafe {
-            curvy_bls12_381_decode_ephemeral_key(hi.as_ptr(), lo.as_ptr(), out)
-        })
-        .into(),
-    );
-
-    // Scans of the committed announcements, which are not random.
-    let vectors: serde_json::Value =
-        serde_json::from_str(STEALTH_VECTORS).expect("the stealth vectors are JSON");
-    let case = &vectors["scan"][0];
-    let text = |value: &serde_json::Value| value.as_str().expect("a string").to_string();
-    let list = |value: &serde_json::Value| c(&serde_json::to_string(value).expect("encodable"));
-    let (scan_k, scan_v) = (c(&text(&case["k"])), c(&text(&case["v"])));
-    let (rs, tags) = (list(&case["Rs"]), list(&case["viewTags"]));
-    report.insert(
-        "bls12_381_scan".into(),
-        take_string(|out| unsafe {
-            curvy_bls12_381_scan(
-                scan_k.as_ptr(),
-                scan_v.as_ptr(),
-                rs.as_ptr(),
-                tags.as_ptr(),
-                out,
-            )
-        })
-        .into(),
-    );
-    let scan_meta = take_string(|out| unsafe {
-        curvy_bls12_381_get_meta(scan_k.as_ptr(), scan_v.as_ptr(), out)
-    });
-    let scan_meta: Vec<String> =
-        serde_json::from_str(&scan_meta).expect("get_meta returned non-JSON");
-    let scan_spend_key = c(&scan_meta[2]);
-    report.insert(
-        "bls12_381_viewer_scan".into(),
-        take_string(|out| unsafe {
-            curvy_bls12_381_viewer_scan(
-                scan_v.as_ptr(),
-                scan_spend_key.as_ptr(),
-                rs.as_ptr(),
-                tags.as_ptr(),
-                out,
-            )
-        })
-        .into(),
-    );
-
-    // Merkle tree
-    let mut tree: u64 = 0;
-    assert_eq!(curvy_bls12_381_merkle_new(8, &mut tree), CurvyStatus::Ok);
-    for leaf in 1_u64..=5 {
-        let bytes = field_bytes(leaf);
-        let mut index: u32 = 0;
-        assert_eq!(
-            unsafe { curvy_bls12_381_merkle_insert(tree, bytes.as_ptr(), bytes.len(), &mut index) },
-            CurvyStatus::Ok,
-            "merkle insert failed: {}",
-            last_error()
-        );
-    }
-    report.insert(
-        "bls12_381_merkle_root_depth8_leaves1to5".into(),
-        hex(&take_bytes(|out| curvy_bls12_381_merkle_root(tree, out))).into(),
-    );
-    let mut proof: u64 = 0;
-    let leaf3 = field_bytes(3);
-    assert_eq!(
-        unsafe { curvy_bls12_381_merkle_proof(tree, leaf3.as_ptr(), leaf3.len(), &mut proof) },
-        CurvyStatus::Ok
-    );
-    let siblings = take_bytes(|out| curvy_bls12_381_proof_siblings(proof, out));
-    report.insert(
-        "bls12_381_merkle_proof_leaf3_siblings".into(),
-        hex(&siblings).into(),
-    );
-    let root = take_bytes(|out| curvy_bls12_381_merkle_root(tree, out));
-    let verifies = flag(|out| unsafe {
-        curvy_bls12_381_verify_merkle_proof(
-            8,
-            leaf3.as_ptr(),
-            leaf3.len(),
-            2,
-            siblings.as_ptr(),
-            siblings.len(),
-            root.as_ptr(),
-            root.len(),
-            out,
-        )
-    });
-    report.insert("bls12_381_merkle_proof_verifies".into(), verifies.into());
-    curvy_bls12_381_proof_free(proof);
-    report.insert(
-        "bls12_381_merkle_next_leaf_frontier_depth8_leaves1to5".into(),
-        hex(&take_bytes(|out| {
-            curvy_bls12_381_merkle_next_leaf_frontier(tree, out)
-        }))
-        .into(),
-    );
-    let pending: Vec<u8> = (6_u64..=7).flat_map(field_bytes).collect();
-    report.insert(
-        "bls12_381_merkle_bound_pending_commitment_batch4_ids6to7".into(),
-        take_string(|out| unsafe {
-            curvy_bls12_381_merkle_build_bound_pending_commitment(
-                tree,
-                4,
-                pending.as_ptr(),
-                pending.len(),
-                out,
-            )
-        })
-        .into(),
-    );
-    curvy_bls12_381_merkle_free(tree);
-
-    // Sharded notes tree
-    let mut sharded: u64 = 0;
-    assert_eq!(
-        curvy_bls12_381_sharded_new(10, 2, &mut sharded),
-        CurvyStatus::Ok
-    );
-    let packed: Vec<u8> = (1_u64..=9).flat_map(field_bytes).collect();
-    assert_eq!(
-        unsafe { curvy_bls12_381_sharded_append_many(sharded, packed.as_ptr(), packed.len()) },
-        CurvyStatus::Ok,
-        "sharded append failed: {}",
-        last_error()
-    );
-    report.insert(
-        "bls12_381_sharded_root_depth10_shard2_9notes".into(),
-        hex(&take_bytes(|out| {
-            curvy_bls12_381_sharded_root(sharded, out)
-        }))
-        .into(),
-    );
-    let mut completed: u32 = 0;
-    assert_eq!(
-        curvy_bls12_381_sharded_completed_shard_count(sharded, &mut completed),
-        CurvyStatus::Ok
-    );
-    report.insert(
-        "bls12_381_sharded_completed_shard_count".into(),
-        completed.into(),
-    );
-    curvy_bls12_381_sharded_free(sharded);
-
-    // Frontier
-    let mut frontier: u64 = 0;
-    assert_eq!(
-        curvy_bls12_381_frontier_new(10, 2, &mut frontier),
-        CurvyStatus::Ok
-    );
-    let _ = take_bytes(|out| unsafe {
-        curvy_bls12_381_frontier_append_many(frontier, packed.as_ptr(), packed.len(), out)
-    });
-    report.insert(
-        "bls12_381_frontier_root_depth10_shard2_9notes".into(),
-        hex(&take_bytes(|out| {
-            curvy_bls12_381_frontier_root(frontier, out)
-        }))
-        .into(),
-    );
-    report.insert(
-        "bls12_381_frontier_next_leaf_frontier_depth10_shard2_9notes".into(),
-        hex(&take_bytes(|out| {
-            curvy_bls12_381_frontier_next_leaf_frontier(frontier, out)
-        }))
-        .into(),
-    );
-    let pending: Vec<u8> = (10_u64..=12).flat_map(field_bytes).collect();
-    report.insert(
-        "bls12_381_frontier_bound_pending_commitment_batch4_ids10to12".into(),
-        take_string(|out| unsafe {
-            curvy_bls12_381_frontier_build_bound_pending_commitment(
-                frontier,
-                4,
-                pending.as_ptr(),
-                pending.len(),
-                out,
-            )
-        })
-        .into(),
-    );
-    curvy_bls12_381_frontier_free(frontier);
 
     // The delivery word and the published address record of the payee.
     let published: serde_json::Value = serde_json::from_str(include_str!(
@@ -1360,7 +1142,7 @@ fn bls12_381(report: &mut Report) {
             .expect("encode roots and paths")
             .into(),
     );
-    curvy_bls12_381_notes_mmr_free(notes);
+    assert_eq!(curvy_bls12_381_notes_mmr_free(notes), CurvyStatus::Ok);
     spend_vectors(report);
 
     // Hash note ownership: the published test values.
@@ -1379,7 +1161,13 @@ fn bls12_381(report: &mut Report) {
     );
     let counting: [u8; 32] = std::array::from_fn(|i| i as u8);
     let account = take_handle(&|out| unsafe {
-        curvy_account_secret_from_passkey_prf(counting.as_ptr(), counting.len(), out)
+        curvy_account_secret_from_passkey_prf(
+            counting.as_ptr(),
+            counting.len(),
+            std::ptr::null(),
+            0,
+            out,
+        )
     });
     let spend_key =
         take_handle(&|out| unsafe { curvy_bls12_381_spend_key_from_account_secret(account, out) });
@@ -1397,9 +1185,12 @@ fn bls12_381(report: &mut Report) {
         })
         .into(),
     );
-    curvy_bls12_381_nullifier_key_free(nullifier_key);
-    curvy_bls12_381_spend_key_free(spend_key);
-    curvy_account_secret_free(account);
+    assert_eq!(
+        curvy_bls12_381_nullifier_key_free(nullifier_key),
+        CurvyStatus::Ok
+    );
+    assert_eq!(curvy_bls12_381_spend_key_free(spend_key), CurvyStatus::Ok);
+    assert_eq!(curvy_account_secret_free(account), CurvyStatus::Ok);
     let one = c("1");
     let secret = [0x2a_u8; 32];
     report.insert(

@@ -8,6 +8,3 @@
 pub(crate) mod handles;
 pub(crate) mod hash;
 pub(crate) mod prover;
-pub(crate) mod signers;
-pub(crate) mod stealth;
-pub(crate) mod trees;

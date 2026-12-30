@@ -461,23 +461,27 @@ fn constructors_refuse_wrong_pins_and_malformed_artifacts() {
         resident_new_sage(ZKEY, &zkey_pin, &bn254_graph, &bn_graph_pin),
         ERROR,
     );
-    let bn254_program = curvy_witness::sage::FieldSageGraph::<ark_bn254::Fr>::from_bytes(
-        &bn254_graph,
-        std::str::from_utf8(bn_graph_pin.as_bytes()).unwrap(),
-    )
-    .unwrap()
-    .to_compiled_bytes()
-    .unwrap();
-    assert_refused(
-        resident_new_compiled_sage(
-            ZKEY,
-            &zkey_pin,
-            &bn254_program,
-            &sha256_hex(&bn254_program),
-            &bn_graph_pin,
-        ),
-        ERROR,
-    );
+    // A BN254 program can only be compiled with that curve.
+    #[cfg(feature = "bn254")]
+    {
+        let bn254_program = curvy_witness::sage::FieldSageGraph::<ark_bn254::Fr>::from_bytes(
+            &bn254_graph,
+            std::str::from_utf8(bn_graph_pin.as_bytes()).unwrap(),
+        )
+        .unwrap()
+        .to_compiled_bytes()
+        .unwrap();
+        assert_refused(
+            resident_new_compiled_sage(
+                ZKEY,
+                &zkey_pin,
+                &bn254_program,
+                &sha256_hex(&bn254_program),
+                &bn_graph_pin,
+            ),
+            ERROR,
+        );
+    }
     // Garbage whose digest is pinned.
     let garbage = vec![0xa5_u8; 4096];
     assert_refused(prover_new(&garbage, &sha256_hex(&garbage)), ERROR);

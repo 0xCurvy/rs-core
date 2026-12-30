@@ -72,16 +72,40 @@ fn view_public_key(key: u64) -> Vec<u8> {
     bytes_call(|out| unsafe { curvy_mlkem1024_view_key_view_public_key(key, out) }).unwrap()
 }
 
+/// `[amount, tokenId, noteSecretHex]` of a 52-byte opened output, or nothing.
+fn opened(output: &[u8]) -> Vec<String> {
+    if output.is_empty() {
+        return Vec::new();
+    }
+    assert_eq!(output.len(), 52);
+    let mut token_id = 0;
+    let amount = string_call(|out| unsafe {
+        curvy_mlkem1024_decode_opened_output(output.as_ptr(), output.len(), out, &mut token_id)
+    })
+    .unwrap();
+    vec![amount, token_id.to_string(), hex(&output[20..])]
+}
+
+/// `[paymentSecretHex, amount, tokenId, noteSecretHex]` of a scanned payment, or
+/// nothing.
+fn payment(found: &[u8]) -> Vec<String> {
+    if found.is_empty() {
+        return Vec::new();
+    }
+    assert_eq!(found.len(), 84);
+    [vec![hex(&found[..32])], opened(&found[32..])].concat()
+}
+
 fn scan(key: u64, announcement: &[u8]) -> Vec<String> {
-    strings_call(|out| unsafe {
+    let found = bytes_call(|out| unsafe {
         curvy_mlkem1024_view_key_scan_announcement(
             key,
             announcement.as_ptr(),
             announcement.len(),
             out,
         )
-    })
-    .unwrap()
+    });
+    payment(&found.unwrap())
 }
 
 fn scan_portal(key: u64, record: &[u8]) -> Vec<u8> {
@@ -91,14 +115,41 @@ fn scan_portal(key: u64, record: &[u8]) -> Vec<u8> {
     .unwrap()
 }
 
-fn challenge(public_key: &[u8], context: &[u8]) -> (CurvyStatus, Vec<u8>, Vec<u8>) {
+/// The arguments of a challenge context.
+#[derive(Clone, Copy)]
+struct Context<'a> {
+    service: &'a str,
+    action: &'a str,
+    id: &'a str,
+    expires_at: u64,
+    parameters: &'a [&'a [u8]],
+}
+
+const CONTEXT: Context<'static> = Context {
+    service: "curvy.example",
+    action: "login",
+    id: "7c1f",
+    expires_at: 1_900_000_000,
+    parameters: &[b"record", b""],
+};
+
+fn challenge(public_key: &[u8], context: Context<'_>) -> (CurvyStatus, Vec<u8>, Vec<u8>) {
     let (mut sent, mut answer) = (empty(), empty());
+    let (service, action, id) = (c(context.service), c(context.action), c(context.id));
+    let data = context.parameters.concat();
+    let lengths: Vec<usize> = context.parameters.iter().map(|p| p.len()).collect();
     let status = unsafe {
         curvy_mlkem1024_account_challenge(
             public_key.as_ptr(),
             public_key.len(),
-            context.as_ptr(),
-            context.len(),
+            service.as_ptr(),
+            action.as_ptr(),
+            id.as_ptr(),
+            context.expires_at,
+            data.as_ptr(),
+            data.len(),
+            lengths.as_ptr(),
+            lengths.len(),
             &mut sent,
             &mut answer,
         )
@@ -110,14 +161,23 @@ fn challenge(public_key: &[u8], context: &[u8]) -> (CurvyStatus, Vec<u8>, Vec<u8
     (status, take(sent), take(answer))
 }
 
-fn answer(key: u64, sent: &[u8], context: &[u8]) -> Result<Vec<u8>, Refusal> {
+fn answer(key: u64, sent: &[u8], context: Context<'_>) -> Result<Vec<u8>, Refusal> {
+    let (service, action, id) = (c(context.service), c(context.action), c(context.id));
+    let data = context.parameters.concat();
+    let lengths: Vec<usize> = context.parameters.iter().map(|p| p.len()).collect();
     bytes_call(|out| unsafe {
         curvy_mlkem1024_view_key_answer_account_challenge(
             key,
             sent.as_ptr(),
             sent.len(),
-            context.as_ptr(),
-            context.len(),
+            service.as_ptr(),
+            action.as_ptr(),
+            id.as_ptr(),
+            context.expires_at,
+            data.as_ptr(),
+            data.len(),
+            lengths.as_ptr(),
+            lengths.len(),
             out,
         )
     })
@@ -171,7 +231,7 @@ fn seal(
 }
 
 fn open(records: u64, slot: u32, record: &[u8], note_id: &[u8]) -> Result<Vec<String>, Refusal> {
-    strings_call(|out| unsafe {
+    let found = bytes_call(|out| unsafe {
         curvy_mlkem1024_short_records_open(
             records,
             slot,
@@ -181,7 +241,8 @@ fn open(records: u64, slot: u32, record: &[u8], note_id: &[u8]) -> Result<Vec<St
             note_id.len(),
             out,
         )
-    })
+    });
+    Ok(opened(&found?))
 }
 
 fn empty() -> CurvyBytes {
@@ -530,7 +591,7 @@ fn payments_and_portal_records_round_trip() {
     let page = [announcement.clone(), vec![1, 2, 3], announcement];
     let data = page.concat();
     let scan_page = |lengths: &[usize]| {
-        strings_call(|out| unsafe {
+        let rows = bytes_call(|out| unsafe {
             curvy_mlkem1024_view_key_scan_announcements(
                 key,
                 data.as_ptr(),
@@ -539,7 +600,18 @@ fn payments_and_portal_records_round_trip() {
                 lengths.len(),
                 out,
             )
-        })
+        })?;
+        let (rows, []) = rows.as_chunks::<88>() else {
+            panic!("an incomplete row");
+        };
+        Ok::<_, Refusal>(
+            rows.iter()
+                .flat_map(|row| {
+                    let index = u32::from_be_bytes(row[..4].try_into().unwrap());
+                    [vec![index.to_string()], payment(&row[4..])].concat()
+                })
+                .collect::<Vec<String>>(),
+        )
     };
     let found = scan_page(&[1592, 3, 1592]).unwrap();
     assert_eq!((found[0].as_str(), found[5].as_str()), ("0", "2"));
@@ -561,7 +633,7 @@ fn payments_and_portal_records_round_trip() {
     let (record, blinding) = (take(record), take(blinding));
     assert_eq!(scan_portal(key, &record), blinding);
     let scan_records = |data: &[u8], lengths: &[usize]| {
-        strings_call(|out| unsafe {
+        let rows = bytes_call(|out| unsafe {
             curvy_mlkem1024_view_key_scan_portal_records(
                 key,
                 data.as_ptr(),
@@ -570,7 +642,18 @@ fn payments_and_portal_records_round_trip() {
                 lengths.len(),
                 out,
             )
-        })
+        })?;
+        let (rows, []) = rows.as_chunks::<36>() else {
+            panic!("an incomplete row");
+        };
+        Ok::<_, Refusal>(
+            rows.iter()
+                .flat_map(|row| {
+                    let index = u32::from_be_bytes(row[..4].try_into().unwrap());
+                    [index.to_string(), hex(&row[4..])]
+                })
+                .collect::<Vec<String>>(),
+        )
     };
     // Records of another length are passed over, and the real one is found after them.
     let page = [&[7; 788][..], &[7; 788], &record].concat();
@@ -655,90 +738,109 @@ fn account_challenges_are_answered_by_their_view_key_only() {
     let key = view_key(&[5; 64]);
     let other = view_key(&[6; 64]);
     let public_key = view_public_key(key);
-    let context: &[u8] = b"service|login|record|id|expiry";
 
-    let (status, sent, expected) = challenge(&public_key, context);
+    let (status, sent, expected) = challenge(&public_key, CONTEXT);
     assert_eq!(status, OK);
     assert_eq!((sent.len(), expected.len()), (1568, 32));
-    assert_eq!(answer(key, &sent, context).unwrap(), expected);
-    assert_ne!(answer(other, &sent, context).unwrap(), expected);
-    assert_ne!(answer(key, &sent, &context[1..]).unwrap(), expected);
-    let (status, sent_empty, expected_empty) = challenge(&public_key, &[]);
+    assert_eq!(answer(key, &sent, CONTEXT).unwrap(), expected);
+    assert_ne!(answer(other, &sent, CONTEXT).unwrap(), expected);
+    for changed in [
+        Context {
+            service: "curvy.example.evil",
+            ..CONTEXT
+        },
+        Context {
+            action: "rename",
+            ..CONTEXT
+        },
+        Context {
+            id: "7c1e",
+            ..CONTEXT
+        },
+        Context {
+            expires_at: 1,
+            ..CONTEXT
+        },
+        Context {
+            parameters: &[b"recor", b"d"],
+            ..CONTEXT
+        },
+    ] {
+        assert_ne!(answer(key, &sent, changed).unwrap(), expected);
+    }
+    let none = Context {
+        parameters: &[],
+        ..CONTEXT
+    };
+    let (status, sent_none, expected_none) = challenge(&public_key, none);
     assert_eq!(status, OK);
-    assert_eq!(answer(key, &sent_empty, &[]).unwrap(), expected_empty);
+    assert_eq!(answer(key, &sent_none, none).unwrap(), expected_none);
+
+    let verify = |expected: &[u8], answer: &[u8]| {
+        flag_call(|out| unsafe {
+            curvy_mlkem1024_verify_account_answer(
+                expected.as_ptr(),
+                expected.len(),
+                answer.as_ptr(),
+                answer.len(),
+                out,
+            )
+        })
+    };
+    assert!(verify(&expected, &expected).unwrap());
+    assert!(!verify(&expected, &expected_none).unwrap());
+    assert!(!verify(&expected, &expected[..31]).unwrap());
+    assert_refused(verify(&expected[..31], &expected), INVALID);
 
     for bad in [&public_key[..1567], &[0xff; 1568][..]] {
-        assert_eq!(challenge(bad, context), (INVALID, vec![], vec![]));
+        assert_eq!(challenge(bad, CONTEXT), (INVALID, vec![], vec![]));
+    }
+    for empty_name in [
+        Context {
+            service: "",
+            ..CONTEXT
+        },
+        Context {
+            action: "",
+            ..CONTEXT
+        },
+        Context { id: "", ..CONTEXT },
+    ] {
+        assert_eq!(challenge(&public_key, empty_name).0, INVALID);
+        assert_refused(answer(key, &sent, empty_name), INVALID);
     }
     for len in [0, 1567, 1569] {
-        assert_refused(answer(key, &vec![0; len], context), INVALID);
+        assert_refused(answer(key, &vec![0; len], CONTEXT), INVALID);
     }
-    let (mut out, mut unused) = (empty(), empty());
-    unsafe {
-        for (challenge_out, answer_out) in [
-            (&mut out as *mut CurvyBytes, ptr::null_mut()),
-            (ptr::null_mut(), &mut unused as *mut CurvyBytes),
-        ] {
-            assert_eq!(
-                curvy_mlkem1024_account_challenge(
-                    public_key.as_ptr(),
-                    public_key.len(),
-                    context.as_ptr(),
-                    context.len(),
-                    challenge_out,
-                    answer_out,
-                ),
-                INVALID
-            );
-        }
-        assert_eq!(
-            curvy_mlkem1024_account_challenge(
-                public_key.as_ptr(),
-                public_key.len(),
-                ptr::null(),
-                1,
-                &mut out,
-                &mut unused,
-            ),
-            INVALID
-        );
-        assert_eq!(
-            curvy_mlkem1024_view_key_answer_account_challenge(
-                key,
-                sent.as_ptr(),
-                sent.len(),
-                ptr::null(),
-                1,
-                &mut out,
-            ),
-            INVALID
-        );
-        assert_eq!(
-            curvy_mlkem1024_view_key_answer_account_challenge(
-                key,
-                ptr::null(),
-                1568,
-                context.as_ptr(),
-                context.len(),
-                &mut out,
-            ),
-            INVALID
-        );
-        assert_eq!(
-            curvy_mlkem1024_view_key_answer_account_challenge(
-                key,
-                sent.as_ptr(),
-                sent.len(),
-                context.as_ptr(),
-                context.len(),
-                ptr::null_mut(),
-            ),
-            INVALID
-        );
-    }
-    assert!(out.ptr.is_null() && unused.ptr.is_null());
 
     assert_eq!(curvy_mlkem1024_view_key_free(key), OK);
-    assert_refused(answer(key, &sent, context), BAD_HANDLE);
+    assert_refused(answer(key, &sent, CONTEXT), BAD_HANDLE);
     assert_eq!(curvy_mlkem1024_view_key_free(other), OK);
+}
+
+#[test]
+fn page_counts_and_pointers_that_no_buffer_has_are_refused() {
+    let key = view_key(&[5; 64]);
+    let data = [0_u8; 8];
+    let length = 8_usize;
+    for (lengths, count) in [
+        (&length as *const usize, usize::MAX),
+        (&length as *const usize, isize::MAX as usize / 8 + 1),
+        ((usize::MAX - 7) as *const usize, 2),
+        (ptr::null(), 1),
+    ] {
+        let found = bytes_call(|out| unsafe {
+            curvy_mlkem1024_view_key_scan_portal_records(
+                key,
+                data.as_ptr(),
+                data.len(),
+                lengths,
+                count,
+                out,
+            )
+        });
+        let message = assert_refused(found, INVALID);
+        assert!(!message.contains("record lengths"), "{message}");
+    }
+    assert_eq!(curvy_mlkem1024_view_key_free(key), OK);
 }

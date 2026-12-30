@@ -2,11 +2,67 @@
 
 `curvy-ffi` exposes the same synchronous crypto, note, stealth, and stateful
 Merkle-tree boundary as `curvy-wasm`, plus the witness and prover handles native
-hosts need. It is the binding for mobile and embedded hosts.
+hosts need. It is the binding for mobile and embedded hosts. The API is declared
+in `include/curvy.h` (C11 and C++11 or later).
 
 Every BN254 function `curvy_*` except `curvy_ephemeral_pub_key` and
 `curvy_ephemeral_pub_key_bytes` has a BLS12-381 counterpart `curvy_bls12_381_*`.
 The BN254 functions are deprecated.
+
+## Build and link
+
+The crate builds a static and a shared library named `curvy_ffi`. Run from the
+workspace root; the libraries are written to `target/<target>/release/`
+(`target/release/` without `--target`).
+
+| Host | Command | Files |
+|---|---|---|
+| macOS | `cargo build --release -p curvy-ffi` | `libcurvy_ffi.a`, `libcurvy_ffi.dylib` |
+| Linux | `cargo build --release -p curvy-ffi` | `libcurvy_ffi.a`, `libcurvy_ffi.so` |
+| iOS | `cargo build --release -p curvy-ffi --target aarch64-apple-ios` (simulator: `aarch64-apple-ios-sim`, `x86_64-apple-ios`) | `libcurvy_ffi.a` |
+| Android | `cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -t x86 -o jniLibs build --release -p curvy-ffi` | `jniLibs/<abi>/libcurvy_ffi.so` |
+
+A target is installed with `rustup target add <target>`. Android needs the NDK
+and [`cargo-ndk`](https://github.com/bbqsrc/cargo-ndk); set `ANDROID_NDK_HOME`
+to the NDK directory. `--no-default-features` leaves the BN254 functions out of
+the library.
+
+Link a C program and run it (macOS; on Linux set `LD_LIBRARY_PATH` instead):
+
+```sh
+cargo build --release -p curvy-ffi
+cc -std=c11 -Ibindings/ffi/include bindings/ffi/examples/v4_payment.c \
+  -Ltarget/release -lcurvy_ffi -o v4_payment
+DYLD_LIBRARY_PATH=target/release ./v4_payment
+```
+
+Naming the archive (`target/release/libcurvy_ffi.a`) in place of
+`-Ltarget/release -lcurvy_ffi` links it statically. `cargo rustc --release -p curvy-ffi
+--lib -- --print native-static-libs` lists the system libraries a static link
+needs on a platform.
+
+For Swift, put `curvy.h` and this `module.modulemap` in one directory:
+
+```
+module CurvyFFI {
+  header "curvy.h"
+  export *
+}
+```
+
+Then package the device and simulator archives:
+
+```sh
+lipo -create target/aarch64-apple-ios-sim/release/libcurvy_ffi.a \
+  target/x86_64-apple-ios/release/libcurvy_ffi.a -output libcurvy_ffi-sim.a
+xcodebuild -create-xcframework \
+  -library target/aarch64-apple-ios/release/libcurvy_ffi.a -headers headers \
+  -library libcurvy_ffi-sim.a -headers headers -output CurvyFFI.xcframework
+```
+
+[`examples/v4_payment.c`](examples/v4_payment.c) is a whole v4 payment: two
+accounts, an address record, a notes tree, a spend with change, what is posted,
+the payee's scan and one-time receipt. It needs no proving key.
 
 ## BLS12-381
 
@@ -80,7 +136,7 @@ Shared by both curves, and not deprecated: `curvy_version`, `curvy_init`,
 `curvy_sha256_bigint`, `curvy_is_valid_secp256k1_point`,
 `curvy_notes_tree_depth`, `curvy_notes_tree_version`,
 `curvy_notes_shard_height`, `curvy_notes_shard_size`, `curvy_last_error`,
-`curvy_string_free` and `curvy_bytes_free`, and the `curvy_account_secret_*` and
+`curvy_last_error_code`, `curvy_last_error_value`, `curvy_string_free` and `curvy_bytes_free`, and the `curvy_account_secret_*` and
 `curvy_mlkem1024_*` functions, which hold no field element.
 
 Moving to BLS12-381 changes the values, not only the names: hashes, notes,
@@ -99,48 +155,81 @@ scripts/build.sh wasm-nodejs --bls12-381 && scripts/check.sh ffi
 ## Values and memory
 
 - Scalar values use decimal strings. Bulk tree values use concatenated canonical
-  32-byte big-endian field elements.
-- Release Rust-owned strings and byte buffers with `curvy_string_free` and
-  `curvy_bytes_free`. Both clear the memory they free. Caller-owned input
-  buffers remain the caller's responsibility.
+  32-byte big-endian field elements. `curvy_bls12_381_field_to_bytes` and
+  `curvy_bls12_381_field_from_bytes` convert a note id, nullifier, owner hash or
+  `pkHash` between the two forms.
+- Release strings and byte buffers with `curvy_string_free` and
+  `curvy_bytes_free`, each once. Both clear the memory they free. Input buffers
+  remain the caller's.
+- Every call that returns `CurvyStatus` first writes `NULL`, `{NULL, 0}` or 0 to
+  each non-null output, so the outputs of a failed call may be passed to the free
+  functions. An empty byte output has `ptr == NULL`. A null output pointer is
+  `InvalidArgument`.
+- Outputs may be unaligned. They must not overlap each other or the inputs.
+  Input lengths above `isize::MAX` or whose address range wraps are refused. C
+  string termination and the extent of every buffer are the host's obligations.
 - `curvy_witness_graph_calculate_packed` returns the complete assignment in the
-  same packed field format, without decimal formatting or JSON. The WASM
-  `WasmWitnessGraph.calculatePacked` method uses the identical layout.
+  packed field format, without decimal formatting or JSON. The WASM
+  `WasmWitnessGraph.calculatePacked` method uses the identical layout. An
+  assignment is private.
 - BN254 field strings are limited to 4096 characters; raw integers must fit 256
   bits and 78 decimal digits. BLS12-381 decimals are canonical and below `r`.
-- Output pointers may refer to unaligned storage, but must describe valid
-  writable memory of the declared size. Input byte lengths above `isize::MAX` or
-  whose address range wraps are rejected. C string termination, allocation
-  extent, and output allocation lifetime remain host obligations.
+  Calldata words JSON is limited to 1 MiB.
 - `curvy_bls12_381_new_meta`, `curvy_bls12_381_get_meta` (`[k, v, K, V]`) and
   `curvy_bls12_381_scan` return private keys, as do the BN254 `curvy_new_meta`,
   `curvy_get_meta` and `curvy_scan`. Do not log these outputs.
 - `curvy_version` returns the compiled workspace version.
 
+## Proofs
+
+`curvy_bls12_381_prover_prove` and `curvy_bls12_381_resident_prover_prove` (and
+their BN254 forms) return `{"proof":{…},"publicSignals":[…]}`.
+`curvy_bls12_381_proof_points` and `curvy_bls12_381_spend_proof_bytes` take the
+object under `proof`, serialized on its own.
+
 ## Errors
 
-Every fallible call returns `CurvyStatus`; `curvy_last_error()` holds the calling
-thread's latest message. Panics are caught before they cross the ABI.
+Every fallible call returns `CurvyStatus`, which `curvy.h` marks
+`CURVY_MUST_USE`. Panics are caught before they cross the ABI.
 
 | Status | Meaning |
 |---|---|
-| `InvalidArgument` | A null or non-UTF-8 pointer, a null output pointer, or a malformed value: decimal, hex key, point, JSON string array, key length, or packed field encoding |
+| `InvalidArgument` | A null or non-UTF-8 pointer, a null output pointer, or a malformed value: decimal, hex key, point, JSON string array, length, note secret of more than 254 bits, amount out of range, or packed field encoding |
 | `InvalidHandle` | An unknown, already freed, or wrong-type handle, including from `*_free` |
-| `Error` | A well-formed argument the core rejected (full tree, unknown leaf, artifact, snapshot, or witness-input validation) or an internal failure such as unavailable randomness |
+| `Error` | A well-formed argument that breaks a rule (spend rule, notes tree, unknown blob version, failed unwrap, artifact, snapshot or witness input) or an internal failure such as unavailable randomness |
 | `Panic` | A caught Rust panic; the message holds only its source location |
 
-- Malformed scalar crypto inputs return `InvalidArgument` before reaching
-  arithmetic or the panic hook. Error messages do not repeat input contents.
-- Each fallible call invalidates the previous `curvy_last_error` pointer; copy
-  an error before the next call. Successful calls clear it, and rejected calls
-  replace it, including a null output pointer rejected before any work.
+`curvy_last_error()` returns the message, `curvy_last_error_code()` the reason
+and `curvy_last_error_value()` its number, all of the calling thread. Branch on
+the code, not on the message.
+
+| `CurvyErrorCode_` | Meaning (value) |
+|---|---|
+| `None` | the last call succeeded |
+| `InvalidArgument`, `UnknownHandle`, `Other` | any other refusal of that kind |
+| `WordCount` / `UnknownWord` / `Checksum` | recovery phrase (word count / 1-based word position) |
+| `ZeroSecret` | all-zero secret or PRF output |
+| `OtherAccount` | the passkey opens another account than the expected one |
+| `UnknownVersion` | a passkey blob or address record of a newer format (version) |
+| `UnwrapFailed` | the passkey does not open the blob, or the blob is damaged |
+| `Randomness` | the system generator failed |
+| `InvalidViewPublicKey`, `InvalidPkHash`, `InvalidLength` | address record or view public key (length for `InvalidLength`) |
+| `NoInputs`, `TooManyInputs`, `RepeatedInput`, `NoteNotUnderRoot`, `FeeSlot`, `RepeatedOwnerHash`, `NoOwner`, `Unbalanced`, `FeeNoteMismatch`, `WithdrawalHasOutputs`, `OutOfRange` | spend rule |
+| `RecordMismatch` | a slot has no record of its note (slot) |
+| `MissingBlock` / `WrongBlock` | notes tree block not held / not the block of this tree (block) |
+| `UnknownCount`, `UnknownLeaf`, `ZeroNoteId`, `UnfinishedBlock`, `Full` | notes tree |
+| `NotPosted`, `RepeatedNote` | received note |
+
+- Error messages do not repeat input contents.
+- The next call that returns `CurvyStatus`, successful or not, replaces the
+  message and the code; copy them first.
 - The first guarded call installs a panic hook that records only the source
   location for panics inside C API calls and passes other panics to the previous
   hook. A host that later replaces the process hook must keep that redaction.
 - Calls, including `*_free`, are safe from thread-local destructors (C++
   `thread_local` objects, Swift or Kotlin teardown). Once the library's
   per-thread error slot is destroyed, statuses are still returned but no message
-  is recorded and `curvy_last_error()` returns null on that thread.
+  is recorded: `curvy_last_error()` returns null and the code is `None`.
 
 ## Handles
 
@@ -208,26 +297,44 @@ inputs and write a handle; `curvy_account_secret_free` erases the secret.
 
 | Constructor | Input |
 |---|---|
-| `curvy_account_secret_from_passkey_prf` | 32-byte WebAuthn `prf` output for `curvy_account_secret_prf_input_derive` |
+| `curvy_account_secret_from_passkey_prf` | 32-byte WebAuthn `prf` output for `curvy_account_secret_prf_input_derive`, and an optional 32-byte expected check id (`NULL` and 0 for none) |
 | `curvy_account_secret_generate` | none; also writes the generator label (`getrandom/<os>`) |
 | `curvy_account_secret_from_host_random` | 32 bytes from the host's generator and a label naming it |
-| `curvy_account_secret_from_phrase` | 24-word recovery phrase; an optional `CurvyPhraseError` receives the reason for a rejection |
-| `curvy_account_secret_unwrap_with_passkey` | 32-byte `prf` output for `curvy_account_secret_prf_input_wrap` and a 73-byte blob; `Error` when the blob does not open |
+| `curvy_account_secret_from_phrase` | 24-word recovery phrase |
+| `curvy_account_secret_unwrap_with_passkey` | 32-byte `prf` output for `curvy_account_secret_prf_input_wrap` and a blob of any length; the version is checked before the length |
 | `curvy_account_secret_from_device_copy` | 32 bytes from `curvy_account_secret_export_for_device_copy` |
 
+- Every passkey opens some account. Store
+  `curvy_account_secret_account_check_id` when the account is created and pass it
+  to `_from_passkey_prf` at each sign-in; another passkey is then `Error` with
+  `OtherAccount`. The `prf` output comes from
+  `navigator.credentials.get({publicKey: {..., extensions: {prf: {eval: {first: input}}}}})`
+  or the platform's equivalent. Losing the passkey loses the account unless the
+  user has the phrase or a wrapped blob of another passkey.
 - `curvy_account_secret_phrase` returns the phrase (free with `curvy_string_free`).
   `curvy_account_secret_wrap_for_passkey`, `curvy_account_secret_account_check_id`
-  and `curvy_account_secret_export_for_device_copy` return `CurvyBytes` (free with
-  `curvy_bytes_free`); both frees erase the output.
-- `CurvyPhraseError.value` is the word count for `WordCount` and the 1-based
-  word position for `UnknownWord`.
+  and `curvy_account_secret_export_for_device_copy` return `CurvyBytes`.
 - `curvy_account_secret_export_for_device_copy` returns the secret bytes;
   erase every copy after use.
 - `curvy_account_secret_mlkem1024_view_key_seed` returns the 64-byte ML-KEM-1024
   seed `d ‖ z` (FIPS 203) of the view key for a `uint32_t` key version. It is
-  secret; `curvy_bytes_free` erases it.
+  secret.
 - `curvy_account_secret_english_wordlist` and
   `curvy_account_secret_english_words_by_prefix` return JSON string arrays.
+
+## Opened outputs
+
+A scan or an opened short record writes an opened output of 52 bytes:
+
+| Bytes | Field |
+|---|---|
+| 0..16 | amount, big-endian |
+| 16..20 | token id, big-endian |
+| 20..52 | note secret |
+
+`curvy_mlkem1024_decode_opened_output` returns the amount as a decimal string and
+the token id. An opened output is a candidate: it is a note only when its note id
+is the one posted on chain.
 
 ## ML-KEM-1024 view key handles
 
@@ -237,36 +344,43 @@ inputs and write a handle; `curvy_account_secret_free` erases the secret.
 `uint32_t` key version) write a handle; `curvy_mlkem1024_view_key_free` erases
 the key.
 
-| Function | Output |
+| Function | Output (`CurvyBytes` unless stated) |
 |---|---|
-| `curvy_mlkem1024_view_key_view_public_key` / `_view_public_key_hash` | `CurvyBytes`: 1568-byte key / 32-byte SHA3-256 |
-| `curvy_mlkem1024_view_key_scan_announcement` | JSON `[paymentSecretHex, amount, tokenId, noteSecretHex]`, `[]` when not addressed |
-| `curvy_mlkem1024_view_key_scan_announcements` | JSON `[index, paymentSecretHex, amount, tokenId, noteSecretHex, …]`, five entries per match |
-| `curvy_mlkem1024_view_key_scan_portal_record` | `CurvyBytes`: 32-byte portal owner blinding, or empty |
-| `curvy_mlkem1024_view_key_scan_portal_records` | JSON `[index, portalOwnerBlindingHex, …]` per match; takes the length of each record, as `_scan_announcements` does |
-| `curvy_mlkem1024_view_key_answer_account_challenge` | `CurvyBytes`: 32-byte answer to a 1568-byte account challenge and a context |
+| `curvy_mlkem1024_view_key_view_public_key` / `_view_public_key_hash` | 1568-byte key / 32-byte SHA3-256 |
+| `curvy_mlkem1024_view_key_scan_announcement` | payment secret (32) ‖ opened output (52), empty when not addressed |
+| `curvy_mlkem1024_view_key_scan_announcements` | one 88-byte row per match: index (4, big-endian) ‖ payment secret ‖ opened output |
+| `curvy_mlkem1024_view_key_scan_portal_record` | 32-byte portal owner blinding, or empty |
+| `curvy_mlkem1024_view_key_scan_portal_records` | one 36-byte row per match: index (4, big-endian) ‖ blinding |
+| `curvy_mlkem1024_view_key_answer_account_challenge` | 32-byte answer to a 1568-byte account challenge and a context |
 | `curvy_mlkem1024_view_key_set_scan_mode` / `_scan_mode` | sets / writes the scan mode, a `uint32_t`: 0 conformant, 1 fast |
 | `curvy_mlkem1024_view_key_self_records` | short records handle of the account's own notes in a spend |
-| `curvy_mlkem1024_view_key_self_record_tags` | `CurvyBytes`: the tags of the self records of many spends, 32 bytes for each 32-byte nullifier |
-| `curvy_mlkem1024_send_payment` | `CurvyBytes`: 1592-byte announcement, 32-byte note secret and 32-byte payment secret |
-| `curvy_mlkem1024_send_portal_record` | `CurvyBytes`: 1576-byte portal record and 32-byte portal owner blinding |
-| `curvy_mlkem1024_view_public_key_hash` | `CurvyBytes`: SHA3-256 of a checked view public key |
-| `curvy_mlkem1024_account_challenge` | `CurvyBytes`: 1568-byte account challenge and its 32-byte expected answer |
+| `curvy_mlkem1024_view_key_self_record_tags` | the tags of the self records of many spends, 32 bytes for each 32-byte nullifier |
+| `curvy_mlkem1024_send_payment` | 1592-byte announcement, 32-byte note secret and 32-byte payment secret |
+| `curvy_mlkem1024_send_portal_record` | 1576-byte portal record and 32-byte portal owner blinding |
+| `curvy_mlkem1024_view_public_key_hash` | SHA3-256 of a checked view public key |
+| `curvy_mlkem1024_account_challenge` | 1568-byte account challenge and its 32-byte expected answer |
+| `curvy_mlkem1024_verify_account_answer` | `int`: `1` when the answer is the expected one, compared in constant time |
 
-- JSON outputs are flat string arrays (free with `curvy_string_free`); amounts
-  are decimal strings. `curvy_bytes_free` erases `CurvyBytes`.
-- `curvy_mlkem1024_view_key_scan_announcements` takes the page's announcements
-  laid end to end and their lengths. A record of another length is passed over
-  without an error.
-- An amount is a decimal string from 1 to 2^96 - 1.
-- An account challenge proves possession of the view key, not of the spend key.
-  Put the service, the action, its parameters and the challenge's id and expiry
-  in the context. Accept each challenge once and compare answers in constant time.
-- A scan result is a candidate: recompute the note id and compare it with the
-  note id on chain. Scan on the user's own device.
+- The page scans take the records laid end to end, their total length, and an
+  array of record lengths with its count. A record of another length is passed
+  over.
+- An amount is from 1 to 2^96 - 1.
 - Mode 1, fast, decapsulates only announcements whose scan tag matches after
   K-PKE.Decrypt and `G`; mode 0, conformant and the starting mode, decapsulates
   every one (FIPS 203). Fast mode is not a FIPS 203 algorithm.
+- Scan on the user's own device.
+
+### Account challenges
+
+An answer proves possession of the view key, not of the spend key. Both calls
+take the context as `service`, `action`, `id` (non-empty strings), `expires_at`
+(Unix seconds) and the action's parameters, laid end to end with their lengths.
+
+- Answering side: build the context from what the user approves. Name the service
+  yourself and take only `id` and `expires_at` from the verifier; a context taken
+  whole from the sender lets it log in as this account somewhere else.
+- Verifying side: keep the expected answer secret, accept each challenge once and
+  before it expires, and compare with `curvy_mlkem1024_verify_account_answer`.
 
 ## ML-KEM-1024 short record handles
 
@@ -274,20 +388,18 @@ the key.
 24-byte records of one spend for a recipient that already shares a key with the
 payer. `curvy_mlkem1024_short_records_free` erases the key.
 
-| Function | Output |
+| Function | Output (`CurvyBytes` unless stated) |
 |---|---|
 | `curvy_mlkem1024_short_records_linked` | handle for notes to whoever opens the announcement in slot 3, from its payment secret |
 | `curvy_mlkem1024_short_records_session` | handle for a session's cycle, from 2; the payer uses each cycle once |
-| `curvy_mlkem1024_session_key` | `CurvyBytes`: the 32-byte session key of a payment secret, for storage |
-| `curvy_mlkem1024_short_records_note_secret` | `CurvyBytes`: the 32-byte note secret of a slot, 0 to 3 |
-| `curvy_mlkem1024_short_records_seal` | `CurvyBytes`: the 24-byte record of a slot |
-| `curvy_mlkem1024_short_records_open` | JSON `[amount, tokenId, noteSecretHex]`, `[]` when the tag is not that slot's |
-| `curvy_mlkem1024_short_records_tags` | `CurvyBytes`: the four 8-byte tags, concatenated |
+| `curvy_mlkem1024_session_key` | the 32-byte session key of a payment secret, for storage |
+| `curvy_mlkem1024_short_records_note_secret` | the 32-byte note secret of a slot, 0 to 3 |
+| `curvy_mlkem1024_short_records_seal` | the 24-byte record of a slot |
+| `curvy_mlkem1024_short_records_open` | the 52-byte opened output, empty when the tag is not that slot's |
+| `curvy_mlkem1024_short_records_tags` | the four 8-byte tags, concatenated |
 
 - To make a record: take the slot's note secret, compute the note id, then seal.
 - The pool is a 20-byte address; nullifiers and note ids are 32 big-endian bytes.
-- Opened outputs are candidates: recompute the note id and compare it with the
-  note id on chain.
 
 ## Notes tree
 
@@ -303,11 +415,15 @@ concatenated; `curvy_bls12_381_notes_mmr_free` frees a handle.
 | `curvy_bls12_381_notes_mmr_root_at` | `CurvyBytes`: the root when the tree had that many notes |
 | `curvy_bls12_381_notes_mmr_path` | `CurvyBytes`: the path of a note to that root, for a spend proof |
 | `curvy_bls12_381_notes_mmr_block_roots` | `CurvyBytes`: the root of every full block, for storage |
-| `curvy_bls12_381_notes_mmr_note_ids` / `_add_block` / `_drop_block` / `_held_blocks` | reads / adds / drops / lists the blocks whose note ids are held |
+| `curvy_bls12_381_notes_mmr_note_ids` / `_add_block` / `_held_blocks` | reads / adds / lists the blocks whose note ids are held |
+| `curvy_bls12_381_notes_mmr_drop_block` | `int`: `1` when the tree held the block it dropped |
 | `curvy_bls12_381_note_path_root` | `CurvyBytes`: the root a path climbs to |
 
 - A path needs the note ids of the note's own block and of the block the note count
-  ends in. A block that fills stays held until it is dropped.
+  ends in. A block that fills stays held until it is dropped. A missing block is
+  `MissingBlock` with its number: load it with `_add_block` and repeat the call.
+- `_note_ids` of a block that is not held is `Error` with `MissingBlock`; a held
+  block without notes is empty.
 - After `_from_blocks`, compare the root with one the pool holds. Trust a path only
   when it climbs to one.
 - A malformed input returns `InvalidArgument`; an operation the tree refuses returns
@@ -317,12 +433,31 @@ concatenated; `curvy_bls12_381_notes_mmr_free` frees a handle.
 
 | Function | Output |
 |---|---|
-| `curvy_bls12_381_encode_address_record` | `CurvyBytes`: the 1606-byte record an account publishes to be paid |
+| `curvy_bls12_381_account_address_record` | `CurvyBytes`: the 1606-byte record of an account at a key version |
+| `curvy_bls12_381_encode_address_record` | `CurvyBytes`: the record of a `pkHash` and view public key |
 | `curvy_bls12_381_decode_address_record` | JSON `[features, keyVersion, pkHash, viewPublicKeyHex, code]`; `code` is what two people compare |
 | `curvy_bls12_381_delivery_word` | decimal `keccak256(record) mod r`, `0` for an empty record |
 
 Another version or length, a `pkHash` that is 0 or not canonical, and an invalid
-view public key return `InvalidArgument`. A payer ignores features it does not know.
+view public key are refused, each with its code. A payer ignores features it does
+not know.
+
+## Received notes
+
+`curvy_bls12_381_received_notes_*` holds the note ids an account has counted, so
+that a note is received once.
+
+| Function | Output |
+|---|---|
+| `curvy_bls12_381_received_notes_new` | handle for a decimal `pkHash` and the stored note ids, packed; `NULL` and 0 for none |
+| `curvy_bls12_381_received_notes_receive` | `CurvyBytes`: the owner hash of the note of an opened output, given the note id posted for its slot |
+| `curvy_bls12_381_received_notes_forget` | `int`: `1` when the id was counted and is removed |
+| `curvy_bls12_381_received_notes_note_ids` | `CurvyBytes`: the counted ids, to store |
+| `curvy_bls12_381_received_notes_free` | frees the handle |
+
+`_receive` returns `Error` with `NotPosted` when the output does not make the
+posted id and `RepeatedNote` when that id was counted already. Take the posted id
+from `curvy_bls12_381_decode_effects` or the pool's events.
 
 ## Hash note ownership
 
@@ -346,13 +481,11 @@ view public key return `InvalidArgument`. A payer ignores features it does not k
   the salt `curvy/account/v1`.
 - `sharedSecret` is the 32-byte note secret of the note's delivery record, or a
   portal record's owner blinding: a big-endian value below 2^254.
-- An amount is a decimal from 1 to 2^96 - 1, a token id a 32-bit integer. Other
-  inputs are refused.
+- An amount is a decimal from 1 to 2^96 - 1, a token id a 32-bit integer.
 - Domain tags are `SHA-256(label) mod r` of `curvy.owner.spend.v1`,
   `curvy.owner.pk.v1`, `curvy.owner.nk.v1`, `curvy.note.owner.v1`,
   `curvy.note.id.v1`, `curvy.note.nullifier.v1` and `curvy.note.padding.v1`.
 - `nk` recognizes the account's spent notes and cannot spend.
-- A received output is a note only when its `noteId` equals the note id on chain.
 
 ## Spends
 
@@ -362,26 +495,33 @@ view public key return `InvalidArgument`. A payer ignores features it does not k
 
 | Function | Output |
 |---|---|
-| `curvy_bls12_381_spend_builder_new` | handle of a builder for a circuit with 2, 5 or 10 input slots |
+| `curvy_bls12_381_spend_builder_new` | handle of a builder for a chain id from 1, a circuit version from 1 to 65535 and 2, 5 or 10 input slots |
 | `curvy_bls12_381_spend_builder_add_input` | adds a note; the first goes into slot 0 |
 | `curvy_bls12_381_spend_builder_first_nullifier` / `_total` | `CurvyBytes`: slot 0's nullifier / the sum of the inputs, decimal |
-| `curvy_bls12_381_spend_builder_set_output` | `CurvyBytes`: the note id of the note in slot 0, 1 or 2 |
-| `curvy_bls12_381_spend_builder_protocol_fee` | the fee on the outputs set so far, decimal |
-| `curvy_bls12_381_spend_builder_set_fee_note` | sets the fee note of slot 3, needed exactly when the fee is not 0; its amount is what the record was made for and must equal the fee |
-| `curvy_bls12_381_spend_builder_set_record` | sets a slot's record: a 1592-byte announcement, or in slots 0 to 2 a 24-byte short record. Set it after the note: replacing a note drops its record |
+| `curvy_bls12_381_spend_builder_pay` | pays an amount to an address record in slot 0, 1 or 2: the note id and the payment secret |
+| `curvy_bls12_381_spend_builder_keep` | keeps change in slot 0, 1 or 2 for the account's view key: the note id |
+| `curvy_bls12_381_spend_builder_pay_fee` | the fee note of slot 3 at a fee rate, for the pool's fee address record: the fee, decimal |
+| `curvy_bls12_381_spend_builder_clear_output` / `_clear_fee_note` | empties a slot |
+| `curvy_bls12_381_spend_builder_set_output` | low level: the note id of a note from a `pkHash` and a note secret |
+| `curvy_bls12_381_spend_builder_set_record` | low level: a slot's record, a 1592-byte announcement, or in slots 0 to 2 a 24-byte short record. Set it after the note: replacing a note drops its record |
+| `curvy_bls12_381_spend_builder_protocol_fee` / `_set_fee_note` | low level: the fee on the outputs set so far / the fee note, whose amount must equal the fee |
 | `curvy_bls12_381_spend_builder_aggregation` / `_withdrawal` | handle of the spend |
 | `curvy_bls12_381_spend_circuit_input` | the circuit's input as JSON, for `curvy_bls12_381_resident_prover_*` |
 | `curvy_bls12_381_spend_nullifiers` / `_effects` / `_proof_bytes` | `CurvyBytes`: the arguments of the pool call |
 | `curvy_bls12_381_spend_id` / `_public_signals` | `CurvyBytes`: the spend id / `[commitment, y, x]` |
+| `curvy_bls12_381_decode_effects` | JSON object of the effects bytes |
+| `curvy_bls12_381_decode_records` | `CurvyBytes` of the four records laid end to end and their four lengths, 0 for an empty slot. Takes the proof bytes after the first 549 |
 | `curvy_bls12_381_portal_recovery_new` | handle of the recovery of all of one token from a portal |
 | `curvy_bls12_381_portal_recovery_circuit_input` / `_owner_hash` / `_public_signals` | as for a spend; the portal's owner hash, decimal |
 | `curvy_bls12_381_proof_points` | `CurvyBytes`: a proof's points for the EIP-2537 precompiles |
 
 - A malformed input returns `InvalidArgument`. A call that breaks a rule of the circuit
-  returns `Error`, names the rule in `curvy_last_error` and changes nothing.
-- The builder cannot tell whether a note will be found. Make each record for its note's
-  owner, secret, amount and token (a short record also for its note id), and self records
-  with this pool, chain and first nullifier. Take a payee's `pkHash` and view key from
-  one address record, and the fee rate, fee owner and fee view key from the pool.
+  returns `Error` with the rule's code and changes nothing.
+- `_pay`, `_keep` and `_pay_fee` make the note and its record together. With
+  `_set_output` and `_set_record` the builder cannot tell whether a note will be
+  found: make each record for its note's owner, secret, amount and token (a short
+  record also for its note id), and self records with this pool, chain and first
+  nullifier. Take a payee's `pkHash` and view key from one address record, and the
+  fee rate and fee address record from the pool.
 - The circuit input holds the spend key and the notes' secrets: keep it on the device,
   and never store it. `curvy_string_free` erases it.
