@@ -63,15 +63,6 @@ jobs:
         run: |
           cc -std=c11 -Wall -Wextra -Werror -pedantic -fsyntax-only -x c bindings/ffi/include/curvy.h
           c++ -std=c++17 -Wall -Wextra -Werror -pedantic -fsyntax-only -x c++ bindings/ffi/include/curvy.h
-      - name: Link a C and a C++ program against curvy.h and run it
-        run: |
-          cargo build --locked -p curvy-ffi
-          flags=(-Wall -Wextra -Werror -I bindings/ffi/include)
-          libraries=(target/debug/libcurvy_ffi.a -lpthread -ldl -lm)
-          cc -std=c11 -pedantic "${flags[@]}" scripts/lib/ffi-link.c "${libraries[@]}" -o "$RUNNER_TEMP/ffi-c"
-          c++ -std=c++17 "${flags[@]}" -x c++ scripts/lib/ffi-link.c -x none "${libraries[@]}" -o "$RUNNER_TEMP/ffi-cpp"
-          "$RUNNER_TEMP/ffi-c"
-          "$RUNNER_TEMP/ffi-cpp"
       # The parity check compares both curves with the WASM module.
       - run: scripts/build.sh wasm-nodejs --bls12-381
       - run: scripts/check.sh ffi
@@ -87,7 +78,10 @@ jobs:
       - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1
         with:
           toolchain: nightly-2026-08-15
-      - run: cargo +nightly-2026-08-15 test --locked -p curvy-ffi --target x86_64-unknown-linux-gnu --lib --tests
+      # The skipped tests link the library into programs built without AddressSanitizer.
+      - run: >-
+          cargo +nightly-2026-08-15 test --locked -p curvy-ffi --target x86_64-unknown-linux-gnu --lib --tests --
+          --skip every_failed_call_leaves_its_outputs_empty --skip the_v4_payment_example_runs
         env:
           RUSTFLAGS: -Zsanitizer=address
 

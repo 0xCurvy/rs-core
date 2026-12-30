@@ -7,8 +7,9 @@
 #   kernels        the generated SIMD kernels match their generator
 #   js             unit tests of the SPARROW JS adapter, the npm packager and the
 #                  proof-suite helpers
-#   ffi            curvy.h is current (cbindgen 0.29.4), the C ABI covers the WASM
-#                  API, BN254 and BLS12-381, and both agree on the golden vectors
+#   ffi            curvy.h is current (cbindgen 0.29.4), a C and a C++ program link
+#                  with it and run, the C ABI covers the WASM API, BN254 and
+#                  BLS12-381, and both agree on the golden vectors
 #                  [wasm-nodejs --bls12-381]
 #   wasm [--signet-v2] [--compact-zkey] [--sparrow] [--bls12-381]
 #                  the Node.js modules match the golden vectors, prove Groth16
@@ -96,6 +97,16 @@ check() {
       cbindgen -q --verify --config bindings/ffi/cbindgen.toml --lockfile Cargo.lock \
         --output bindings/ffi/include/curvy.h bindings/ffi
       echo "bindings/ffi/include/curvy.h is current"
+      have_tool cc "a C and C++ compiler" || return
+      cargo build --locked -p curvy-ffi
+      local programs flags=(-Wall -Wextra -Werror -I bindings/ffi/include)
+      local libraries=("${CARGO_TARGET_DIR:-target}/debug/libcurvy_ffi.a" -lpthread -ldl -lm)
+      programs="$(mktemp -d)"
+      cc -std=c11 -pedantic "${flags[@]}" scripts/lib/ffi-link.c "${libraries[@]}" -o "$programs/c"
+      c++ -std=c++17 "${flags[@]}" -x c++ scripts/lib/ffi-link.c -x none "${libraries[@]}" -o "$programs/cpp"
+      "$programs/c"
+      "$programs/cpp"
+      rm -r "$programs"
       have_tool node "node" || return
       local packages="${CURVY_WASM_OUT_DIR:-crates}"
       have_file "$packages/wasm/pkg-node/curvy_wasm.js" "scripts/build.sh wasm-nodejs --bls12-381" || return

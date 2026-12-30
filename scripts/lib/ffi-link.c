@@ -22,14 +22,14 @@ int main(void) {
 
   uint64_t secret = 0, restored = 0;
   char *source = NULL, *phrase = NULL, *again = NULL;
-  struct CurvyPhraseError phrase_error;
   CHECK(curvy_account_secret_generate(&secret, &source) == CurvyStatus_Ok);
   CHECK(curvy_account_secret_phrase(secret, &phrase) == CurvyStatus_Ok);
-  CHECK(curvy_account_secret_from_phrase(phrase, &restored, &phrase_error) == CurvyStatus_Ok);
+  CHECK(curvy_account_secret_from_phrase(phrase, &restored) == CurvyStatus_Ok);
   CHECK(curvy_account_secret_phrase(restored, &again) == CurvyStatus_Ok);
   CHECK(strcmp(phrase, again) == 0);
-  CHECK(curvy_account_secret_from_phrase("abandon", &restored, &phrase_error) != CurvyStatus_Ok);
-  CHECK(phrase_error.code == CurvyPhraseErrorCode_WordCount);
+  CHECK(curvy_account_secret_free(restored) == CurvyStatus_Ok);
+  CHECK(curvy_account_secret_from_phrase("abandon", &restored) == CurvyStatus_InvalidArgument);
+  CHECK(curvy_last_error_code() == CurvyErrorCode_WordCount && curvy_last_error_value() == 1);
 
   curvy_string_free(source);
   curvy_string_free(phrase);
