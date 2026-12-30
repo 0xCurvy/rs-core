@@ -28,6 +28,9 @@
 #   --simd-selftest  development-only SIMD self-tests and kernel benchmark
 #                    (`wasm-simd-selftest`; needs a --simd* option)
 #
+# The BN254 exports (cargo features `curvy-wasm/bn254` and `curvy-prover/bn254`)
+# are in every build.
+#
 # Every build needs WebAssembly SIMD and bulk memory at runtime.
 #
 # Environment:
@@ -45,18 +48,28 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 
 # The modules name dependency and standard-library sources by these prefixes
-# instead of this machine's paths, which include its home directory. Pass a
-# `+toolchain` for a toolchain other than rust-toolchain.toml's.
-remap_flags() {
+# instead of this machine's paths, which include its home directory. Appends to
+# rust_flags, one compiler argument per element. Pass a `+toolchain` for a
+# toolchain other than rust-toolchain.toml's.
+add_remap_flags() {
   local sysroot commit
   sysroot="$(rustc "$@" --print sysroot)"
   commit="$(rustc "$@" -vV | sed -n 's/^commit-hash: //p')"
-  printf -- '--remap-path-prefix=%s=/cargo-home --remap-path-prefix=%s/lib/rustlib/src/rust=/rustc/%s' \
-    "${CARGO_HOME:-$HOME/.cargo}" "$sysroot" "$commit"
+  rust_flags+=(
+    "--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo-home"
+    "--remap-path-prefix=${sysroot}/lib/rustlib/src/rust=/rustc/${commit}"
+  )
 }
 
-# Only this binaryen release post-optimizes the modules, so the published package
-# and CI's browser proofs run the same bytes. CI installs the same release.
+# rust_flags as CARGO_ENCODED_RUSTFLAGS takes them, so that a path with a space
+# stays one argument.
+encoded_rust_flags() {
+  local IFS=$'\x1f'
+  printf '%s' "${rust_flags[*]}"
+}
+
+# Only this binaryen release post-optimizes the modules. CI and the release
+# workflow install the same release.
 binaryen_version=133
 wasm_opt_mode="${CURVY_WASM_OPT:-1}"
 case "$wasm_opt_mode" in
@@ -169,7 +182,6 @@ for mode in "$@"; do
 done
 wasm_release_lto="${CURVY_WASM_LTO:-fat}"
 wasm_release_codegen_units="${CURVY_WASM_CODEGEN_UNITS:-1}"
-portable_rust_flags="-C target-feature=+simd128,+bulk-memory $(remap_flags)"
 
 case "$binding_target" in
   nodejs) portable_output_suffix="node" ;;
@@ -182,8 +194,9 @@ esac
 
 # Opt-in features shared by the portable and threaded builds. `bench` and
 # `sparrow` are cumulative supersets (see crates/prover/Cargo.toml), so only the
-# widest requested one is passed.
-optional_features=""
+# widest requested one is passed. BN254 is a default feature of both crates, so
+# --no-default-features builds name it.
+optional_features=",curvy-wasm/bn254,curvy-prover/bn254"
 if [ "$bench_mode" = "--bench" ]; then
   optional_features+=",curvy-prover/bench"
 elif [ "$sparrow_mode" = "--sparrow" ]; then
@@ -222,9 +235,11 @@ fi
 case "$thread_mode" in
   "")
     output_suffix="$portable_output_suffix"
+    rust_flags=(-C target-feature=+simd128,+bulk-memory)
+    add_remap_flags
     CARGO_PROFILE_RELEASE_LTO="$wasm_release_lto" \
     CARGO_PROFILE_RELEASE_CODEGEN_UNITS="$wasm_release_codegen_units" \
-    RUSTFLAGS="$portable_rust_flags" \
+    CARGO_ENCODED_RUSTFLAGS="$(encoded_rust_flags)" \
     cargo build --locked --release --target wasm32-unknown-unknown \
       -p curvy-wasm -p curvy-prover --lib --no-default-features \
       --features "$prover_features"
@@ -236,16 +251,18 @@ case "$thread_mode" in
     fi
     output_suffix="web-threads"
     thread_toolchain="${CURVY_WASM_THREADS_TOOLCHAIN:-nightly-2026-08-15}"
-    rust_flags='-C target-feature=+atomics,+bulk-memory,+mutable-globals,+simd128'
-    rust_flags+=' -C link-arg=--shared-memory -C link-arg=--import-memory'
-    rust_flags+=' -C link-arg=--max-memory=2147483648'
-    rust_flags+=' -C link-arg=--export=__heap_base -C link-arg=--export=__data_end'
-    rust_flags+=' -C link-arg=--export=__wasm_init_tls -C link-arg=--export=__tls_size'
-    rust_flags+=' -C link-arg=--export=__tls_align -C link-arg=--export=__tls_base'
-    rust_flags+=" $(remap_flags +"$thread_toolchain")"
+    rust_flags=(
+      -C target-feature=+atomics,+bulk-memory,+mutable-globals,+simd128
+      -C link-arg=--shared-memory -C link-arg=--import-memory
+      -C link-arg=--max-memory=2147483648
+      -C link-arg=--export=__heap_base -C link-arg=--export=__data_end
+      -C link-arg=--export=__wasm_init_tls -C link-arg=--export=__tls_size
+      -C link-arg=--export=__tls_align -C link-arg=--export=__tls_base
+    )
+    add_remap_flags +"$thread_toolchain"
     CARGO_PROFILE_RELEASE_LTO="$wasm_release_lto" \
     CARGO_PROFILE_RELEASE_CODEGEN_UNITS="$wasm_release_codegen_units" \
-    RUSTFLAGS="$rust_flags" cargo +"$thread_toolchain" build --locked --release \
+    CARGO_ENCODED_RUSTFLAGS="$(encoded_rust_flags)" cargo +"$thread_toolchain" build --locked --release \
       --target wasm32-unknown-unknown -Z build-std=panic_abort,std \
       -p curvy-wasm -p curvy-prover --lib --no-default-features \
       --features "$prover_features"
@@ -260,6 +277,9 @@ wasm_target_dir="${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/release"
 output_root="${CURVY_WASM_OUT_DIR:-crates}"
 core_output="$output_root/wasm/pkg-${output_suffix}"
 prover_output="$output_root/prover/pkg-${output_suffix}"
+
+# Both directories hold generated files only, and the npm package takes all of them.
+rm -rf "$core_output" "$prover_output"
 
 wasm-bindgen --target "$binding_target" --out-dir "$core_output" \
   "$wasm_target_dir/curvy_wasm.wasm"

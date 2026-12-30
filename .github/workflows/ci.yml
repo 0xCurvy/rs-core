@@ -1,33 +1,16 @@
 name: CI
 
-# Markdown and the publish script are neither built nor tested here, so a change
-# to only those does not run CI, except the four crate READMEs, which are the
-# crates' rustdoc and doctests. scripts/publish.sh skips the same paths.
+# Every pull request, and every push to main and v4-develop, reports the check
+# `CI passed`. A change to documentation only skips the other jobs.
 on:
   push:
-    branches: [main]
-    paths:
-      - "**"
-      - "!**.md"
-      - "!scripts/publish.sh"
-      - crates/core/README.md
-      - crates/prover/README.md
-      - crates/wasm/README.md
-      - crates/witness/README.md
+    branches: [main, v4-develop]
   pull_request:
-    paths:
-      - "**"
-      - "!**.md"
-      - "!scripts/publish.sh"
-      - crates/core/README.md
-      - crates/prover/README.md
-      - crates/wasm/README.md
-      - crates/witness/README.md
 
-# One in-flight run per ref. Superseded PR pushes are cancelled; main is left
-# alone so every commit on the release branch keeps a complete result.
+# Superseded pull request runs are cancelled. Each pushed commit has a group of
+# its own, so that it keeps a result.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -38,8 +21,26 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  changes:
+    name: What changed
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.diff.outputs.code }}
+      core: ${{ steps.diff.outputs.core }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - id: diff
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: scripts/lib/ci-changes.sh "$BASE" | tee -a "$GITHUB_OUTPUT"
+
   ffi:
     name: C ABI binding and surface
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -62,12 +63,38 @@ jobs:
         run: |
           cc -std=c11 -Wall -Wextra -Werror -pedantic -fsyntax-only -x c bindings/ffi/include/curvy.h
           c++ -std=c++17 -Wall -Wextra -Werror -pedantic -fsyntax-only -x c++ bindings/ffi/include/curvy.h
+      - name: Link a C and a C++ program against curvy.h and run it
+        run: |
+          cargo build --locked -p curvy-ffi
+          flags=(-Wall -Wextra -Werror -I bindings/ffi/include)
+          libraries=(target/debug/libcurvy_ffi.a -lpthread -ldl -lm)
+          cc -std=c11 -pedantic "${flags[@]}" scripts/lib/ffi-link.c "${libraries[@]}" -o "$RUNNER_TEMP/ffi-c"
+          c++ -std=c++17 "${flags[@]}" -x c++ scripts/lib/ffi-link.c -x none "${libraries[@]}" -o "$RUNNER_TEMP/ffi-cpp"
+          "$RUNNER_TEMP/ffi-c"
+          "$RUNNER_TEMP/ffi-cpp"
       # The parity check compares both curves with the WASM module.
       - run: scripts/build.sh wasm-nodejs --bls12-381
       - run: scripts/check.sh ffi
 
+  ffi-asan:
+    name: C ABI tests under AddressSanitizer
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1
+        with:
+          toolchain: nightly-2026-08-15
+      - run: cargo +nightly-2026-08-15 test --locked -p curvy-ffi --target x86_64-unknown-linux-gnu --lib --tests
+        env:
+          RUSTFLAGS: -Zsanitizer=address
+
   node-native:
     name: Node-API binding (Linux x64, Node 22)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -84,32 +111,52 @@ jobs:
         working-directory: bindings/node
       - run: npm run build -- --target x86_64-unknown-linux-gnu -- --locked
         working-directory: bindings/node
+      - name: The committed declarations match the binding
+        run: git diff --exit-code -- bindings/node/index.d.ts
       - run: npm test
         working-directory: bindings/node
       - run: npm run package:preview
         working-directory: bindings/node
 
-  # Builds the shipped Linux x64 binary exactly as scripts/lib/node-release.mjs
-  # does, with bindings/node/Dockerfile.release. The image pins its own Rust, so
-  # this is what catches a toolchain bump the image has not followed.
+  # Builds the shipped Linux and Windows binaries as release.yml does, with
+  # bindings/node/Dockerfile.release, which also runs the Node suite on the Linux
+  # ones. The image pins its own Rust, so this is what catches a toolchain bump
+  # the image has not followed.
   node-release-image:
-    name: Node-API release image (Linux x64)
-    runs-on: ubuntu-latest
+    name: Node-API release image (${{ matrix.target }})
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-x64
+            runner: ubuntu-24.04
+          - target: linux-arm64
+            runner: ubuntu-24.04-arm
+          - target: windows-x64
+            runner: ubuntu-24.04
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - run: >-
-          docker buildx build --platform linux/amd64
-          --file bindings/node/Dockerfile.release --target artifact
-          --build-arg NODE_RELEASE_TARGET=linux-x64
-          --output "type=local,dest=$RUNNER_TEMP/node-release" .
-      - run: test -s "$RUNNER_TEMP/node-release/curvy_rs_core_node.linux-x64-gnu.node"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+      - run: node scripts/lib/node-release.mjs build ${{ matrix.target }}
+      - if: matrix.target == 'windows-x64'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: node-windows-x64
+          path: bindings/node/release/artifacts/*.node
+          if-no-files-found: error
+          retention-days: 3
+          overwrite: true
 
-  # Builds the binding natively with MSVC and runs the Node suite on Windows.
-  # This is not the shipped Windows artifact: releases cross-compile that one
-  # with cargo-xwin in bindings/node/Dockerfile.release, which skips npm test.
-  node-native-windows:
-    name: Node-API binding (Windows x64, Node 22)
+  # Runs the Node suite on Windows with the cross-compiled binary.
+  node-release-windows:
+    name: Node-API release binary (Windows x64, Node 22)
+    needs: node-release-image
     runs-on: windows-latest
     timeout-minutes: 30
     defaults:
@@ -118,17 +165,16 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1
-        with:
-          toolchain: 1.99.0
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: bindings/node/package-lock.json
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: node-windows-x64
+          path: bindings/node
       - run: npm ci --ignore-scripts
-        working-directory: bindings/node
-      - run: npm run build -- --target x86_64-pc-windows-msvc -- --locked
         working-directory: bindings/node
       - run: npm test
         working-directory: bindings/node
@@ -138,6 +184,8 @@ jobs:
   # (same target and deployment floor).
   node-native-macos:
     name: Node-API binding (macOS arm64, Node 22)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: macos-latest
     timeout-minutes: 30
     steps:
@@ -164,6 +212,8 @@ jobs:
   # clippy commands run in parallel in the rust-checks matrix below.
   rust:
     name: Rust quality and native build
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -180,19 +230,26 @@ jobs:
       - run: cargo doc --workspace --all-features --no-deps --locked
         env:
           RUSTDOCFLAGS: -D warnings
+      # The docs that a user of the default features builds.
+      - run: for crate in curvy-core curvy-witness curvy-prover curvy-wasm; do cargo doc -p "$crate" --no-deps --locked; done
+        env:
+          RUSTDOCFLAGS: -D warnings
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
       - run: npm ci --prefix tools/artifacts --ignore-scripts
       - run: npm audit --prefix tools/artifacts --audit-level=high
+      - run: npm audit --prefix tools/browser --audit-level=high
+      - run: npm audit --prefix bindings/node --audit-level=high
       - run: scripts/check.sh artifacts
       - run: cargo install cargo-deny --version 0.19.9 --locked
       - run: cargo deny check
+      - run: cargo deny --manifest-path fuzz/Cargo.toml check --config deny.toml
       - run: scripts/build.sh native
       - name: Check publish contents
         run: |
           for package in curvy-core curvy-witness curvy-prover curvy-wasm; do
-            contents="$(cargo package -p "$package" --list --allow-dirty)"
+            contents="$(cargo package --locked -p "$package" --list --allow-dirty)"
             grep -qx LICENSE <<<"$contents"
             grep -qx README.md <<<"$contents"
             grep -qx THIRD-PARTY-NOTICES.md <<<"$contents"
@@ -201,7 +258,7 @@ jobs:
               exit 1
             fi
           done
-          prover_contents="$(cargo package -p curvy-prover --list --allow-dirty)"
+          prover_contents="$(cargo package --locked -p curvy-prover --list --allow-dirty)"
           grep -qx SPARROW.md <<<"$prover_contents"
           grep -qx examples/artifact_manifest_check.rs <<<"$prover_contents"
           grep -qx examples/derive_sage_cache.rs <<<"$prover_contents"
@@ -218,6 +275,8 @@ jobs:
   # `rust-version` names it; RUSTUP_TOOLCHAIN overrides rust-toolchain.toml.
   msrv:
     name: Minimum supported Rust
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -243,6 +302,8 @@ jobs:
   # sets; they are grouped so each comment stays with the commands it explains.
   rust-checks:
     name: Rust (${{ matrix.name }})
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -281,8 +342,8 @@ jobs:
               # Workspace feature unification includes the internal SIGNET producer.
               # These isolated commands prove the published defaults still refuse v2
               # and use stock serial ark-groth16.
-              cargo test -p curvy-witness --no-default-features --locked
-              # SAGE without SIGNET v2 is what the C ABI and Node bindings ship.
+              cargo test -p curvy-witness --locked
+              # SAGE without SIGNET v2 is what the C ABI ships.
               cargo test -p curvy-witness --features sage --locked
               cargo test -p curvy-prover --locked
           - name: prover sparrow and compact-matrix
@@ -306,8 +367,8 @@ jobs:
               cargo test -p curvy-prover --features scratch,sage,zkey-manifest --all-targets --locked
               cargo test -p curvy-prover --features scratch,parallel,sparrow --all-targets --locked
               cargo test -p curvy-prover --features zkey-manifest --all-targets --locked
-              # `zkey-single-pass` replaces the seek-and-rehash zkey reader with one
-              # forward digesting walk. Cover it alone and paired with `compact-matrix`,
+              # `zkey-single-pass` adds a zkey reader that makes one forward digesting
+              # walk. Cover it alone and paired with `compact-matrix`,
               # whose two-pass CSR parser makes the walk buffer section 4.
               cargo test -p curvy-prover --features zkey-single-pass --all-targets --locked
               cargo test -p curvy-prover --features zkey-single-pass,compact-matrix --all-targets --locked
@@ -315,7 +376,7 @@ jobs:
               # `parallel`; run both arms.
               cargo test -p curvy-prover --features compact-zkey --all-targets --locked
               cargo test -p curvy-prover --features compact-zkey,parallel --all-targets --locked
-          - name: bls12-381 and jubjub
+          - name: bls12-381
             id: bls12-381
             components: ""
             run: |
@@ -329,6 +390,11 @@ jobs:
               # line above on the parallel assembly and here on the serial one.
               cargo test -p curvy-prover --features bls12-381,compact-zkey --test bls12_381_large --locked
               cargo test -p curvy-witness --features bls12-381,sage,signet-v2 --locked
+              # BLS12-381 without BN254.
+              cargo test -p curvy-prover --no-default-features --features std,bls12-381,sparrow,compact-zkey --all-targets --locked
+              cargo test -p curvy-witness --no-default-features --features bls12-381,sage,signet-v2 --locked
+              cargo test -p curvy-signet --no-default-features --locked
+              cargo check -p curvy-ffi --no-default-features --all-targets --locked
               # `bls12-381` runs the BLS12-381 protocol tests and the Poseidon golden
               # vectors and differential tests on the optimized schedule and, without
               # default features, on the direct one.
@@ -353,6 +419,8 @@ jobs:
   # reference. Each is #[ignore]d in ordinary test runs because of its cost.
   poseidon-gate:
     name: Poseidon 160k gate
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -370,12 +438,14 @@ jobs:
       - name: Optimized BLS12-381 Poseidon matches the reference on 160k cases
         shell: bash
         run: |
-          cargo test -p curvy-core --release --locked --lib --features poseidon-bls12-381 -- --ignored --exact \
+          cargo test -p curvy-core --release --locked --lib --features bls12-381 -- --ignored --exact \
             poseidon_bls12_381::tests::optimized_tests::optimized_schedule_matches_160k_reference_cases | tee poseidon-bls12-381-gate.log
           grep -q '^test result: ok\. 1 passed' poseidon-bls12-381-gate.log
 
   wasm-portable:
     name: Portable WASM
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 40
     env:
@@ -395,16 +465,19 @@ jobs:
           node-version: 26
       - run: npm ci --prefix tools/artifacts --ignore-scripts
       - run: scripts/check.sh js
-      # The portable classes, with and without BLS12-381 and SPARROW.
+      # The portable classes, with and without BLS12-381 and SPARROW, and for
+      # BLS12-381 alone.
       - name: Lint the portable WASM features
         run: |
           for features in \
-            std,wasm \
-            std,wasm,sparrow \
-            std,wasm,sparrow,bls12-381 \
-            std,wasm,sparrow,bls12-381,compact-zkey,signet-v2 \
-            std,wasm,parallel,sparrow,bls12-381 \
-            std,wasm,bls12-381; do
+            bn254,std,wasm \
+            bn254,std,wasm,sparrow \
+            bn254,std,wasm,sparrow,bls12-381 \
+            bn254,std,wasm,sparrow,bls12-381,compact-zkey,signet-v2 \
+            bn254,std,wasm,parallel,sparrow,bls12-381 \
+            bn254,std,wasm,bls12-381 \
+            std,wasm,bls12-381 \
+            std,wasm,sparrow,bls12-381,compact-zkey,signet-v2; do
             cargo clippy --locked --target wasm32-unknown-unknown -p curvy-prover --all-targets \
               --no-default-features --features "$features" -- -D warnings
           done
@@ -468,6 +541,8 @@ jobs:
   # package is proved with the Node proof checks.
   wasm-simd:
     name: WASM SIMD self-tests, stress, codegen and speed
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 50
     env:
@@ -492,16 +567,16 @@ jobs:
           RUSTFLAGS: -C target-feature=+simd128,+bulk-memory
         run: |
           for features in \
-            std,wasm,wasm-simd-msm,wasm-simd-fft \
-            std,wasm,wasm-simd-msm,wasm-simd-fft,bls12-381 \
-            std,wasm,sparrow,wasm-simd-msm,wasm-simd-fft \
-            std,wasm,parallel,sparrow,wasm-simd-msm,wasm-simd-fft \
-            std,wasm,sparrow,wasm-simd-msm,wasm-simd-fft,wasm-simd-selftest \
-            std,wasm,parallel,sparrow,wasm-simd-msm,wasm-simd-fft,wasm-simd-selftest \
-            std,wasm,sparrow,wasm-simd-msm,wasm-simd-fft,bls12-381 \
-            std,wasm,parallel,sparrow,wasm-simd-msm,wasm-simd-fft,bls12-381 \
-            std,wasm,sparrow,wasm-simd-msm,wasm-simd-fft,wasm-simd-selftest,bls12-381 \
-            std,wasm,parallel,sparrow,wasm-simd-msm,wasm-simd-fft,wasm-simd-selftest,bls12-381; do
+            bn254,std,wasm,wasm-simd-msm,wasm-simd-fft \
+            bn254,std,wasm,wasm-simd-msm,wasm-simd-fft,bls12-381 \
+            bn254,std,wasm,sparrow,wasm-simd-msm,wasm-simd-fft \
+            bn254,std,wasm,parallel,sparrow,wasm-simd-msm,wasm-simd-fft \
+            bn254,std,wasm,sparrow,wasm-simd-msm,wasm-simd-fft,wasm-simd-selftest \
+            bn254,std,wasm,parallel,sparrow,wasm-simd-msm,wasm-simd-fft,wasm-simd-selftest \
+            bn254,std,wasm,sparrow,wasm-simd-msm,wasm-simd-fft,bls12-381 \
+            bn254,std,wasm,parallel,sparrow,wasm-simd-msm,wasm-simd-fft,bls12-381 \
+            bn254,std,wasm,sparrow,wasm-simd-msm,wasm-simd-fft,wasm-simd-selftest,bls12-381 \
+            bn254,std,wasm,parallel,sparrow,wasm-simd-msm,wasm-simd-fft,wasm-simd-selftest,bls12-381; do
             cargo clippy --locked --target wasm32-unknown-unknown -p curvy-prover --all-targets \
               --no-default-features --features "$features" -- -D warnings
           done
@@ -551,7 +626,7 @@ jobs:
         run: scripts/check.sh wasm --sparrow --compact-zkey --bls12-381
 
   # Build every browser configuration that ships in @0xcurvy/rs-core-wasm with
-  # the exact release command (release.yml.disabled and scripts/build.sh npm both
+  # the exact release command (release.yml and scripts/build.sh npm both
   # use npm-web and npm-web-threads, with SPARROW, BLS12-381 and compact zkeys) and
   # prove with it in Chromium, Firefox and WebKit: BN254 and BLS12-381 through the
   # witness graph, prover, resident prover (SIGNET v1 and v2 graphs, raw and
@@ -564,6 +639,8 @@ jobs:
   # BLS12-381, so its kernels run threaded and in browsers.
   wasm-browser:
     name: Browser WASM proof (${{ matrix.name }})
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     # The image the browser proofs run on; keep it one Playwright
     # (tools/browser/package.json) installs its browsers on.
     runs-on: ubuntu-24.04
@@ -724,6 +801,10 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      # The package lists the licences of the crates compiled into it.
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1
+        with:
+          toolchain: 1.99.0
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
@@ -742,9 +823,11 @@ jobs:
           CURVY_REQUIRE_SNARKJS: "1"
 
   parser-fuzz:
-    name: Authenticated parser fuzz smoke tests
+    name: Parser fuzz smoke tests
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1
@@ -759,25 +842,29 @@ jobs:
       - run: CARGO_NET_OFFLINE=true cargo +nightly-2026-08-15 fuzz build --no-default-features
       - run: CARGO_NET_OFFLINE=true cargo +nightly-2026-08-15 fuzz build
       - run: git diff --exit-code -- fuzz/Cargo.lock
-      # The BLS12-381 seeds derive from the committed fixtures; regenerating them
-      # must neither change nor add a file.
+      # The generated seeds derive from the committed fixtures and constants;
+      # regenerating them must neither change nor add a file.
       - run: CARGO_NET_OFFLINE=true cargo +nightly-2026-08-15 run --locked --manifest-path fuzz/Cargo.toml --example bls12_381_seeds
+      - run: CARGO_NET_OFFLINE=true cargo +nightly-2026-08-15 run --locked --manifest-path fuzz/Cargo.toml --example core_seeds
       - run: test -z "$(git status --porcelain -- fuzz/corpus)"
-      - name: Exercise parsers after digest authentication
-        run: |
-          for target in \
-            graph sage prover_formats compact_zkey input_json signet_parity signet_transcode \
-            bls12_381_formats bls12_381_compact_zkey bls12_381_sage bls12_381_input_json \
-            bls12_381_signet_parity bls12_381_signet_transcode; do
-            CARGO_NET_OFFLINE=true cargo +nightly-2026-08-15 fuzz run "$target" -- -max_total_time=45 -timeout=10 -rss_limit_mb=1024 -max_len=65536
-          done
+      - name: Fuzz every target briefly
+        run: CARGO_NET_OFFLINE=true scripts/lib/fuzz.sh 45
       # prover_formats, bls12_381_formats and bls12_381_compact_zkey reach the zkey
       # matrix parsers. Each starts from the corpus the compact run above just grew.
       - name: Exercise the nested zkey matrix parser
+        if: ${{ !cancelled() }}
         run: |
-          for target in prover_formats bls12_381_formats bls12_381_compact_zkey; do
-            CARGO_NET_OFFLINE=true cargo +nightly-2026-08-15 fuzz run --no-default-features "$target" -- -max_total_time=45 -timeout=10 -rss_limit_mb=1024 -max_len=65536
-          done
+          CARGO_NET_OFFLINE=true scripts/lib/fuzz.sh 45 --no-default-features \
+            prover_formats bls12_381_formats bls12_381_compact_zkey
+      - name: Keep the failing inputs
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: fuzz-failures
+          path: fuzz/artifacts
+          if-no-files-found: ignore
+          retention-days: 30
+          overwrite: true
 
   # Drives the graph pipeline (build-graph.sh with circom's R1CS as the proving
   # key's -> curvy-signet-ir-builder -> graph.bin -> signet export -> evaluator
@@ -787,6 +874,8 @@ jobs:
   # crates/signet/scripts/ir-builder.pin into a cached directory in the runner's temp.
   signet-graph:
     name: SIGNET graph pipeline smoke
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -813,10 +902,12 @@ jobs:
           SIGNET_IR_BUILDER_ROOT: ${{ runner.temp }}/signet-ir-builder
       - run: git diff --exit-code -- Cargo.lock
 
-  # Lints every workflow, including the disabled release workflow, with pinned
-  # actionlint and shellcheck release binaries checked against their SHA-256.
+  # Lints every workflow and shell script with pinned actionlint and shellcheck
+  # release binaries checked against their SHA-256.
   actionlint:
     name: Workflow lint (actionlint)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
@@ -839,8 +930,66 @@ jobs:
           tar -xJf "$shellcheck_archive" --strip-components=1 "shellcheck-v${SHELLCHECK_VERSION}/shellcheck"
       - name: Lint workflows
         run: |
-          lint=("$RUNNER_TEMP/actionlint" -shellcheck "$RUNNER_TEMP/shellcheck")
-          "${lint[@]}" .github/workflows/*.yml
-          # The glob skips the disabled release workflow; lint it under its own name.
-          # shellcheck disable=SC2094 # -stdin-filename only labels messages
-          "${lint[@]}" -stdin-filename .github/workflows/release.yml.disabled - < .github/workflows/release.yml.disabled
+          "$RUNNER_TEMP/actionlint" -shellcheck "$RUNNER_TEMP/shellcheck" .github/workflows/*.yml
+      - name: Lint shell scripts
+        run: |
+          "$RUNNER_TEMP/shellcheck" --severity=error scripts/*.sh scripts/lib/*.sh tools/leakage/build-wasm.sh
+
+  # Valgrind tracks every secret byte through the leakage cases and reports a
+  # branch or memory address that depends on one.
+  timecop:
+    name: Secret-dependent branches and addresses
+    needs: changes
+    if: needs.changes.outputs.core == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1
+        with:
+          toolchain: 1.99.0
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends valgrind
+      - run: python3 tools/leakage/run.py timecop --out leakage-results/timecop
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: failure()
+        with:
+          name: leakage-timecop
+          path: leakage-results/
+          retention-days: 30
+          overwrite: true
+
+  # The one check to require on a protected branch. It reports for every run and
+  # fails when a job it needs failed or was cancelled; a skipped job passes.
+  ci-passed:
+    name: CI passed
+    needs:
+      - changes
+      - ffi
+      - ffi-asan
+      - node-native
+      - node-release-image
+      - node-release-windows
+      - node-native-macos
+      - rust
+      - msrv
+      - rust-checks
+      - poseidon-gate
+      - wasm-portable
+      - wasm-simd
+      - wasm-browser
+      - npm-package
+      - parser-fuzz
+      - signet-graph
+      - actionlint
+      - timecop
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "$RESULTS"
+          case " $RESULTS " in
+            *" failure "* | *" cancelled "*) exit 1 ;;
+          esac

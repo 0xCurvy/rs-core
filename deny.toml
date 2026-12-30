@@ -40,6 +40,8 @@ allow = [
   "Zlib",
 ]
 confidence-threshold = 0.9
+# libFuzzer, which only the fuzz workspace links.
+exceptions = [{ name = "libfuzzer-sys", allow = ["MIT", "Apache-2.0", "NCSA"] }]
 
 [sources]
 # Only crates.io. No git or alternative registries (supply-chain control).
