@@ -103,9 +103,12 @@ fn an_ignored_status_is_a_warning() {
     .unwrap();
     for (name, language, standard) in [("cc", "c", "c11"), ("c++", "c++", "c++17")] {
         if installed(name) {
+            // GCC reports an ignored result only when it generates code.
             let output = compiler(name, standard)
-                .args(["-fsyntax-only", "-x", language])
+                .args(["-c", "-x", language])
                 .arg(&source)
+                .arg("-o")
+                .arg(scratch("ignored_status.o"))
                 .output()
                 .unwrap();
             assert!(

@@ -530,7 +530,10 @@ fn hkdf_into(ikm: &[u8], info_parts: &[&[u8]], okm: &mut [u8]) {
 }
 
 fn refuse_zero(bytes: &[u8; 32]) -> Result<(), ZeroBytesError> {
-    if bytes.iter().fold(0, |any, byte| any | byte) == 0 {
+    let zero = bytes.iter().fold(0, |any, byte| any | byte) == 0;
+    #[cfg(feature = "leakage")]
+    let zero = crate::leakage::public_flag(zero);
+    if zero {
         return Err(ZeroBytesError);
     }
     Ok(())

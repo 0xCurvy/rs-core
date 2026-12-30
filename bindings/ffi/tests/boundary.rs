@@ -817,6 +817,7 @@ fn identity_points_are_rejected_or_skipped_without_panicking() {
 
     let rs = CString::new(r#"["0.0"]"#).unwrap();
     let tags = CString::new(r#"["00"]"#).unwrap();
+    let mut viewer_out: *mut c_char = std::ptr::null_mut();
     for status in unsafe {
         [
             curvy_scan(k.as_ptr(), v.as_ptr(), rs.as_ptr(), tags.as_ptr(), &mut out),
@@ -825,15 +826,16 @@ fn identity_points_are_rejected_or_skipped_without_panicking() {
                 big_k.as_ptr(),
                 rs.as_ptr(),
                 tags.as_ptr(),
-                &mut out,
+                &mut viewer_out,
             ),
         ]
     } {
         assert_eq!(status, CurvyStatus::Ok);
     }
-    // Both calls wrote `[]`; the second overwrote the first pointer.
-    assert_eq!(unsafe { CStr::from_ptr(out) }.to_str().unwrap(), "[]");
-    unsafe { curvy_string_free(out) };
+    for found in [out, viewer_out] {
+        assert_eq!(unsafe { CStr::from_ptr(found) }.to_str().unwrap(), "[]");
+        unsafe { curvy_string_free(found) };
+    }
 
     out = std::ptr::null_mut();
     for (spend, view) in [
