@@ -3,7 +3,7 @@
 use crate::bls12_381::{field as bls_field, hash_ownership, spend};
 use crate::{
     account_secret, babyjubjub, blake512, eddsa, encoding, field, mlkem_delivery, poseidon,
-    secret_arithmetic,
+    poseidon_bls12_381, secret_arithmetic,
 };
 use num_bigint::BigUint;
 use std::hint::black_box;
@@ -71,6 +71,7 @@ pub(crate) fn public_flag(flag: bool) -> bool {
     byte[0] != 0
 }
 
+/// The measured operations, by name. `tools/leakage` reads this list.
 pub const CASES: &[&str] = &[
     "control",
     "base_mul",
@@ -91,8 +92,6 @@ pub const CASES: &[&str] = &[
     "delivered_note",
     "short_record",
     "spend_input",
-    #[cfg(feature = "jubjub")]
-    "jubjub_mul_secret",
 ];
 
 /// A view key in fast scan mode and 16 portal records: entries 0 and 2 are
@@ -126,12 +125,17 @@ fn fast_filter_fixture() -> &'static FastFilterFixture {
     })
 }
 
+/// Every arity of both Poseidon permutations on a secret input, which must be
+/// canonical in BN254's scalar field.
 #[deprecated(note = "BN254 is removed in a future release")]
 pub fn check_poseidon_arities(input: &[u8; 32]) {
     let secret = field::fr_from_be_32_checked(input).unwrap();
     let inputs = zeroize::Zeroizing::new([secret; 16]);
+    let bls_secret = bls_field::fr_from_be_32_checked(input).unwrap();
+    let bls_inputs = zeroize::Zeroizing::new([bls_secret; 16]);
     for arity in 1..=16 {
         black_box(poseidon::poseidon(&inputs[..arity]));
+        black_box(poseidon_bls12_381::poseidon(&bls_inputs[..arity]));
     }
 }
 
@@ -141,24 +145,24 @@ pub fn run(case: usize, input: &[u8; 96]) -> [u8; 96] {
     let mut output = [0_u8; 96];
     let scalar: &[u8; 32] = input[..32].try_into().unwrap();
     let wide: &[u8; 64] = input[..64].try_into().unwrap();
-    let point = match case {
-        0 => Some(babyjubjub::mul_point_escalar(
+    let point = match CASES[case] {
+        "control" => Some(babyjubjub::mul_point_escalar(
             *babyjubjub::BASE8,
             &BigUint::from_bytes_le(scalar),
         )),
-        1 => Some(secret_arithmetic::base_mul(scalar)),
-        2 => {
+        "base_mul" => Some(secret_arithmetic::base_mul(scalar)),
+        "reduce_wide" => {
             output[..32].copy_from_slice(&secret_arithmetic::reduce_wide(wide));
             None
         }
-        3 => {
+        "nonce_candidate" => {
             if let Some(nonce) = secret_arithmetic::nonce_candidate(wide) {
                 output[..32].copy_from_slice(&nonce);
                 output[32] = 1;
             }
             None
         }
-        4 => {
+        "response" => {
             output[..32].copy_from_slice(&secret_arithmetic::response(
                 input[32..64].try_into().unwrap(),
                 field::Fr::from(42_u8),
@@ -167,12 +171,12 @@ pub fn run(case: usize, input: &[u8; 96]) -> [u8; 96] {
             ));
             None
         }
-        5 => {
+        "sign_seed" => {
             let signature = eddsa::sign(&BigUint::from(42_u8), scalar);
             output[64..].copy_from_slice(&encoding::biguint_to_le_bytes(&signature.s, 32));
             Some(signature.r8)
         }
-        6 => {
+        "sign_scalar" => {
             let key = eddsa::ScalarSigningKey::from_le_bytes(*scalar).unwrap();
             let signature = key
                 .sign_curvy_v1(field::Bn254Fr::from_fr(field::Fr::from(42_u8)))
@@ -180,36 +184,36 @@ pub fn run(case: usize, input: &[u8; 96]) -> [u8; 96] {
             output[64..].copy_from_slice(&signature.s.to_le_32());
             Some(signature.r8.as_tuple())
         }
-        7 => {
+        "blake512" => {
             output[..64].copy_from_slice(&blake512::blake512(wide));
             None
         }
-        8 => {
+        "poseidon_secret" => {
             let secret = field::fr_from_be_32_checked(scalar).unwrap();
             let hash = poseidon::poseidon(&[field::Fr::from(1_u8), field::Fr::from(2_u8), secret]);
             output[..32].copy_from_slice(&field::fr_to_be_32(&hash));
             None
         }
-        9 => {
+        "decimal" => {
             output[..32]
                 .copy_from_slice(&*encoding::try_decimal_bytes_to_le_32(&input[..78]).unwrap());
             None
         }
-        10 => {
+        "owner_hash_decimal" => {
             let secret = field::try_fr_from_decimal_bytes(&input[..78]).unwrap();
             let hash =
                 crate::note::owner_hash((field::Fr::from(1_u8), field::Fr::from(2_u8)), secret);
             output[..32].copy_from_slice(&field::fr_to_be_32(&hash));
             None
         }
-        11 => {
+        "poseidon_vartime" => {
             let secret = field::fr_from_be_32_checked(scalar).unwrap();
             let hash =
                 poseidon::poseidon_vartime(&[field::Fr::from(1_u8), field::Fr::from(2_u8), secret]);
             output[..32].copy_from_slice(&field::fr_to_be_32(&hash));
             None
         }
-        12 => {
+        "mlkem_fast_filter" => {
             let fixture = fast_filter_fixture();
             // Loads every record first, so the selected record is cached alike
             // in both classes.
@@ -224,11 +228,11 @@ pub fn run(case: usize, input: &[u8; 96]) -> [u8; 96] {
             output[0] = u8::from(mlkem_delivery::leakage_fast_filter(&fixture.key, record));
             None
         }
-        13 => {
+        "mlkem_fast_filter_secret" => {
             output[0] = u8::from(mlkem_delivery::leakage_fast_filter_from_seed(scalar));
             None
         }
-        14 => {
+        "spend_key" => {
             let account_secret =
                 account_secret::AccountSecret::from_device_copy(scalar).expect("a nonzero secret");
             let spend_key = hash_ownership::SpendKey::from_account_secret(&account_secret);
@@ -237,20 +241,20 @@ pub fn run(case: usize, input: &[u8; 96]) -> [u8; 96] {
             output[32..64].copy_from_slice(&bls_field::fr_to_be_32(&nullifier));
             None
         }
-        15 => {
+        "nullifier" => {
             let nullifier_key = hash_ownership::NullifierKey::leakage_from_bytes(scalar);
             let nullifier = nullifier_key.nullifier(42_u8.into());
             output[..32].copy_from_slice(&bls_field::fr_to_be_32(&nullifier));
             None
         }
-        16 => {
+        "delivered_note" => {
             let token = u32::from_be_bytes(input[48..52].try_into().unwrap());
             let amount = u128::from_be_bytes(input[32..48].try_into().unwrap());
             let note = hash_ownership::delivered_note(7_u8.into(), scalar, amount, token).unwrap();
             output[..32].copy_from_slice(&bls_field::fr_to_be_32(&note.note_id));
             None
         }
-        17 => {
+        "short_record" => {
             let records = mlkem_delivery::PaymentSecret::from_bytes(scalar).linked_records();
             let slot = mlkem_delivery::NoteSlot::ALL[1];
             let note_id = [7_u8; 32];
@@ -266,7 +270,7 @@ pub fn run(case: usize, input: &[u8; 96]) -> [u8; 96] {
             output[32..48].copy_from_slice(&opened.amount.to_be_bytes());
             None
         }
-        18 => {
+        "spend_input" => {
             let amount = u128::from_be_bytes(input[32..48].try_into().unwrap());
             let secret = bls_field::fr_from_be_32_checked(scalar).unwrap();
             let text = spend::leakage_input(&secret, amount);
@@ -275,16 +279,7 @@ pub fn run(case: usize, input: &[u8; 96]) -> [u8; 96] {
             output[32..48].copy_from_slice(&fee.to_be_bytes());
             None
         }
-        #[cfg(feature = "jubjub")]
-        19 => {
-            use crate::jubjub::{JubjubPoint, JubjubSecretScalar, secret::ct_fq_to_le_bytes};
-            let key = JubjubSecretScalar::try_from_le_bytes(scalar).unwrap();
-            let point = JubjubPoint::generator().mul_secret(&key);
-            output[..32].copy_from_slice(&ct_fq_to_le_bytes(point.x()));
-            output[32..64].copy_from_slice(&ct_fq_to_le_bytes(point.y()));
-            None
-        }
-        _ => panic!("unknown leakage case"),
+        other => panic!("no operation for leakage case {other}"),
     };
     if let Some((x, y)) = point {
         output[..32].copy_from_slice(&field::fr_to_be_32(&x));

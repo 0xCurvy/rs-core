@@ -15,7 +15,7 @@ use super::Element;
 use crate::field::Fr;
 use crate::field::fr_from_dec;
 #[cfg(not(feature = "poseidon-optimized"))]
-use crate::secret_field::Element as SecretField;
+use crate::secret_field::bn254::Element as SecretField;
 
 const CONSTANTS_JSON: &str = include_str!("../../testdata/poseidon_constants.json");
 

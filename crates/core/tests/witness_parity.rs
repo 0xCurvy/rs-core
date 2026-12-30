@@ -1,5 +1,6 @@
 //! Production-compatibility vectors for the native Rust witness builders. The
 //! Rust flat snarkjs input object must match Curvy's committed reference shape.
+#![cfg(feature = "bn254")]
 #![allow(deprecated)]
 
 use curvy_core::field::{Fr, fr_from_dec};

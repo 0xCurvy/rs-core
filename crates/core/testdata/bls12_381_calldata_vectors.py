@@ -1,14 +1,13 @@
 #!/usr/bin/env python3
-"""Writes bls12_381_protocol_vectors.json beside this file.
+"""Writes bls12_381_calldata_vectors.json beside this file.
 
-    python3 -I crates/core/testdata/bls12_381_protocol_vectors.py
+    python3 -I crates/core/testdata/bls12_381_calldata_vectors.py
 
-The vectors cover the protocol layer over the BLS12-381 scalar field: note
-commitments, the calldata binding, Merkle trees and the pending-notes commitment.
-They are computed from the definitions with the Python standard library only:
+The vectors cover the calldata binding over the BLS12-381 scalar field. They are
+computed from the definitions with the Python standard library only:
 Poseidon from poseidon_bls12_381_constants.json (checked against
 poseidon_bls12_381_vectors.json before anything is written), Keccak-256 and
-SHA-256 for the calldata binding and the SHA-256 input hash. Output is
+SHA-256 for the domain constant. Output is
 deterministic. Field elements are decimal strings.
 """
 import hashlib
@@ -114,18 +113,6 @@ def check_keccak():
 
 # ── Notes, calldata binding ─────────────────────────────────────────────────────
 
-def owner_hash(public_key, shared_secret):
-    return poseidon([public_key[0], public_key[1], shared_secret])
-
-
-def note_id(owner, amount, token):
-    return poseidon([owner, amount, token])
-
-
-def nullifier(shared_secret, public_key):
-    return poseidon([shared_secret, public_key[0], public_key[1]])
-
-
 def commitment_domain():
     return int.from_bytes(hashlib.sha256(COMMITMENT_TAG).digest(), "big") % R
 
@@ -163,48 +150,6 @@ def bind_calldata(words):
 
 # ── Merkle trees ────────────────────────────────────────────────────────────────
 
-def zero_roots(depth):
-    roots = [0]
-    for _ in range(depth):
-        roots.append(poseidon([roots[-1], roots[-1]]))
-    return roots
-
-
-def levels(leaves, depth):
-    zeros = zero_roots(depth)
-    rows = [list(leaves)]
-    for level in range(depth):
-        row = rows[-1]
-        parents = []
-        for i in range(0, len(row), 2):
-            right = row[i + 1] if i + 1 < len(row) else zeros[level]
-            parents.append(poseidon([row[i], right]))
-        rows.append(parents)
-    return rows, zeros
-
-
-def root(leaves, depth):
-    rows, zeros = levels(leaves, depth)
-    return rows[depth][0] if rows[depth] else zeros[depth]
-
-
-def siblings(leaves, index, depth):
-    rows, zeros = levels(leaves, depth)
-    out = []
-    for level in range(depth):
-        sibling = index ^ 1
-        out.append(rows[level][sibling] if sibling < len(rows[level]) else zeros[level])
-        index >>= 1
-    return out
-
-
-def next_leaf_frontier(leaves, depth):
-    """The left-hand node where the next leaf's path turns right, else zero."""
-    index = len(leaves)
-    rows, _ = levels(leaves, depth)
-    return [rows[level][(index >> level) - 1] if (index >> level) & 1 else 0 for level in range(depth)]
-
-
 def decimals(values):
     return [str(value) for value in values]
 
@@ -217,29 +162,6 @@ def field_stream(label, count):
         int.from_bytes(hashlib.sha256(f"{label}/{i}".encode()).digest(), "big") % R
         for i in range(count)
     ]
-
-
-def note_vectors():
-    cases = [
-        ((1, 2), 3, 4, 5),
-        ((0, 0), 0, 0, 0),
-        ((R - 1, R - 1), R - 1, R - 1, R - 1),
-    ]
-    stream = field_stream("notes", 5)
-    cases.append(((stream[0], stream[1]), stream[2], stream[3], stream[4]))
-    out = []
-    for public_key, shared_secret, amount, token in cases:
-        owner = owner_hash(public_key, shared_secret)
-        out.append({
-            "publicKey": decimals(public_key),
-            "sharedSecret": str(shared_secret),
-            "amount": str(amount),
-            "token": str(token),
-            "ownerHash": str(owner),
-            "id": str(note_id(owner, amount, token)),
-            "nullifier": str(nullifier(shared_secret, public_key)),
-        })
-    return out
 
 
 def calldata_vectors():
@@ -256,109 +178,19 @@ def calldata_vectors():
     return [{"name": name, "words": decimals(words), **bind_calldata(words)} for name, words in cases]
 
 
-def tree_vectors():
-    cases = []
-    for depth, count in [(1, 0), (1, 1), (1, 2), (3, 5), (4, 11), (5, 32), (8, 37), (30, 0), (30, 1), (30, 5), (30, 100)]:
-        leaves = [1000 + i * 7 for i in range(count)]
-        probe = sorted({0, count // 2, count - 1} & set(range(count)))
-        cases.append({
-            "depth": depth,
-            "leaves": decimals(leaves),
-            "root": str(root(leaves, depth)),
-            "nextLeafFrontier": decimals(next_leaf_frontier(leaves, depth)) if count < 2 ** depth else None,
-            "proofs": [{"index": i, "siblings": decimals(siblings(leaves, i, depth))} for i in probe],
-        })
-    return cases
-
-
-def sharded_vectors():
-    depth, shard_height = 8, 3
-    cases = []
-    for count in [0, 1, 7, 8, 9, 16, 23, 64, 100, 255, 256]:
-        leaves = [5000 + i for i in range(count)]
-        probe = sorted({0, count // 2, count - 1} & set(range(count)))
-        cases.append({
-            "leaves": decimals(leaves),
-            "root": str(root(leaves, depth)),
-            "witnesses": [{"leafIndex": i, "siblings": decimals(siblings(leaves, i, depth))} for i in probe],
-        })
-    return {"depth": depth, "shardHeight": shard_height, "cases": cases}
-
-
-def bound_pending_vectors():
-    batch_size, depth = 6, 5
-    cases = []
-    for existing_count, note_count in [(0, 1), (1, 1), (3, 6), (5, 3), (7, 2), (8, 6), (26, 6)]:
-        existing = [200 + i for i in range(existing_count)]
-        note_ids = [9000 + i * 3 for i in range(note_count)]
-        padded = note_ids + [0] * (batch_size - note_count)
-        current_root = root(existing, depth)
-        new_root = root(existing + note_ids, depth)
-        words = padded + [current_root, new_root, existing_count, existing_count + note_count]
-        cases.append({
-            "existing": decimals(existing),
-            "noteIds": decimals(note_ids),
-            "currentNoteIndex": str(existing_count),
-            "currentNotesRoot": str(current_root),
-            "frontier": decimals(next_leaf_frontier(existing, depth)),
-            "newNotesRoot": str(new_root),
-            "newNoteIndex": str(existing_count + note_count),
-            "words": decimals(words),
-            **bind_calldata(words),
-        })
-    return {"batchSize": batch_size, "treeDepth": depth, "cases": cases}
-
-
-def sha_pending_vectors():
-    batch_size, depth = 4, 4
-    cases = []
-    for existing_count, pending in [(0, [11, 12]), (2, [333, 444, 555]), (5, [21, 22, 23, 24]), (3, [])]:
-        existing = [100 + i for i in range(existing_count)]
-        padded = pending + [0] * (batch_size - len(pending))
-        leaves = list(existing)
-        rows = []
-        for note in padded:
-            if note == 0:
-                rows.append([0] * depth)
-                continue
-            leaves.append(note)
-            rows.append(siblings(leaves, len(leaves) - 1, depth))
-        current_root, new_root = root(existing, depth), root(leaves, depth)
-        digest_input = b"".join(
-            value.to_bytes(32, "big")
-            for value in padded + [current_root, new_root, existing_count, len(leaves)]
-        )
-        cases.append({
-            "existing": decimals(existing),
-            "pendingNoteIds": decimals(pending),
-            "currentNoteIndex": str(existing_count),
-            "inputHash": str(int.from_bytes(hashlib.sha256(digest_input).digest(), "big")),
-            "currentNotesRoot": str(current_root),
-            "paddedPendingNoteIds": decimals(padded),
-            "siblings": [decimals(row) for row in rows],
-            "newNotesRoot": str(new_root),
-        })
-    return {"batchSize": batch_size, "treeDepth": depth, "cases": cases}
-
-
 def main():
     check_poseidon()
     check_keccak()
     vectors = {
         "_comment": (
-            "Protocol-layer vectors over the BLS12-381 scalar field, computed by "
-            "bls12_381_protocol_vectors.py from the definitions: Poseidon from "
+            "Calldata binding vectors over the BLS12-381 scalar field, computed by "
+            "bls12_381_calldata_vectors.py from the definitions: Poseidon from "
             "poseidon_bls12_381_constants.json, Keccak-256 and SHA-256 from the "
             "Python implementation in that file."
         ),
-        "notes": note_vectors(),
         "calldata": calldata_vectors(),
-        "trees": tree_vectors(),
-        "sharded": sharded_vectors(),
-        "boundPending": bound_pending_vectors(),
-        "shaPending": sha_pending_vectors(),
     }
-    (HERE / "bls12_381_protocol_vectors.json").write_text(json.dumps(vectors, indent=1) + "\n")
+    (HERE / "bls12_381_calldata_vectors.json").write_text(json.dumps(vectors, indent=1) + "\n")
 
 
 if __name__ == "__main__":

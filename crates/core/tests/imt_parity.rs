@@ -1,12 +1,12 @@
 //! Golden-vector parity for the IMT + sharded tree vs `@zk-kit/imt`. The sharded
 //! witness is proven equal to the flat IMT proof, so the same `@zk-kit` proofs are
 //! the oracle for both.
-
+#![cfg(feature = "bn254")]
 // The unpinned `verify_proof` stays covered until it is removed.
 #![allow(deprecated)]
 
 use curvy_core::field::{Fr, fr_from_dec, fr_to_dec};
-use curvy_core::imt::{Imt, sharded_root, sharded_witness, verify_proof, verify_proof_at_depth};
+use curvy_core::imt::{Imt, ShardedNotesTree, verify_proof, verify_proof_at_depth};
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -106,15 +106,20 @@ fn sharded_matches_flat_imt() {
     assert!(!vecs.is_empty());
     for v in &vecs {
         let leaves: Vec<Fr> = v.leaves.iter().map(|s| fr(s)).collect();
+        let mut tree = ShardedNotesTree::new(v.depth, v.shard_height).unwrap();
+        for w in &v.witnesses {
+            tree.mark_owned(leaves[w.leaf_index], w.leaf_index).unwrap();
+        }
+        tree.append_many(&leaves).unwrap();
         assert_eq!(
-            fr_to_dec(&sharded_root(&leaves, v.depth, v.shard_height)),
+            fr_to_dec(&tree.root()),
             v.root,
             "sharded root (depth {}, shardHeight {})",
             v.depth,
             v.shard_height,
         );
         for w in &v.witnesses {
-            let proof = sharded_witness(&leaves, w.leaf_index, v.depth, v.shard_height);
+            let proof = tree.witness(leaves[w.leaf_index]).unwrap();
             assert_eq!(
                 dec(&proof.siblings),
                 w.siblings,

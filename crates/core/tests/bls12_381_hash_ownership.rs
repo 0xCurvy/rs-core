@@ -1,7 +1,7 @@
 //! Hash note ownership against `testdata/v4_ownership.json`, the published test
 //! values of five accounts and five notes. The secret values of the accounts are
 //! checked in the module's own tests, since no public call returns them.
-#![cfg(feature = "poseidon-bls12-381")]
+#![cfg(feature = "bls12-381")]
 
 use curvy_core::account_secret::AccountSecret;
 use curvy_core::bls12_381::field::{
@@ -61,18 +61,18 @@ fn notes_and_nullifiers_match() {
     let mut checked = 0;
     for vector in notes {
         let pk_hash = fr_from_dec(text(vector, "pkHash"));
-        let shared_secret = fr_to_be_32(&fr_from_dec(text(vector, "sharedSecret")));
+        let note_secret = fr_to_be_32(&fr_from_dec(text(vector, "sharedSecret")));
         let amount: u128 = text(vector, "amount").parse().unwrap();
         let token: u32 = text(vector, "token").parse().unwrap();
 
-        let owner = owner_hash(pk_hash, &shared_secret).unwrap();
+        let owner = owner_hash(pk_hash, &note_secret).unwrap();
         assert_eq!(fr_to_dec(&owner), text(vector, "ownerHash"));
         let id = note_id(owner, amount, token).unwrap();
         assert_eq!(fr_to_dec(&id), text(vector, "noteId"));
 
-        let note = delivered_note(pk_hash, &shared_secret, amount, token).unwrap();
+        let note = delivered_note(pk_hash, &note_secret, amount, token).unwrap();
         assert_eq!((note.owner_hash, note.note_id), (owner, id));
-        assert_eq!(fr_to_dec(&note.shared_secret), text(vector, "sharedSecret"));
+        assert_eq!(fr_to_dec(&note.note_secret), text(vector, "sharedSecret"));
 
         let account = accounts
             .iter()
@@ -109,10 +109,10 @@ fn inputs_out_of_range_are_refused() {
     for first in [0x40, 0x80, 0xff] {
         let mut secret = [0; 32];
         secret[0] = first;
-        assert_eq!(owner_hash(pk_hash, &secret), Err(InvalidNote::SharedSecret));
+        assert_eq!(owner_hash(pk_hash, &secret), Err(InvalidNote::NoteSecret));
         assert_eq!(
             delivered_note(pk_hash, &secret, 1, 1),
-            Err(InvalidNote::SharedSecret)
+            Err(InvalidNote::NoteSecret)
         );
     }
     // A shared secret of 0 is a field element like any other.

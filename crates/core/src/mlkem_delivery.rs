@@ -19,8 +19,8 @@
 //!
 //! ## Constructions
 //!
-//! `H` is SHA3-256. Every HKDF is HKDF-SHA-256 with salt [`DELIVERY_SALT`];
-//! its `info` is an ASCII label, followed by `0x00` and the parameters when the
+//! `H` is SHA3-256. Every HKDF of a delivery is HKDF-SHA-256 with salt
+//! [`DELIVERY_SALT`]; its `info` is an ASCII label, followed by `0x00` and the parameters when the
 //! derivation has any. `low254` clears the top two bits of 32 bytes.
 //!
 //! | Value | Construction | Size |
@@ -56,13 +56,23 @@
 //! compute the note id, then [`ShortRecords::seal`]. Two spends never share a
 //! first nullifier, so no self record key is used twice.
 //!
+//! ## Key versions
+//!
+//! The first view key of an account has version 0, and each new one the next number;
+//! none is skipped. An account's address record names the version payers send to. Notes
+//! sent to older versions stay readable only with those versions, so an account scans
+//! with every version from 0 to the one in its address record, after a restore too.
+//!
 //! ## Contracts
 //!
 //! - A scan result is a candidate, and so is an opened short record. Outputs
 //!   carry no authentication tag: the caller recomputes each note id from (note
-//!   secret, amount, token id) and compares it with the note id on chain before
-//!   treating the output as a note. An altered output byte opens to a different
-//!   amount or token id.
+//!   secret, amount, token id) and compares it with the note id posted in the record's
+//!   own slot before treating the output as a note. An altered output byte opens to a
+//!   different amount or token id.
+//! - A payer can post one record and note id several times. All copies pass that
+//!   comparison, and only one of them can be spent: count each note id once. With the
+//!   `bls12-381` feature, `bls12_381::received::ReceivedNotes` makes both checks.
 //! - A scan passes over a record of any other length without an error.
 //! - Scanning runs on the user's own device. Nothing observable outside the
 //!   device (a network request, notification, log line or UI change) depends
@@ -76,8 +86,11 @@
 //! ## Scan modes
 //!
 //! With the `mlkem-fast-scan` feature, `MlKem1024ViewKey::set_scan_mode`
-//! selects how a view key scans. Both modes accept exactly the same
-//! announcements and portal records.
+//! selects how a view key scans. Both modes give the same result for every announcement
+//! and portal record that encapsulates correctly. For a malformed ciphertext, one that
+//! ML-KEM.Decaps rejects implicitly, the conformant mode can report a candidate that the
+//! fast mode passes over: only a sender who knows the view key's `z`, or a chance of
+//! `2^-64`, gives it a matching tag. Such a candidate is no note.
 //!
 //! | Mode | Per announcement | When the scan tag matches |
 //! |---|---|---|
@@ -113,7 +126,8 @@ mod short_records;
 
 pub use account_challenge::{
     ACCOUNT_CHALLENGE_ANSWER_LEN, ACCOUNT_CHALLENGE_LEN, ACCOUNT_CHALLENGE_SALT, AccountChallenge,
-    account_challenge,
+    ChallengeContext, ChallengeError, InvalidChallengeContext, account_challenge,
+    verify_account_answer,
 };
 pub use short_records::{
     FIRST_SHORT_CYCLE, NOTE_SLOTS, NoteSlot, PaymentSecret, SHORT_RECORD_LEN, SHORT_RECORD_TAG_LEN,
@@ -184,6 +198,7 @@ impl std::error::Error for InvalidAmount {}
 
 /// Why [`send_payment`] built no announcement.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum SendError {
     /// The amount is 0 or above [`MAX_AMOUNT`].
     Amount(InvalidAmount),
@@ -274,32 +289,36 @@ impl fmt::Debug for MlKem1024ViewPublicKey {
 
 /// The ML-KEM-1024 decapsulation key with its expanded matrix, for the kernel
 /// this CPU runs: NEON on aarch64, AVX2 on x86_64 CPUs that have it, portable
-/// code elsewhere. libcrux erases the private key when it is dropped.
+/// code elsewhere. Each is boxed and generated in place, so that no copy of the key is
+/// left on the stack. libcrux erases the private key when it is dropped.
 enum DecapsulationKey {
     #[cfg(not(target_arch = "aarch64"))]
-    Portable(mlkem1024::portable::unpacked::MlKem1024KeyPairUnpacked),
+    Portable(Box<mlkem1024::portable::unpacked::MlKem1024KeyPairUnpacked>),
     #[cfg(target_arch = "aarch64")]
-    Neon(mlkem1024::neon::unpacked::MlKem1024KeyPairUnpacked),
+    Neon(Box<mlkem1024::neon::unpacked::MlKem1024KeyPairUnpacked>),
     #[cfg(target_arch = "x86_64")]
-    Avx2(mlkem1024::avx2::unpacked::MlKem1024KeyPairUnpacked),
+    Avx2(Box<mlkem1024::avx2::unpacked::MlKem1024KeyPairUnpacked>),
 }
 
 impl DecapsulationKey {
     fn generate(seed: &[u8; MLKEM_SEED_LEN]) -> Self {
         #[cfg(target_arch = "aarch64")]
         {
-            Self::Neon(mlkem1024::neon::unpacked::generate_key_pair(*seed))
+            let mut key = Box::default();
+            mlkem1024::neon::unpacked::generate_key_pair_mut(*seed, &mut key);
+            Self::Neon(key)
         }
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(not(target_arch = "aarch64"))]
         {
+            #[cfg(target_arch = "x86_64")]
             if std::is_x86_feature_detected!("avx2") {
-                return Self::Avx2(mlkem1024::avx2::unpacked::generate_key_pair(*seed));
+                let mut key = Box::default();
+                mlkem1024::avx2::unpacked::generate_key_pair_mut(*seed, &mut key);
+                return Self::Avx2(key);
             }
-            Self::Portable(mlkem1024::portable::unpacked::generate_key_pair(*seed))
-        }
-        #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
-        {
-            Self::Portable(mlkem1024::portable::unpacked::generate_key_pair(*seed))
+            let mut key = Box::default();
+            mlkem1024::portable::unpacked::generate_key_pair_mut(*seed, &mut key);
+            Self::Portable(key)
         }
     }
 
@@ -355,15 +374,15 @@ impl DecapsulationKey {
 /// [`MlKem1024ViewPublicKey`]; it cannot spend. The key is erased on drop, the
 /// type is not `Clone`, and `Debug` prints only the public key hash.
 pub struct MlKem1024ViewKey {
-    decapsulation_key: Box<DecapsulationKey>,
+    decapsulation_key: DecapsulationKey,
     view_public_key: MlKem1024ViewPublicKey,
     self_record_key: SelfRecordKey,
     #[cfg(feature = "mlkem-fast-scan")]
     fast_scan: Option<fast_scan::FastScanKey>,
 }
 
-/// How a view key scans. Both modes accept exactly the same announcements and
-/// portal records.
+/// How a view key scans. Both modes give the same result for every announcement and
+/// portal record that encapsulates correctly.
 #[cfg(feature = "mlkem-fast-scan")]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ScanMode {
@@ -381,7 +400,7 @@ impl MlKem1024ViewKey {
     /// Builds the view key from a 64-byte ML-KEM seed `d ‖ z` (FIPS 203
     /// ML-KEM.KeyGen_internal).
     pub fn from_view_key_seed(view_key_seed: &[u8; MLKEM_SEED_LEN]) -> Self {
-        let decapsulation_key = Box::new(DecapsulationKey::generate(view_key_seed));
+        let decapsulation_key = DecapsulationKey::generate(view_key_seed);
         let view_public_key = MlKem1024ViewPublicKey::from_checked(decapsulation_key.public_key());
         Self {
             decapsulation_key,
@@ -418,7 +437,7 @@ impl MlKem1024ViewKey {
     }
 
     /// Builds the view key of `key_version` from an account secret
-    /// ([`AccountSecret::mlkem1024_view_key_seed`]).
+    /// ([`AccountSecret::mlkem1024_view_key_seed`]). Versions start at 0.
     pub fn from_account_secret(account_secret: &AccountSecret, key_version: u32) -> Self {
         Self::from_view_key_seed(&account_secret.mlkem1024_view_key_seed(key_version))
     }
@@ -676,6 +695,7 @@ impl fmt::Debug for ReceivedOutput {
 /// The output of an announcement addressed to the recipient, and the payment
 /// secret it shares with the payer.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ReceivedPayment {
     /// The opened output.
     pub output: ReceivedOutput,
@@ -685,6 +705,7 @@ pub struct ReceivedPayment {
 
 /// What [`send_payment`] built: the announcement to post, the note secret of its
 /// output, and the payment secret the recipient will share.
+#[non_exhaustive]
 pub struct SentPayment {
     /// `kem_ciphertext ‖ scan_tag ‖ output`.
     pub announcement: [u8; ANNOUNCEMENT_LEN],
@@ -702,6 +723,7 @@ impl fmt::Debug for SentPayment {
 
 /// What [`send_portal_record`] built: the portal record to post and the portal
 /// owner blinding.
+#[non_exhaustive]
 pub struct SentPortalRecord {
     /// `kem_ciphertext ‖ scan_tag`.
     pub portal_record: [u8; PORTAL_RECORD_LEN],
@@ -865,8 +887,9 @@ impl OutputKeys {
     }
 }
 
-fn check_amount(amount: u128) -> Result<(), InvalidAmount> {
-    let in_range = (1..=MAX_AMOUNT).contains(&amount);
+/// Refuses an amount that no note has. The only branch is on the result.
+pub(crate) fn check_amount(amount: u128) -> Result<(), InvalidAmount> {
+    let in_range = (amount != 0) & (amount <= MAX_AMOUNT);
     #[cfg(feature = "leakage")]
     let in_range = crate::leakage::public_flag(in_range);
     if in_range { Ok(()) } else { Err(InvalidAmount) }
@@ -952,6 +975,58 @@ mod tests {
 
     fn array<const N: usize>(text: &str) -> [u8; N] {
         unhex(text).try_into().unwrap()
+    }
+
+    /// The encapsulation randomness is 32 bytes of the generator, new for every record:
+    /// over 64 draws each bit takes both values.
+    #[test]
+    fn every_bit_of_the_encapsulation_randomness_varies() {
+        let (mut ones, mut zeros) = ([0_u8; 32], [0_u8; 32]);
+        for _ in 0..64 {
+            let randomness = random_32().unwrap();
+            for (position, byte) in randomness.iter().enumerate() {
+                ones[position] |= byte;
+                zeros[position] |= !byte;
+            }
+        }
+        assert_eq!((ones, zeros), ([0xff; 32], [0xff; 32]));
+
+        let key = MlKem1024ViewKey::from_view_key_seed(&[5; 64]);
+        let recipient = key.view_public_key();
+        let output = PaymentOutput {
+            amount: 1,
+            token_id: 1,
+        };
+        let payment = || send_payment(recipient, &output).unwrap();
+        let (a, b) = (payment(), payment());
+        assert_ne!(
+            a.announcement[..KEM_CIPHERTEXT_LEN],
+            b.announcement[..KEM_CIPHERTEXT_LEN]
+        );
+        assert_ne!(a.note_secret, b.note_secret);
+        let deposit = || send_portal_record(recipient).unwrap();
+        assert_ne!(
+            deposit().portal_owner_blinding,
+            deposit().portal_owner_blinding
+        );
+    }
+
+    /// A sender that knows `z` can tag a malformed ciphertext for the implicit rejection
+    /// secret. Only the conformant mode reports it, and it is no note.
+    #[cfg(feature = "mlkem-fast-scan")]
+    #[test]
+    fn only_a_malformed_ciphertext_tells_the_scan_modes_apart() {
+        let seed = [9; 64];
+        let mut key = MlKem1024ViewKey::from_view_key_seed(&seed);
+        let mut record = [7_u8; PORTAL_RECORD_LEN];
+        let rejected = key
+            .decapsulation_key
+            .decapsulate(record[..KEM_CIPHERTEXT_LEN].try_into().unwrap());
+        let tag = scan_tag(&rejected, &key.view_public_key().hash());
+        record[KEM_CIPHERTEXT_LEN..].copy_from_slice(&tag);
+        assert!(key.scan_portal_record(&record).is_some());
+        key.set_scan_mode(ScanMode::Fast);
+        assert!(key.scan_portal_record(&record).is_none());
     }
 
     #[test]

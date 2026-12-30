@@ -103,7 +103,8 @@ implementations.
 ## Runtime dependencies
 
 The compiled crates link only against dependencies from crates.io under
-MIT, Apache-2.0, BSD-3-Clause, Unicode-3.0, or Zlib terms. The exact set is
+MIT, Apache-2.0, Apache-2.0 WITH LLVM-exception, BSD-3-Clause, CC0-1.0, ISC,
+Unicode-3.0, or Zlib terms. The exact set is
 pinned in `Cargo.lock` and enforced on every CI run by `cargo deny` (see
 `deny.toml`). Those dependencies are not redistributed in this repository and
 retain their own licenses.

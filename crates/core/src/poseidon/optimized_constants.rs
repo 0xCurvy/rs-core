@@ -12,7 +12,7 @@ use ark_ff::{BigInt, PrimeField};
 use sha2::{Digest, Sha256};
 
 use super::Element;
-use crate::{field::Fr, secret_field::Element as SecretField};
+use crate::{field::Fr, secret_field::bn254::Element as SecretField};
 
 const CONSTANTS: &[u8] = include_bytes!("../../testdata/poseidon_constants_optimized.bin");
 const FIELD_BYTES: usize = 32;

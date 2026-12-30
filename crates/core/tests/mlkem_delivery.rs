@@ -3,6 +3,8 @@
 //! hashes in `testdata/account_secret_vectors.json`, plus round trips and
 //! input errors.
 
+use std::num::NonZeroU64;
+
 use curvy_core::account_secret::AccountSecret;
 use curvy_core::mlkem_delivery::{
     ANNOUNCEMENT_LEN, FIRST_SHORT_CYCLE, InvalidAmount, InvalidViewPublicKey, KEM_CIPHERTEXT_LEN,
@@ -364,9 +366,27 @@ fn debug_prints_no_key_material() {
 
 fn spend(byte: u8) -> SpendContext {
     SpendContext {
-        chain_id: 100,
+        chain_id: NonZeroU64::new(100).unwrap(),
         pool: [0x11; 20],
         first_nullifier: [byte; 32],
+    }
+}
+
+#[test]
+fn a_short_record_is_matched_on_its_whole_tag() {
+    let records = PaymentSecret::from_bytes(&[3; 32]).linked_records();
+    let slot = NoteSlot::ALL[1];
+    let output = PaymentOutput {
+        amount: 7,
+        token_id: 1,
+    };
+    let note_id = [4; 32];
+    let record = records.seal(slot, &output, &note_id).unwrap();
+    assert!(records.open(slot, &record, &note_id).is_some());
+    for index in 0..curvy_core::mlkem_delivery::SHORT_RECORD_TAG_LEN {
+        let mut altered = record;
+        altered[index] ^= 1;
+        assert_eq!(records.open(slot, &altered, &note_id), None, "byte {index}");
     }
 }
 
@@ -385,7 +405,7 @@ fn short_records_open_in_their_own_spend_and_slot_only() {
     let mut spends = [spend(1); 4];
     spends[1].first_nullifier[31] ^= 1;
     spends[2].pool[0] ^= 1;
-    spends[3].chain_id += 1;
+    spends[3].chain_id = NonZeroU64::new(101).unwrap();
     let mut kinds: Vec<ShortRecords> = spends.iter().map(|spend| key.self_records(spend)).collect();
     kinds.push(old_key.self_records(&spends[0]));
     kinds.push(secret.linked_records());

@@ -1,6 +1,7 @@
 //! Recoveries of tokens held by a portal.
 
 use core::fmt;
+use core::num::NonZeroU64;
 
 use zeroize::Zeroizing;
 
@@ -18,7 +19,7 @@ use crate::protocol::field::from_be_bytes_mod;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PortalRecoveryCall {
     /// The id of the portal's chain.
-    pub chain_id: u64,
+    pub chain_id: NonZeroU64,
     /// The portal.
     pub portal: [u8; 20],
     /// The token as the call names it. `address(0)` and `0xEeee…EEeE` are different
@@ -65,7 +66,7 @@ pub fn prepare_portal_recovery(
     let (blinding, owner_hash) = delivered_owner(spend_key.pk_hash(), blinding)?;
     let named = [
         ("ownerHash", owner_hash),
-        ("chainId", Fr::from(call.chain_id)),
+        ("chainId", Fr::from(call.chain_id.get())),
         ("portal", from_be_bytes_mod(&call.portal)),
         ("token", from_be_bytes_mod(&call.token)),
         ("to", from_be_bytes_mod(&call.to)),

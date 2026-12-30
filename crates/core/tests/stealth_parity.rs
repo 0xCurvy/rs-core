@@ -1,6 +1,7 @@
 //! Golden-vector parity for the Domain-A stealth core against the reference
 //! implementation. Validates the dual-curve scheme end-to-end - including the
 //! gnark-GT-tower → secp256k1 `b`-coercion and the BN254/secp256k1 generators.
+#![cfg(feature = "bn254")]
 #![allow(deprecated)]
 
 use curvy_core::stealth::{get_meta, scan, send_with_r};
@@ -94,7 +95,7 @@ fn scan_matches_go() {
         let mut dense_privs = vec![String::new(); sc.rs.len()];
         for m in out {
             dense_pubs[m.index as usize] = m.spending_pub_key;
-            dense_privs[m.index as usize] = m.spending_priv_key;
+            dense_privs[m.index as usize] = m.spending_priv_key.to_string();
         }
         assert_eq!(
             dense_pubs, sc.spending_pub_keys,

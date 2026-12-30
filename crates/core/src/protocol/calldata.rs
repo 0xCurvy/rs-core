@@ -41,8 +41,11 @@ pub const MAX_CALLDATA_WORDS: usize = 8192;
 /// public signals, `[commitment, y, x]`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CalldataBinding<F: ProtocolField> {
+    /// The Poseidon commitment to the words.
     pub commitment: F,
+    /// The words as a polynomial, evaluated at `x`.
     pub y: F,
+    /// The challenge.
     pub x: F,
 }
 
@@ -53,13 +56,17 @@ impl<F: ProtocolField> CalldataBinding<F> {
     }
 }
 
+/// Why calldata words were not bound.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum CalldataError {
     /// The circuits bind at least one word.
     NoWords,
     /// More than [`MAX_CALLDATA_WORDS`] words.
-    TooManyWords { count: usize },
+    TooManyWords {
+        /// The number of words given.
+        count: usize,
+    },
     /// Packed words that are not canonical 32-byte field elements.
     PackedWords(PackedFieldsError),
 }
@@ -153,7 +160,7 @@ pub fn bind_calldata_packed<F: ProtocolField>(
     bind_calldata(&from_be_32_packed(words).map_err(CalldataError::PackedWords)?)
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(feature = "bn254", feature = "bls12-381")))]
 mod tests {
     use super::*;
 
@@ -178,14 +185,15 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "bn254")]
     #[test]
     fn bn254_packed_words_past_the_limit_are_refused_before_decoding() {
         packed_words_past_the_limit_are_refused_before_decoding::<ark_bn254::Fr>();
     }
 
-    #[cfg(feature = "poseidon-bls12-381")]
+    #[cfg(feature = "bls12-381")]
     #[test]
     fn bls12_381_packed_words_past_the_limit_are_refused_before_decoding() {
-        packed_words_past_the_limit_are_refused_before_decoding::<ark_ed_on_bls12_381::Fq>();
+        packed_words_past_the_limit_are_refused_before_decoding::<ark_bls12_381::Fr>();
     }
 }

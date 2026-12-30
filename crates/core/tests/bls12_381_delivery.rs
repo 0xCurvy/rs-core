@@ -1,6 +1,8 @@
 //! Every value of `testdata/v4_delivery.json`: accounts, address records, the
 //! records of two spends slot by slot, a deposit, an exit and a session.
-#![cfg(feature = "poseidon-bls12-381")]
+#![cfg(feature = "bls12-381")]
+
+use std::num::NonZeroU64;
 
 use ark_ff::Zero;
 use curvy_core::account_secret::AccountSecret;
@@ -172,7 +174,7 @@ fn malformed_address_records_are_refused() {
 fn every_note_slot_of_the_published_spends_opens() {
     let v = vectors();
     let spend = SpendContext {
-        chain_id: v["chainId"].as_u64().unwrap(),
+        chain_id: NonZeroU64::new(v["chainId"].as_u64().unwrap()).unwrap(),
         pool: array(text(&v, "pool").strip_prefix("0x").unwrap()),
         first_nullifier: be_32(text(&v, "firstNullifier")),
     };
@@ -192,10 +194,9 @@ fn every_note_slot_of_the_published_spends_opens() {
             match form {
                 "padding" => assert!(record.is_empty()),
                 "announcement" => {
-                    let reader = match text(note, "owner") {
-                        "payee" => Account::read(&v, "payee").view_key(0),
-                        _ => Account::read(&v, "curvy").view_key(0),
-                    };
+                    // The relayer's note is made for the fee view key.
+                    let reader = note["reader"].as_str().unwrap_or(text(note, "owner"));
+                    let reader = Account::read(&v, reader).view_key(0);
                     let received = reader.scan_announcement(&record).unwrap();
                     assert_note(&v, note, &received.output);
                 }
@@ -228,6 +229,23 @@ fn every_note_slot_of_the_published_spends_opens() {
             "padding"
         ]
     );
+}
+
+#[test]
+fn an_account_s_own_record_is_the_published_one() {
+    let v = vectors();
+    let accounts = v["accounts"].as_object().unwrap();
+    assert!(accounts.len() >= 3);
+    for (name, account) in accounts {
+        let secret = array::<32>(text(account, "accountSecret"));
+        let secret = AccountSecret::from_device_copy(&secret).unwrap();
+        let published = AddressRecord::from_bytes(&unhex(text(account, "addressRecord"))).unwrap();
+        let own = AddressRecord::of_account(&secret, published.key_version());
+        assert_eq!(own, published, "{name}");
+        let next = AddressRecord::of_account(&secret, published.key_version() + 1);
+        assert_ne!(next.view_public_key(), published.view_public_key());
+        assert_eq!(next.pk_hash(), published.pk_hash());
+    }
 }
 
 #[test]

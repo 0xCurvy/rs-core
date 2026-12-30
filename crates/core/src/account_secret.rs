@@ -78,7 +78,7 @@ const LABEL_ACCOUNT_SECRET: &[u8] = b"account-secret";
 const LABEL_PASSKEY_WRAP_KEY: &[u8] = b"passkey-wrap-key";
 const LABEL_ACCOUNT_CHECK_ID: &[u8] = b"account-check-id";
 const LABEL_MLKEM1024_VIEW_KEY: &[u8] = b"mlkem1024-view-key";
-#[cfg(any(test, feature = "poseidon-bls12-381"))]
+#[cfg(any(test, feature = "bls12-381"))]
 const LABEL_SPEND_SECRET: &[u8] = b"spend-secret";
 
 /// Where an account secret came from. The origin is public; the SDK records it
@@ -104,6 +104,7 @@ pub enum SecretOrigin {
 
 /// A recovery phrase that does not decode to an account secret.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum PhraseError {
     /// The phrase does not have exactly 24 words; holds the count found.
     WordCount(usize),
@@ -141,6 +142,18 @@ impl fmt::Display for PhraseError {
 
 impl std::error::Error for PhraseError {}
 
+impl PhraseError {
+    /// The stable name of the reason, which the JavaScript binding gives as `code`.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::WordCount(_) => "word-count",
+            Self::UnknownWord { .. } => "unknown-word",
+            Self::Checksum => "checksum",
+            Self::ZeroSecret => "zero-secret",
+        }
+    }
+}
+
 /// An account secret or a `prf` output whose bytes are all zero.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ZeroBytesError;
@@ -153,11 +166,46 @@ impl fmt::Display for ZeroBytesError {
 
 impl std::error::Error for ZeroBytesError {}
 
+/// Why a passkey's `prf` output gives no account secret.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PasskeyError {
+    /// The `prf` output is all zeros.
+    ZeroPrfOutput,
+    /// The secret has another account check id: the passkey belongs to another account.
+    OtherAccount,
+}
+
+impl fmt::Display for PasskeyError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::ZeroPrfOutput => "the passkey's prf output is all zero",
+            Self::OtherAccount => "the passkey belongs to another account",
+        })
+    }
+}
+
+impl std::error::Error for PasskeyError {}
+
+impl PasskeyError {
+    /// The stable name of the reason, which the JavaScript binding gives as `code`.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::ZeroPrfOutput => "zero-secret",
+            Self::OtherAccount => "other-account",
+        }
+    }
+}
+
 /// A passkey blob that gives no account secret.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum UnwrapError {
-    /// The blob's first byte, held here, is not [`PASSKEY_BLOB_VERSION`].
+    /// The blob's first byte, held here, is not [`PASSKEY_BLOB_VERSION`]: a newer format
+    /// made it. Checked before the length, which another version may change.
     UnknownVersion(u8),
+    /// The blob is not [`PASSKEY_BLOB_LEN`] bytes; holds the length found.
+    Length(usize),
     /// The `prf` output is all zeros.
     ZeroPrfOutput,
     /// The blob was wrapped by another passkey, was altered, or does not hold a
@@ -171,6 +219,12 @@ impl fmt::Display for UnwrapError {
             Self::UnknownVersion(version) => {
                 write!(f, "passkey blob has unknown version {version}")
             }
+            Self::Length(length) => {
+                write!(
+                    f,
+                    "passkey blob is {length} bytes; expected {PASSKEY_BLOB_LEN}"
+                )
+            }
             Self::ZeroPrfOutput => f.write_str("the passkey's prf output is all zero"),
             Self::Rejected => f.write_str("passkey blob does not open with this passkey"),
         }
@@ -178,6 +232,18 @@ impl fmt::Display for UnwrapError {
 }
 
 impl std::error::Error for UnwrapError {}
+
+impl UnwrapError {
+    /// The stable name of the reason, which the JavaScript binding gives as `code`.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::UnknownVersion(_) => "unknown-version",
+            Self::Length(_) => "invalid-argument",
+            Self::ZeroPrfOutput => "zero-secret",
+            Self::Rejected => "unwrap-failed",
+        }
+    }
+}
 
 /// The system generator could not produce random bytes.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -211,14 +277,26 @@ impl AccountSecret {
         Ok(secret)
     }
 
-    /// Derives the secret from the `prf` output the first passkey returned for
-    /// [`PRF_INPUT_DERIVE`]. A different passkey gives a different secret; the
-    /// account check id tells them apart.
-    pub fn from_passkey_prf(prf_output: &[u8; PRF_OUTPUT_LEN]) -> Result<Self, ZeroBytesError> {
-        refuse_zero(prf_output)?;
+    /// Derives the secret from the `prf` output that the account's passkey returned for
+    /// [`PRF_INPUT_DERIVE`].
+    ///
+    /// Every passkey gives a valid secret, so the wrong one opens another, empty account.
+    /// Store [`AccountSecret::account_check_id`] when the account is made and pass it as
+    /// `expected_check_id` at every later sign-in; `None` accepts any passkey. The
+    /// passkey is the account: without a recovery phrase or a wrapped copy, losing it
+    /// loses the account.
+    pub fn from_passkey_prf(
+        prf_output: &[u8; PRF_OUTPUT_LEN],
+        expected_check_id: Option<&[u8; CHECK_ID_LEN]>,
+    ) -> Result<Self, PasskeyError> {
+        let zero = |_| PasskeyError::ZeroPrfOutput;
+        refuse_zero(prf_output).map_err(zero)?;
         let mut secret = Self::zeroed();
         hkdf_into(prf_output, &[LABEL_ACCOUNT_SECRET], &mut secret.0[..]);
-        refuse_zero(&secret.0)?;
+        refuse_zero(&secret.0).map_err(zero)?;
+        if expected_check_id.is_some_and(|expected| *expected != secret.account_check_id()) {
+            return Err(PasskeyError::OtherAccount);
+        }
         Ok(secret)
     }
 
@@ -302,15 +380,20 @@ impl AccountSecret {
         Self::from_bytes(bytes)
     }
 
-    /// Opens a 73-byte passkey blob with the `prf` output the wrapping passkey
+    /// Opens a passkey blob with the `prf` output the wrapping passkey
     /// returned for [`PRF_INPUT_WRAP`].
     pub fn unwrap_with_passkey(
         prf_output: &[u8; PRF_OUTPUT_LEN],
-        blob: &[u8; PASSKEY_BLOB_LEN],
+        blob: &[u8],
     ) -> Result<Self, UnwrapError> {
-        if blob[0] != PASSKEY_BLOB_VERSION {
-            return Err(UnwrapError::UnknownVersion(blob[0]));
+        if let Some(&version) = blob.first()
+            && version != PASSKEY_BLOB_VERSION
+        {
+            return Err(UnwrapError::UnknownVersion(version));
         }
+        let blob: &[u8; PASSKEY_BLOB_LEN] = blob
+            .try_into()
+            .map_err(|_| UnwrapError::Length(blob.len()))?;
         refuse_zero(prf_output).map_err(|_| UnwrapError::ZeroPrfOutput)?;
         let kek = wrap_key(prf_output);
         let kw = KwAes256::new_from_slice(&kek[..]).expect("AES-256 key is 32 bytes");
@@ -371,8 +454,9 @@ impl AccountSecret {
     }
 
     /// The 64-byte ML-KEM-1024 view key seed `d ‖ z` (FIPS 203) for
-    /// `key_version`. The recovery phrase restores every version. The seed is
-    /// secret; the caller must erase every copy after use.
+    /// `key_version`. The recovery phrase restores every version; the key versions of
+    /// [`crate::mlkem_delivery`] say which ones an account uses. The seed is secret; the
+    /// caller must erase every copy after use.
     pub fn mlkem1024_view_key_seed(&self, key_version: u32) -> Zeroizing<[u8; MLKEM_SEED_LEN]> {
         let mut seed = Zeroizing::new([0_u8; MLKEM_SEED_LEN]);
         hkdf_into(
@@ -384,7 +468,7 @@ impl AccountSecret {
     }
 
     /// The account's spend secret: 32 big-endian bytes, a 254-bit value.
-    #[cfg(any(test, feature = "poseidon-bls12-381"))]
+    #[cfg(any(test, feature = "bls12-381"))]
     pub(crate) fn spend_secret(&self) -> Zeroizing<[u8; 32]> {
         let mut spend_secret = Zeroizing::new([0_u8; 32]);
         hkdf_into(&self.0[..], &[LABEL_SPEND_SECRET], &mut spend_secret[..]);

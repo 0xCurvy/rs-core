@@ -118,6 +118,7 @@
      "slot": 2,
      "form": "announcement",
      "owner": "relayer",
+     "reader": "curvy",
      "amount": "78",
      "token": 1,
      "noteSecret": "0f018b2dbbc32cb5e911714c0a09228884d0296eea2f6dbbdec61d1b31375309",

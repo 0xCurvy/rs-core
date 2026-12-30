@@ -20,7 +20,7 @@ mod constants;
 mod optimized_constants;
 
 use crate::field::Fr;
-use crate::secret_field::{self, Element as SecretField};
+use crate::secret_field::bn254::{self as secret_field, Element as SecretField};
 #[cfg(any(test, feature = "leakage"))]
 use ark_ff::AdditiveGroup;
 use std::ops::{Add, AddAssign, Mul};

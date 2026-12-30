@@ -1,4 +1,4 @@
-//! Poseidon hash over the BLS12-381 scalar field `r`, feature `poseidon-bls12-381`.
+//! Poseidon hash over the BLS12-381 scalar field `r`, feature `bls12-381`.
 //!
 //! circomlib's construction (`x^5`, `R_F = 8`, the same `R_P` per width as the
 //! BN254 [`crate::poseidon`](mod@crate::poseidon)) with round constants and MDS matrices generated
@@ -20,13 +20,12 @@ mod constants;
 #[cfg(feature = "poseidon-optimized")]
 mod optimized_constants;
 
-use ark_ed_on_bls12_381::Fq;
 use ark_ff::{AdditiveGroup, BigInt};
 use crypto_bigint::{U256, const_monty_params, modular::ConstMontyForm};
 use zeroize::Zeroizing;
 
 /// The BLS12-381 scalar field (Jubjub's base field).
-pub type Fr = Fq;
+pub type Fr = ark_bls12_381::Fr;
 
 const_monty_params!(
     Modulus,

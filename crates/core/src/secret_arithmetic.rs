@@ -4,7 +4,7 @@
 use crate::{
     babyjubjub::{BASE8, Point},
     field::Fr,
-    secret_field::{self, Element as F},
+    secret_field::bn254::{self as secret_field, Element as F},
 };
 use ark_ff::{BigInteger, PrimeField};
 use crypto_bigint::{

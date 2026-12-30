@@ -8,9 +8,12 @@ use std::fmt;
 use num_bigint::BigUint;
 use zeroize::{Zeroize, Zeroizing};
 
+/// Text that is no 256-bit decimal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DecimalU256Error {
+    /// The text is empty, or holds a character that is not a digit.
     InvalidDecimal,
+    /// The integer is 2^256 or more.
     OutOfRange,
 }
 
@@ -54,7 +57,11 @@ pub fn try_decimal_bytes_into_le_32(s: &[u8], out: &mut [u8; 32]) -> Result<(), 
         return Err(DecimalU256Error::InvalidDecimal);
     }
     if s.len() > 78 {
-        return Err(DecimalU256Error::OutOfRange);
+        return Err(if s.iter().all(u8::is_ascii_digit) {
+            DecimalU256Error::OutOfRange
+        } else {
+            DecimalU256Error::InvalidDecimal
+        });
     }
     let mut padded = Zeroizing::new([b'0'; 78]);
     padded[78 - s.len()..].copy_from_slice(s);
@@ -89,6 +96,25 @@ pub fn try_decimal_bytes_into_le_32(s: &[u8], out: &mut [u8; 32]) -> Result<(), 
     Ok(())
 }
 
+/// The decimal digits of a 256-bit little-endian integer, without leading zeroes. Every
+/// intermediate value is erased.
+#[cfg(feature = "bn254")]
+pub(crate) fn le_32_to_dec(value: &[u8; 32]) -> Zeroizing<String> {
+    let mut digits = Zeroizing::new([0_u8; 78]);
+    for byte in value.iter().rev() {
+        let mut carry = u16::from(*byte);
+        for digit in digits.iter_mut().rev() {
+            carry += u16::from(*digit) * 256;
+            *digit = (carry % 10) as u8;
+            carry /= 10;
+        }
+    }
+    let first = digits.iter().position(|digit| *digit != 0).unwrap_or(77);
+    let mut text = Zeroizing::new(String::with_capacity(78));
+    text.extend(digits[first..].iter().map(|digit| char::from(b'0' + digit)));
+    text
+}
+
 /// Parses a non-negative decimal integer without field reduction.
 pub fn dec_to_biguint(s: &str) -> BigUint {
     BigUint::from_str(s).unwrap_or_else(|_| panic!("invalid decimal integer"))
@@ -106,9 +132,11 @@ pub fn try_dec_to_u256(s: &str) -> Result<BigUint, &'static str> {
     Ok(value)
 }
 
-/// Decodes hex with Node `Buffer.from(hex, "hex")` semantics.
+/// Decodes ASCII text as Node's `Buffer.from(text, "hex")` does.
 ///
 /// Stops at the first invalid pair and drops a trailing nibble. Does not strip `0x`.
+/// For other text the two differ: Node reads the low byte of each UTF-16 unit, so `aı`
+/// (U+0131) is `a1` there and nothing here.
 pub fn from_hex_lossy(s: &str) -> Vec<u8> {
     let bytes = s.as_bytes();
     let mut out = Vec::with_capacity(bytes.len() / 2);
@@ -125,11 +153,28 @@ pub fn from_hex_lossy(s: &str) -> Vec<u8> {
     out
 }
 
+/// Text that is not the hexadecimal digits of the expected bytes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HexDecodeError {
-    OddLength { actual: usize },
-    InvalidCharacter { character: char, index: usize },
-    WrongLength { expected: usize, actual: usize },
+    /// The text has an odd number of digits.
+    OddLength {
+        /// The number of digits.
+        actual: usize,
+    },
+    /// A character is not a hexadecimal digit.
+    InvalidCharacter {
+        /// The character.
+        character: char,
+        /// Its position.
+        index: usize,
+    },
+    /// The text gives another number of bytes than expected.
+    WrongLength {
+        /// The expected number of bytes.
+        expected: usize,
+        /// The number of bytes given.
+        actual: usize,
+    },
 }
 
 impl fmt::Display for HexDecodeError {
@@ -265,6 +310,19 @@ pub fn biguint_to_le_bytes(value: &BigUint, len: usize) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "bn254")]
+    #[test]
+    fn little_endian_bytes_to_decimal_round_trips() {
+        let max = (BigUint::from(1_u8) << 256) - BigUint::from(1_u8);
+        let mut values = vec![BigUint::from(0_u8), BigUint::from(10_u8), max];
+        values.extend((0..256).map(|bit| BigUint::from(1_u8) << bit));
+        for value in values {
+            let mut bytes = biguint_to_be_32(&value);
+            bytes.reverse();
+            assert_eq!(*le_32_to_dec(&bytes), value.to_string());
+        }
+    }
 
     #[test]
     fn fixed_decimal_matches_biguint_across_u256_boundaries() {

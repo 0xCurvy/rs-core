@@ -1,5 +1,5 @@
 [workspace]
-resolver = "2"
+resolver = "3"
 members = [
   "bindings/ffi",
   "bindings/node",
@@ -15,6 +15,18 @@ members = [
 # Default host checks cover the pure core and graph evaluator; wasm/prover builds
 # remain explicit because they have separate target/feature matrices.
 default-members = ["crates/core", "crates/witness"]
+
+# Every member sets `lints.workspace = true`, except `bindings/ffi`, whose own table
+# allows unsafe code. A file that needs it elsewhere allows it itself.
+[workspace.lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+dbg_macro = "deny"
+todo = "deny"
+undocumented_unsafe_blocks = "deny"
+unimplemented = "deny"
 
 [workspace.package]
 edition = "2024"
@@ -42,7 +54,6 @@ rust-version = "1.97"
 [workspace.dependencies]
 ark-bn254 = { version = "0.6.0", default-features = false, features = ["std"] }
 ark-bls12-381 = { version = "0.6.0", default-features = false, features = ["std"] }
-ark-ed-on-bls12-381 = { version = "0.6.0", default-features = false, features = ["std"] }
 ark-ff = { version = "0.6.0", default-features = false, features = ["std"] }
 # Domain A (stealth core): BN254 pairing + secp256k1, via arkworks.
 ark-ec = { version = "0.6.0", default-features = false, features = ["std"] }
@@ -52,8 +63,8 @@ ark-relations = { version = "0.6.0", default-features = false, features = ["std"
 ark-serialize = { version = "0.6.0", default-features = false, features = ["std"] }
 ark-std = { version = "0.6.0", default-features = false, features = ["std"] }
 ark-secp256k1 = { version = "0.6.0", default-features = false, features = ["std"] }
-# RNG for stealth key/ephemeral generation (rust-random). "js" backend on wasm.
-getrandom = { version = "0.2.17", features = ["js"] }
+# The system generator. The WebAssembly modules turn on its `js` backend.
+getrandom = "0.2.17"
 num-bigint = "0.5.1"
 byteorder = "1.5.0"
 serde = { version = "1.0.230", features = ["derive"] }
@@ -86,8 +97,6 @@ sha2 = { version = "0.11.0", features = ["zeroize"] }
 # Keccak-256 for the calldata binding's challenge, which the aggregator contract
 # derives with the EVM's keccak256 - RustCrypto.
 sha3 = { version = "0.12.0", features = ["zeroize"] }
-# BLAKE2b-512 for the Jubjub EdDSA key and nonce derivation (`curvy_core::bls12_381::eddsa`) - RustCrypto.
-blake2 = "0.10.6"
 zeroize = "1.9.0"
 # Fixed-width RustCrypto arithmetic for secret BabyJubjub signing operations.
 crypto-bigint = { version = "0.7.9", default-features = false, features = ["zeroize"] }

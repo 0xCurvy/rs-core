@@ -1,18 +1,20 @@
 //! Pending-notes commitment, calldata-bound.
 //!
 //! The circuit appends the batch to the notes tree in one pass from the tree's
-//! frontier, and is bound to the words `commitPendingNotes` hashes,
-//! `[pendingNoteIds..., currentRoot, newRoot, currentIndex, newIndex]`, through
-//! [`super::calldata`]. The contract is sent only the real note ids; the padding
-//! zeros at the end of the batch are part of the words but never posted.
+//! frontier, instead of opening a path per note, and is bound to the words
+//! `commitPendingNotes` hashes,
+//! `[pendingNoteIds..., currentRoot, newRoot, currentIndex, newIndex]`,
+//! through [`crate::calldata`] rather than a SHA-256 input hash. The contract is
+//! sent only the real note ids; the padding zeros at the end of the batch are
+//! part of the words but never posted.
 
 use ark_ff::AdditiveGroup;
 use serde::Serialize;
 
-use super::calldata::{CalldataBinding, CalldataError, MAX_CALLDATA_WORDS, bind_calldata};
-use super::field::{PackedFieldsError, ProtocolField, from_be_32_packed, to_dec};
-use super::tree::{AppendableNotesTree, TreeError};
-use super::witness::MAX_PENDING_BATCH_SIZE;
+use super::MAX_PENDING_BATCH_SIZE;
+use crate::calldata::{CalldataBinding, CalldataError, MAX_CALLDATA_WORDS, bind_calldata};
+use crate::field::{Fr, PackedFieldsError, fr_from_be_32_packed, fr_to_dec};
+use crate::imt::{AppendableNotesTree, TreeError};
 
 // The words are the padded batch and four tree values, so a batch the builder
 // accepts always binds.
@@ -100,28 +102,28 @@ impl From<CalldataError> for PendingCommitmentError {
 
 /// One pending batch as the calldata-bound circuit and `commitPendingNotes` see it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct BoundPendingCommitment<F: ProtocolField> {
+pub struct BoundPendingCommitment {
     pub current_note_index: u64,
-    pub current_notes_root: F,
+    pub current_notes_root: Fr,
     /// The batch, padded with zeros at the end to the circuit's batch size.
-    pub pending_note_ids: Vec<F>,
+    pub pending_note_ids: Vec<Fr>,
     /// [`AppendableNotesTree::next_leaf_frontier`] before the batch.
-    pub frontier: Vec<F>,
-    pub new_notes_root: F,
+    pub frontier: Vec<Fr>,
+    pub new_notes_root: Fr,
     pub new_note_index: u64,
     /// The proof's public signals are `[commitment, y, x]`; `x` is its input.
-    pub binding: CalldataBinding<F>,
+    pub binding: CalldataBinding,
 }
 
-impl<F: ProtocolField> BoundPendingCommitment<F> {
+impl BoundPendingCommitment {
     /// What `commitPendingNotes` is sent: the batch without its padding.
-    pub fn note_ids(&self) -> &[F] {
+    pub fn note_ids(&self) -> &[Fr] {
         &self.pending_note_ids[..(self.new_note_index - self.current_note_index) as usize]
     }
 
     /// The words the proof is bound to,
     /// `[pendingNoteIds..., currentRoot, newRoot, currentIndex, newIndex]`.
-    pub fn words(&self) -> Vec<F> {
+    pub fn words(&self) -> Vec<Fr> {
         bound_pending_commitment_words(
             &self.pending_note_ids,
             self.current_notes_root,
@@ -140,10 +142,10 @@ impl<F: ProtocolField> BoundPendingCommitment<F> {
     pub fn circuit_input(&self) -> BoundPendingCommitmentInput {
         BoundPendingCommitmentInput {
             current_note_index: self.current_note_index.to_string(),
-            current_notes_root: to_dec(&self.current_notes_root),
-            pending_note_ids: self.pending_note_ids.iter().map(to_dec).collect(),
-            frontier: self.frontier.iter().map(to_dec).collect(),
-            x: to_dec(&self.binding.x),
+            current_notes_root: fr_to_dec(&self.current_notes_root),
+            pending_note_ids: self.pending_note_ids.iter().map(fr_to_dec).collect(),
+            frontier: self.frontier.iter().map(fr_to_dec).collect(),
+            x: fr_to_dec(&self.binding.x),
         }
     }
 }
@@ -161,19 +163,19 @@ pub struct BoundPendingCommitmentInput {
     pub x: String,
 }
 
-fn bound_pending_commitment_words<F: ProtocolField>(
-    pending_note_ids: &[F],
-    current_notes_root: F,
-    new_notes_root: F,
+fn bound_pending_commitment_words(
+    pending_note_ids: &[Fr],
+    current_notes_root: Fr,
+    new_notes_root: Fr,
     current_note_index: u64,
     new_note_index: u64,
-) -> Vec<F> {
+) -> Vec<Fr> {
     let mut words = Vec::with_capacity(pending_note_ids.len() + 4);
     words.extend_from_slice(pending_note_ids);
     words.push(current_notes_root);
     words.push(new_notes_root);
-    words.push(F::from(current_note_index));
-    words.push(F::from(new_note_index));
+    words.push(Fr::from(current_note_index));
+    words.push(Fr::from(new_note_index));
     words
 }
 
@@ -191,8 +193,8 @@ fn check_batch_size(batch_size: usize) -> Result<(), PendingCommitmentError> {
 /// Everything that can fail is checked before `tree` changes: the batch size
 /// (1 to [`MAX_PENDING_BATCH_SIZE`]), the ids (at least one, at most
 /// `batch_size`, none zero, none repeated), the tree's capacity and, for an
-/// [`IndexedMerkleTree`](super::tree::IndexedMerkleTree), ids it already holds. A
-/// [`NotesFrontier`](super::tree::NotesFrontier) holds no leaves, so it can refuse
+/// [`IndexedMerkleTree`](crate::imt::IndexedMerkleTree), ids it already holds. A
+/// [`NotesFrontier`](crate::imt::NotesFrontier) holds no leaves, so it can refuse
 /// only a repeat inside the batch.
 ///
 /// The tree may have any depth; the circuit fixes one. A `frontier` of another
@@ -201,8 +203,8 @@ fn check_batch_size(batch_size: usize) -> Result<(), PendingCommitmentError> {
 pub fn build_bound_pending_commitment<T: AppendableNotesTree>(
     tree: &mut T,
     batch_size: usize,
-    note_ids: &[T::Field],
-) -> Result<BoundPendingCommitment<T::Field>, PendingCommitmentError> {
+    note_ids: &[Fr],
+) -> Result<BoundPendingCommitment, PendingCommitmentError> {
     check_batch_size(batch_size)?;
     if note_ids.is_empty() {
         return Err(PendingCommitmentError::NoNotes);
@@ -213,7 +215,7 @@ pub fn build_bound_pending_commitment<T: AppendableNotesTree>(
             batch_size,
         });
     }
-    if note_ids.contains(&T::Field::ZERO) {
+    if note_ids.contains(&Fr::ZERO) {
         return Err(PendingCommitmentError::ZeroNoteId);
     }
     let mut seen = std::collections::HashSet::with_capacity(note_ids.len());
@@ -222,7 +224,7 @@ pub fn build_bound_pending_commitment<T: AppendableNotesTree>(
     }
     let mut pending_note_ids = Vec::with_capacity(batch_size);
     pending_note_ids.extend_from_slice(note_ids);
-    pending_note_ids.resize(batch_size, T::Field::ZERO);
+    pending_note_ids.resize(batch_size, Fr::ZERO);
 
     let current_notes_root = tree.root();
     let current_note_index = tree.leaf_count() as u64;
@@ -261,7 +263,7 @@ pub fn build_bound_pending_commitment_packed<T: AppendableNotesTree>(
     tree: &mut T,
     batch_size: usize,
     packed_note_ids: &[u8],
-) -> Result<BoundPendingCommitment<T::Field>, PendingCommitmentError> {
+) -> Result<BoundPendingCommitment, PendingCommitmentError> {
     check_batch_size(batch_size)?;
     if packed_note_ids.len() > batch_size * 32 {
         return Err(PendingCommitmentError::BatchTooLarge {
@@ -270,6 +272,6 @@ pub fn build_bound_pending_commitment_packed<T: AppendableNotesTree>(
         });
     }
     let note_ids =
-        from_be_32_packed(packed_note_ids).map_err(PendingCommitmentError::PackedNoteIds)?;
+        fr_from_be_32_packed(packed_note_ids).map_err(PendingCommitmentError::PackedNoteIds)?;
     build_bound_pending_commitment(tree, batch_size, &note_ids)
 }

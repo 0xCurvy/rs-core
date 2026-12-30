@@ -2,6 +2,7 @@
 //! key with the payer.
 
 use core::fmt;
+use core::num::NonZeroU64;
 
 use crypto_bigint::ctutils::CtEq;
 use hkdf::Hkdf;
@@ -52,8 +53,8 @@ impl NoteSlot {
 /// The spend a self record belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SpendContext {
-    /// The id of the pool's chain, from 1. The WASM calls take ids up to `2^53 - 1`.
-    pub chain_id: u64,
+    /// The id of the pool's chain. The WASM calls take ids up to `2^53 - 1`.
+    pub chain_id: NonZeroU64,
     /// The pool's address.
     pub pool: [u8; 20],
     /// The spend's first nullifier, 32 big-endian bytes.
@@ -66,7 +67,7 @@ impl SpendContext {
     /// `chain id (32) ‖ pool address (20) ‖ first nullifier (32)`.
     fn encode(&self) -> [u8; CONTEXT_LEN] {
         let mut out = [0_u8; CONTEXT_LEN];
-        out[24..32].copy_from_slice(&self.chain_id.to_be_bytes());
+        out[24..32].copy_from_slice(&self.chain_id.get().to_be_bytes());
         out[32..52].copy_from_slice(&self.pool);
         out[52..].copy_from_slice(&self.first_nullifier);
         out

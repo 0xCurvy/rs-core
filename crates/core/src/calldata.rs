@@ -2,7 +2,7 @@
 //!
 //! The binding ties a bound circuit's proof to the calldata words it was made
 //! for; [`bind_calldata`] computes the public signals `[commitment, y, x]`. For
-//! BLS12-381 see `crate::bls12_381::calldata` (feature `poseidon-bls12-381`).
+//! BLS12-381 see `crate::bls12_381::calldata` (feature `bls12-381`).
 
 use crate::field::Fr;
 use crate::protocol::calldata as generic;
