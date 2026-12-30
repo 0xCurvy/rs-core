@@ -1,4 +1,5 @@
 //! Cross-checks Rust crypto primitives against the SDK's reference libraries.
+#![cfg(feature = "bn254")]
 #![allow(deprecated)]
 
 use std::str::FromStr;

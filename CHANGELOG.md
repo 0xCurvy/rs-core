@@ -7,210 +7,139 @@ candidates could break APIs from one candidate to the next.
 
 ## [Unreleased]
 
+The v4 pool over BLS12-381. BN254 is deprecated. [docs/v4-wallet.md](docs/v4-wallet.md)
+describes how an application uses v4.
+
+### Breaking
+
+- `curvy-core`, `curvy-witness`, `curvy-prover`, `curvy-wasm`, `curvy-signet`: BN254 needs the feature
+  `bn254`, which is on by default. A build with `default-features = false` names it.
+- `curvy-core`: `imt::sharded_root` and `imt::sharded_witness` are removed; use `ShardedNotesTree`.
+- `curvy-core`: `Bn254Fr::to_dec` and `to_le_32` take `&self`, and `Bn254Fr` prints as `CanonicalFr(..)`.
+- `curvy-core`: the messages of `Bn254FrError::OutOfRange`, `PackedFieldsError::NonCanonical` and
+  `TreeError::NonCanonicalField` read "field modulus" and "field element".
+- `curvy-wasm`: `ScanMatch` and `ViewerMatch` have no public constructor in Rust, and `new_meta`,
+  `get_meta` and `send` return a JavaScript array.
+- `@0xcurvy/rs-core-wasm`: an argument of another type than declared, and a `Uint8Array` over a detached
+  buffer, throw an `Error` that names the parameter.
+- `curvy-wasm`: the feature `poseidon-optimized` is removed; the optimized schedule comes from `curvy-core`.
+- `curvy-core`, `curvy-prover`: `getrandom/js` is on only in `curvy-wasm` and in the prover's `wasm` feature.
+  Another crate built for `wasm32-unknown-unknown` turns it on itself.
+- `curvy-prover`: the zkey readers, `validate_proving_key` and `ProverError::InvalidZkey` give `ZkeyError`
+  in place of `SerializationError`.
+- `curvy-prover`: `ProverError` and `StreamingError` have new variants, `ProofBundle` has
+  `verifying_key_digest`, and `CompactZkeyHeader` has `curve`.
+- `curvy-prover`: `publics_to_json` and `assignment_to_packed_be` are generic over the field; an empty slice
+  needs its type.
+- `curvy-prover`: a zkey must have sections 1 to 10 once each, the Groth16 protocol id and nothing after the
+  last section.
+- `curvy-prover`: `zkey-single-pass` adds `from_zkey_reader_single_pass` and leaves `from_zkey_reader`
+  unchanged.
+- `curvy-witness`: a missing input, a bus beside one of its fields, and a number with a fraction or an
+  exponent are refused (`MissingInput`, `DuplicateInput`, `InvalidInputValue`).
+- `curvy-witness`: `WitnessError::{InputHashCollision, InvalidFieldValue, InvalidShift, SlotOverflow}` are
+  removed.
+
 ### Added
 
-- `curvy_core::account_secret::AccountSecret`: a 32-byte account secret, erased on drop.
-- `AccountSecret::from_passkey_prf` derives a secret from a WebAuthn `prf` output.
-- `AccountSecret::generate` and `AccountSecret::from_host_random` create a secret and report its `SecretOrigin`.
-- `AccountSecret::from_phrase` and `AccountSecret::phrase`: the 24-word BIP-39 English encoding of the secret; `PhraseError` names the word count, unknown-word position, checksum or all-zero secret.
-- `AccountSecret::wrap_for_passkey` and `AccountSecret::unwrap_with_passkey`: a 73-byte passkey blob: a version byte, then the account check id and the secret under AES-256-KW.
-- Account secrets and `prf` outputs of all zeros are refused.
-- `AccountSecret::account_check_id`: a public 32-byte id derived from the secret.
-- `AccountSecret::mlkem1024_view_key_seed`: the 64-byte ML-KEM-1024 view key seed for a key version.
-- `HKDF_SALT`: the `curvy/account/v1` salt of every account secret derivation.
-- `AccountSecret::export_for_device_copy` and `AccountSecret::from_device_copy`.
-- `PRF_INPUT_DERIVE`, `PRF_INPUT_WRAP`, `english_wordlist` and `english_words_by_prefix`.
-- `@0xcurvy/rs-core-wasm`: the `AccountSecret` class (including `mlkem1024ViewKeySeed`), `prfInputDerive`, `prfInputWrap`, `englishWordlist` and `englishWordsByPrefix`.
-- C ABI: `curvy_account_secret_*` functions and `CurvyPhraseError`.
-- `curvy_core::mlkem_delivery`: ML-KEM-1024 note delivery with the salt `curvy/mlkem1024/delivery/v1`.
-- `MlKem1024ViewKey::from_view_key_seed` and `MlKem1024ViewKey::from_account_secret` build a view key, erased on drop.
-- `MlKem1024ViewPublicKey`: the 1568-byte view public key, checked by `from_bytes`, with its SHA3-256 `hash`.
-- `send_payment` builds a 1592-byte announcement of one note (amount from 1 to 2^96 - 1, 4-byte token id) and returns its 254-bit note secret and `PaymentSecret`.
-- `send_portal_record` builds a 1576-byte portal record and returns the portal owner blinding, a 254-bit value.
-- `MlKem1024ViewKey::scan_announcement`, `scan_announcements`, `scan_portal_record` and `scan_portal_records`; a record of another length, or one that opens to amount 0, is passed over.
-- `mlkem-fast-scan` feature: `ScanMode` and `MlKem1024ViewKey::set_scan_mode`; `ScanMode::Fast` decapsulates only announcements whose scan tag matches after K-PKE.Decrypt.
-- `@0xcurvy/rs-core-wasm`: the `MlKem1024ViewKey` class, `mlkem1024SendPayment`, `mlkem1024SendPortalRecord` and `mlkem1024ViewPublicKeyHash`, built with `mlkem-fast-scan`.
-- C ABI: `curvy_mlkem1024_*` functions; the scan mode is a checked `uint32_t`.
-- `curvy_core::bls12_381::hash_ownership` (feature `poseidon-bls12-381`): `SpendKey` (`from_account_secret`, `pk_hash`, `nullifier_key`), `NullifierKey` (`nullifier`), `owner_hash`, `note_id`, `delivered_note`, `domain_tag` and `domain_tags`. Amounts, token ids and shared secrets out of range are refused.
-- `mlkem_delivery::ShortRecords`: 24-byte records from `MlKem1024ViewKey::self_records`, `PaymentSecret::linked_records` and `SessionKey::records`; `MlKem1024ViewKey::self_record_tags` for scans.
-- `bls12_381::notes_mmr` (feature `poseidon-bls12-381`): `NotesMmr`, the v4 pool's notes tree, with roots and `NotePath`s at every note count; `poseidon_tagged`.
-- `Bls12381NotesMmr` and `bls12381NotePathRoot` in WASM (`--bls12-381`); `curvy_bls12_381_notes_mmr_*` and `curvy_bls12_381_note_path_root` in the C ABI.
-- `bls12_381::delivery` (feature `poseidon-bls12-381`): `AddressRecord` with its `code`, and `delivery_word`.
-- `mlkem_delivery::account_challenge` and `MlKem1024ViewKey::answer_account_challenge`: a challenge that only a view key's holder can answer; `mlkem1024AccountChallenge` and `MlKem1024ViewKey.answerAccountChallenge` in WASM; `curvy_mlkem1024_account_challenge` and `curvy_mlkem1024_view_key_answer_account_challenge` in the C ABI.
-- `@0xcurvy/rs-core-wasm`: the `MlKem1024ShortRecords` class, `MlKem1024ViewKey.selfRecords` and `selfRecordTags`, and `mlkem1024SessionKey`.
-- `@0xcurvy/rs-core-wasm` (`--bls12-381`): `bls12381EncodeAddressRecord`, `bls12381DecodeAddressRecord` and `bls12381DeliveryWord`.
-- C ABI: `curvy_mlkem1024_short_records_*`, `curvy_mlkem1024_session_key`, `curvy_bls12_381_encode_address_record`, `curvy_bls12_381_decode_address_record` and `curvy_bls12_381_delivery_word`.
-- `@0xcurvy/rs-core-wasm` (`--bls12-381`): `Bls12381SpendKey`, `Bls12381NullifierKey`, `bls12381HashOwnershipDomainTags`, `bls12381HashOwnershipOwnerHash`, `bls12381HashOwnershipNoteId` and `bls12381HashOwnershipDeliveredNote`.
-- C ABI: `curvy_bls12_381_spend_key_*`, `curvy_bls12_381_nullifier_key_*` and `curvy_bls12_381_hash_ownership_*`.
-- `bls12_381::spend` (feature `poseidon-bls12-381`): `SpendBuilder` prepares v4 aggregations and withdrawals, their circuit input and the pool's arguments, and refuses a replaced note without a new record, a record of a size no wallet opens and a fee note of another amount; `prepare_portal_recovery`, `bind_spend`, `proof_points` and `protocol_fee`; `NullifierKey::padding_nullifier`.
-- `Bls12381SpendBuilder`, `Bls12381Spend`, `Bls12381PortalRecovery` and `bls12381ProofPoints` in WASM (`--bls12-381`); `curvy_bls12_381_spend_builder_*`, `curvy_bls12_381_spend_*`, `curvy_bls12_381_portal_recovery_*` and `curvy_bls12_381_proof_points` in the C ABI.
-- `v4_proofs` in `curvy-benchmarks` proves a payment, a withdrawal and a portal recovery with the seven v4 circuits.
-- Leakage cases `spend_key`, `nullifier`, `delivered_note`, `short_record` and `spend_input`.
-- `crates/signet/scripts/build-graph.sh` reads `CIRCOM_PRIME` (`bn128`, the default, or `bls12381`)
-  and prints `prime=`. A `bls12381` graph needs a `curvy-signet-ir-builder` with `--prime`
-  (circom-witness-rs 0.2.0 or later), which `ir-builder.pin` names.
-- `curvy-core` feature `poseidon-bls12-381`: `poseidon_bls12_381::poseidon`, circomlib's Poseidon over
-  the BLS12-381 scalar field with the reference script's constants for that field, in fixed-width
-  arithmetic. The default `poseidon-optimized` feature uses folded constants and sparse partial-round
-  matrices; `default-features = false` keeps the direct schedule; outputs are identical. It matches curvy-monorepo's BLS12-381 circuits and
-  `testdata/poseidon_bls12_381_vectors.json` comes from its `zk-circuits` package.
-- `curvy-prover` feature `bls12-381`: `bls12_381::Prover` proves snarkjs BLS12-381 zkeys from `.wtns`
-  witnesses or assignments with the BN254 prover's batch-affine MSM and verifies each proof.
-- `curvy_prover::bls12_381::read_zkey`, `bls12_381::read_wtns`, `wtns::read_wtns_for` and the
-  `bls12_381_prove` example.
-- `curvy_prover::Groth16Prover<E>` over the sealed `CircomCurve` trait, which `Bn254` and, with
-  `bls12-381`, `Bls12_381` implement.
-- `qap::SnarkjsDomain` (feature `bls12-381`): a radix-2 domain on snarkjs's roots of unity.
-- `curvy_prover::bls12_381::{ResidentProver, StreamingProver, StreamingProofBuilder, ManifestProofStream}`
-  over the generic `ResidentGroth16Prover<E>`, `sparrow::StreamingGroth16Prover<E>`,
-  `sparrow::StreamingGroth16ProofBuilder<E>` and `sparrow::manifest::ManifestGroth16ProofStream<E>`.
-- Compact BLS12-381 zkeys (`compact_zkey::BLS12_381_MAGIC`, `CVYZKB01`) and `CompactZkeyHeader::curve`.
-- Prover WASM classes `WasmBls12381Prover`, `WasmBls12381ResidentProver` and `WasmBls12381WitnessGraph`,
-  built with `scripts/build.sh wasm-* --bls12-381`.
-- `curvy-witness` feature `bls12-381`: `bls12_381::{WitnessGraph, WitnessWorkspace, SageGraph}` for
-  graphs with field identifier `wire::FIELD_BLS12_381_FR` (2), over the generic `FieldGraph<F>`,
-  `sage::FieldSageGraph<F>` and `FieldWorkspace<F>` for the sealed `GraphField` trait. BLS12-381 SAGE
-  programs use the magic `SAGEPB01`.
-- `signet export --field bn254|bls12-381` and `curvy_signet::{Field, encode_for}`; `reseal`,
-  `transcode`, `validate` and `inspect` read the field from the artifact.
-- The `bls12_381_formats` fuzz target and the `bls12_381_vs_arkworks` benchmark; CI tests, lints and
-  fuzzes `bls12-381`.
-- `curvy-core` feature `jubjub`: `jubjub::JubjubPoint`, `JubjubScalar` and `JubjubSecretScalar` with
-  subgroup checks, the ZIP 216 point encoding and constant-time secret scalar multiplication.
-- The `jubjub_mul_secret` case of the `tools/leakage` timing and taint harnesses.
-- Prover WASM class `WasmBls12381StreamingProver`, with every method of `WasmStreamingProver`.
-- `@0xcurvy/rs-core-wasm` ships `WasmBls12381WitnessGraph`, `WasmBls12381Prover`,
-  `WasmBls12381ResidentProver`, `WasmBls12381StreamingProver` and SPARROW streaming in its `prover`
-  and `prover-threads` entries.
-- `wasm-simd-msm` and `wasm-simd-fft` cover BLS12-381 with `bls12-381`: G1/G2 MSM, SPARROW query
-  buckets and the witness-map FFT on snarkjs's roots of unity.
-- `wasm-simd-selftest` exports `simdSelfTestCurves` and `SimdFftBench`; `SimdMsmBench` takes curves 3
-  and 4 (BLS12-381 G1, G2); the other self-test, stress and bench exports cover BLS12-381.
-- `scripts/check.sh simd` options `--min-speedup-bls`, `--min-fft-speedup`, `--fft-bench-log` and
-  `--expect …,bls12-381`; `simd-codegen --expect …,bls12-381`; `gen_simd_u29.py` presets `bls_fq` and
-  `bls_fr` and `--constants PRESET`.
-- `bench` WASM exports `benchBls12381FieldArithmetic`, `benchBls12381Fft`, `benchBls12381G1Msm` and
-  `benchBls12381G2Msm`.
-- `loadOrCompileStreamingProver` takes `curve: "bn254" | "bls12-381"`; `STREAMING_PROVER_CLASSES`.
-- `derive_sage_cache` takes `bn254` or `bls12-381` as its fifth argument.
-- BLS12-381 fixtures `fixture.graph.v1.bin`, `fixture.graph.v2.bin`, `fixture.graph.v2.zst`,
-  `fixture.czkey` and `fixture.manifest`.
-- `tools/browser/proof-suite.mjs` proves with every WASM prover class on both curves and verifies each
-  proof with snarkjs; `scripts/check.sh wasm|browser` take `--sparrow` and `--bls12-381`.
-- The mobile harness and `sparrow-window` profiles take `curve: "bls12-381"`.
-- `scripts/check.sh` and `scripts/lib/build-npm.mjs` honour `CURVY_WASM_OUT_DIR`; `CURVY_NPM_OUT_DIR`
-  and `--pack-dir` set the package and tarball directories.
-- `curvy-core` feature `bls12-381` (`jubjub` and `poseidon-bls12-381`) and `curvy_core::bls12_381`: the
-  protocol over BLS12-381 Fr. `field` (`Bls12381Fr`), `note`, `imt` (`Imt`, `IndexedMerkleTree`,
-  `OrderedMerkleTree`, `NotesFrontier`, `ShardedNotesTree`), `calldata`, `eddsa` (EdDSA-Poseidon over
-  Jubjub, `SeedNoteSigner`, `ScalarSigningKey`), `stealth` (BLS12-381 pairing), `cipher` and `witness`
-  (pending-commitment, bound pending-commitment, withdrawal and aggregation builders).
-- `bls12_381::stealth::shared_secret`: a note's shared secret, the x of its one-time spending public key
-  modulo r. The owner hash, nullifier and `bls12_381::cipher` take this value.
-- `bls12_381::stealth::padding_announcement`: `R` and a view tag for a note that has no recipient,
-  distributed as `send`'s for a random recipient.
-- `bls12_381::stealth::{g1_point_from_dec, g1_point_to_dec}`: a validated G1 point from and to decimal
-  coordinates.
-- `curvy-wasm` feature `bls12-381` (`scripts/build.sh wasm-* --bls12-381`): `bls12381*` functions and
-  `Bls12381*` classes for the BN254 exports, and `bls12381SharedSecret`, `bls12381EncodeEphemeralKey`,
-  `bls12381DecodeEphemeralKey` and `bls12381PaddingAnnouncement`. The `core` and `core-threads` entries
-  of `@0xcurvy/rs-core-wasm` include them.
-- `@0xcurvy/rs-core-node`: `Bls12381ResidentProver`, `Bls12381IndexedMerkleTree`,
-  `Bls12381NotesFrontier`, `bls12381BindCalldata` and `bls12381BindCalldataPacked`.
-- C ABI: `curvy_bls12_381_*` functions for the BN254 functions, and `curvy_bls12_381_shared_secret`,
-  `curvy_bls12_381_encode_ephemeral_key`, `curvy_bls12_381_decode_ephemeral_key`,
-  `curvy_bls12_381_padding_announcement` and `curvy_bls12_381_prover_verifying_key_digest`.
-- The BLS12-381 exports of the WASM, Node.js and C bindings refuse decimals, points and scalars that
-  are not canonical; they reduce nothing.
-- The BLS12-381 WASM functions and classes throw an `Error` that names the parameter for an argument
-  that is not the declared `string`, `string[]` or 32-bit `number`.
-- `Bls12381IndexedMerkleTree` and `Bls12381NotesFrontier` of `@0xcurvy/rs-core-node` refuse a `depth` or
-  `shardHeight` that is not an integer from 0 to 4294967295.
-- `encoding::{from_hex_exact_into, try_dec_into_le_32, try_decimal_bytes_into_le_32}`: the hex and
-  decimal parsers, writing to the caller's array.
-- `scripts/check.sh wasm --bls12-381` searches WASM memory for keys, nonces and derived secrets after
-  each signing export.
-- `scripts/check.sh browser` runs the core module's bulk trees and scans, on its thread pool in
-  `threaded` mode.
-- `curvy_core::protocol`: the field, note, tree, calldata and witness implementations generic over the
-  sealed `ProtocolField` (BN254 and BLS12-381 scalar fields).
-- `bls12_381::witness::{encode_ephemeral_key, decode_ephemeral_key}`: a note's ephemeral key as two
-  24-byte limbs of the 48-byte compressed G1 point.
-- `generate_poseidon_optimized --field bn254|bls12-381`; CI's `poseidon-gate` checks the optimized
-  BLS12-381 Poseidon against the direct schedule on 160,000 cases.
-- Fuzz targets `bls12_381_compact_zkey`, `bls12_381_sage`, `bls12_381_input_json`,
-  `bls12_381_signet_parity` and `bls12_381_signet_transcode`; `bls12_381_formats` covers zkey
-  manifests and SPARROW streaming and framed proofs; `fuzz/examples/bls12_381_seeds.rs` writes the seeds.
-- A 4264-constraint BLS12-381 test circuit (`testdata/bls12-381/large.*`), proved natively and by the
-  WASM proof suite and verified with snarkjs.
+Accounts and note delivery (`curvy-core`; `AccountSecret`, `MlKem1024*` and `mlkem1024*` in JavaScript;
+`curvy_account_secret_*` and `curvy_mlkem1024_*` in C):
+
+- `account_secret::AccountSecret`: one 32-byte secret from a passkey, a generator, host randomness, a
+  24-word phrase, a passkey blob or a device copy, with its phrase, blob, check id and view key seeds.
+- `AccountSecret::from_passkey_prf` takes an expected account check id and refuses another account.
+- `mlkem_delivery::MlKem1024ViewKey` and `MlKem1024ViewPublicKey`; `send_payment` and
+  `send_portal_record` make records, and the view key scans for them one by one or in pages.
+- `mlkem_delivery::ShortRecords`: 24-byte records of a spender's own notes, linked notes and sessions.
+- `mlkem_delivery::account_challenge`, `MlKem1024ViewKey::answer_account_challenge` and
+  `verify_account_answer`: a challenge that only a view key's holder can answer, bound to a
+  `ChallengeContext`.
+- Feature `mlkem-fast-scan`: `ScanMode::Fast` decapsulates only announcements whose scan tag matches.
+
+The v4 pool (feature `bls12-381`; `bls12381*` and `Bls12381*` in JavaScript, `curvy_bls12_381_*` in C):
+
+- `bls12_381::hash_ownership`: `SpendKey`, `NullifierKey`, `owner_hash`, `note_id`, `delivered_note` and
+  the domain tags.
+- `bls12_381::delivery`: `AddressRecord` with its comparison code, and `delivery_word`.
+- `bls12_381::notes_mmr`: `NotesMmr`, the pool's notes tree, with roots and `NotePath`s at every note count.
+- `bls12_381::spend`: `SpendBuilder` with `pay`, `keep` and `pay_fee`, `PreparedSpend`,
+  `prepare_portal_recovery`, `SpendEffects::from_bytes`, `decode_records`, `bind_spend`, `proof_points` and
+  `protocol_fee`.
+- `bls12_381::received::ReceivedNotes`: checks a received note against the posted note id and counts it once.
+- `bls12_381::field`, `bls12_381::calldata` and `poseidon_bls12_381`.
+- `code()` on the error types: a stable name for the reason, given as `code` in JavaScript.
+- `protocol`: the field, note, tree, calldata and witness code, generic over the BN254 and BLS12-381 scalar
+  fields.
+
+Proving over BLS12-381:
+
+- `curvy-prover` feature `bls12-381`: `bls12_381::{Prover, ResidentProver, StreamingProver,
+  StreamingProofBuilder, ManifestProofStream}`, `read_zkey`, `read_wtns` and compact zkeys (`CVYZKB01`).
+- `curvy-witness` feature `bls12-381`: `bls12_381::{WitnessGraph, WitnessWorkspace, SageGraph}`.
+- `Groth16Prover<E>`, `ResidentGroth16Prover<E>`, `sparrow::StreamingGroth16Prover<E>`,
+  `FieldGraph<F>` and `sage::FieldSageGraph<F>`; the BN254 names are aliases of them.
+- WASM `WasmBls12381WitnessGraph`, `WasmBls12381Prover`, `WasmBls12381ResidentProver` and
+  `WasmBls12381StreamingProver`, in `@0xcurvy/rs-core-wasm` too.
+- `@0xcurvy/rs-core-node`: `Bls12381ResidentProver`, `bls12381BindCalldata` and
+  `bls12381BindCalldataPacked`.
+- The WASM SIMD kernels cover BLS12-381.
+- `loadOrCompileStreamingProver` takes `curve: "bn254" | "bls12-381"`.
+- `signet export --field bn254|bls12-381`; `reseal`, `transcode`, `validate` and `inspect` read the field from
+  the artifact. `build-graph.sh` reads `CIRCOM_PRIME`.
+- The WASM prover and witness classes take the circuit input as a string or as UTF-8 bytes in a `Uint8Array`,
+  and their errors have a `code`.
+- A streaming proof has the verifying key digest.
+- `@0xcurvy/rs-core-node`: `Bls12381ResidentProver.prove` takes the circuit input as a string or a `Buffer`.
+- C: `CurvyErrorCode` and `curvy_last_error_code` give the reason of a failed call.
+
+Packages and tools:
+
+- `docs/v4-wallet.md`, `docs/architecture.md`, `docs/threat-model.md`, `SECURITY.md`, `CONTRIBUTING.md`, and the
+  examples `v4_payment.rs` and `v4-payment.cjs`.
+- npm packages carry the licence notices of their compiled dependencies.
+- `artifact_manifest_check` validates BLS12-381 bundles and records `phase2Contributions`.
+- `encoding::{from_hex_exact_into, try_dec_into_le_32, try_decimal_bytes_into_le_32}`.
+- Fuzz targets for account secrets, delivery records, address records, the notes tree, proof JSON and
+  BLS12-381 artifacts; leakage cases for the v4 operations.
+- `scripts/check.sh wasm --bls12-381` searches WASM memory for secrets after each call.
+- `scripts/check.sh` and `scripts/build.sh npm` read `CURVY_WASM_OUT_DIR` and `CURVY_NPM_OUT_DIR`.
 
 ### Changed
 
-- Deprecate the BN254 `curvy-core` modules `field`, `babyjubjub`, `poseidon`, `eddsa`, `note`,
-  `cipher`, `calldata`, `imt`, `witness` and `stealth`, and the root `Fr`, `poseidon` and `NOTES_*`
-  re-exports; removed in a future release.
-- Deprecate `curvy_witness::{WitnessGraph, WitnessWorkspace}`, `sage::SageGraph` and
-  `wire::FIELD_BN254_FR`; use the `bls12_381` types and `wire::FIELD_BLS12_381_FR`.
-- Deprecate `curvy_prover::{Prover, ResidentProver, StreamingProver, StreamingProofBuilder}`,
-  `ManifestProofStream`, `sparrow::prove_reader*`, `zkey::{read_zkey*, ZVerifyingKey,
-  deserialize_field2}`, `wtns::read_wtns`, `compact_zkey::MAGIC`, the `scratch` workspace API and the
-  BN254 benchmark helpers; use `curvy_prover::bls12_381`.
-- Deprecate `curvy_signet::{Field::Bn254, encode}`, `wtns::read` and `wtns::decimal`; use
-  `Field::Bls12_381`, `encode_for` and `wtns::read_reference`.
-- Mark the BN254 exports and prover classes of `@0xcurvy/rs-core-wasm` `@deprecated` in the TypeScript
-  declarations.
-- Mark the Node.js binding's `ResidentProver`, `IndexedMerkleTree`, `NotesFrontier`, `bindCalldata` and
-  `bindCalldataPacked` `@deprecated`.
-- Mark the BN254 C functions with `CURVY_DEPRECATED` in `curvy.h`.
-- The `curvy_account_secret_*` and `curvy_mlkem1024_*` functions and their WASM exports hold no field
-  element: both curves share them.
-- The BN254 deprecation notes of proving, witness, Poseidon, Merkle tree and calldata-binding items
-  name the BLS12-381 replacement, if there is one; those of key, signature, note-commitment,
-  note-cipher and stealth items name none.
-- `scripts/check.sh ffi` needs a `--bls12-381` WASM build and compares both curves.
-- The BN254 `field`, `note`, `calldata`, `imt` and `witness` items are the `curvy_core::protocol` items
-  at the BN254 field, and `stealth` and `cipher` run on the shared generic code; their values are
-  unchanged. `Bn254Fr` is `CanonicalFr<ark_bn254::Fr>` and its `Debug` output reads `CanonicalFr(..)`.
-- `NotesFrontier` and `ShardedNotesTree` snapshots carry the field in a reserved header byte (0 for
-  BN254); a reader refuses another field's snapshot with `InvalidSnapshot("… is not a BN254 snapshot")`.
-- The `Bn254FrError::OutOfRange`, `PackedFieldsError::NonCanonical` and `TreeError::NonCanonicalField`
-  messages read "field modulus" and "field element"; `stealth::send_with_r` returns them for `r` at or
-  above the modulus.
-- The WASM proof checks of `--simd` BLS12-381 builds use `--compact-zkey` and prove the large circuit.
-- `signet` with the BN254 field, `curvy-native-prover` and `curvy-debug prove` print
-  `warning: BN254 is deprecated and is removed in a future release` to stderr.
-- The SIMD kernels are generic over limb count and field; `msm_simd/u29.rs` replaces `u29x9.rs`.
-- `scripts/build.sh npm-web` and `npm-web-threads` build with `--sparrow --compact-zkey --bls12-381`.
-- CI proves BLS12-381 in `wasm-portable`, `wasm-browser` and `npm-package`, verifies every proof with
-  snarkjs, and builds, self-tests and speed-gates the BLS12-381 SIMD kernels in `wasm-simd`.
-- The SIMD entries of `wasm-browser` build with `--bls12-381`: their self-tests, stress run and
-  proofs cover both curves, threaded and portable. `wasm-simd` also proves the BLS12-381 SIMD package
-  with `scripts/check.sh wasm --sparrow --bls12-381`, and its clippy loop covers the shipped `--simd`
-  feature sets without SPARROW.
-- `simd-codegen` checks each field's multiply and square kernels separately and refuses
-  `--expect bls12-381` without `msm` or `fft`.
-- `curvy_prover::Prover` is a type alias for `Groth16Prover<Bn254>`.
-- `zkey::validate_proving_key`, `zkey::validate_crs_consistency`, `proof_to_snarkjs_json` and
-  `publics_to_json` take either curve's types.
-- `WtnsError::WrongField` and `WtnsError::NonCanonicalField` messages no longer name BN254.
-- `curvy_prover::{ResidentProver, StreamingProver, StreamingProofBuilder}`,
-  `sparrow::manifest::ManifestProofStream`, `curvy_witness::{WitnessGraph, WitnessWorkspace}` and
-  `curvy_witness::sage::SageGraph` are type aliases of the generic types over BN254.
-- `assignment_to_packed_be` takes either curve's scalars.
-- `WitnessError::NonCanonicalConstant` and `SignetError::NonCanonicalConstant` messages no longer name
-  BN254.
-- `curvy_signet::wtns::read` refuses a non-canonical reference witness instead of reducing it.
-- `WasmStreamingProver` throws an `Error` for a digest, input JSON, `window_bits` or `msm_chunk_points`
-  of the wrong type or out of range.
+- BN254 is deprecated in every crate, package and binding: `#[deprecated]` in Rust, `@deprecated` in
+  TypeScript, `CURVY_DEPRECATED` in C, and a warning on stderr from the command-line tools.
+- `@0xcurvy/rs-core-wasm` is built with `--sparrow --compact-zkey --bls12-381`.
+- Releases are published from GitHub Actions with trusted publishing and npm provenance.
+- `scripts/publish.sh` publishes only from the release workflow; `scripts/set-version.sh` replaces
+  `publish.sh version`.
+- `scripts/check.sh` exits 77 for a missing build or tool, and `check.sh all` passes its options to `wasm`.
+- `v2_parity_matrix` profiles name their `field`.
+- `curvy-witness`: field division and inversion by zero give zero, a negative shift count shifts the other way,
+  and a count of the field's bit length or more gives zero, as in circom. These were errors.
+- `sparrow-cache-api.mjs` refuses a response whose body is read or locked before a proof begins.
+- C: every call clears its outputs first, and compilers warn when a status is ignored (`CURVY_MUST_USE`).
 
 ### Fixed
 
-- A fixed-size byte argument of `@0xcurvy/rs-core-wasm` whose length cannot be read throws an `Error` and
-  leaves the object usable.
-- The tree and signer exports of `@0xcurvy/rs-core-wasm` throw an `Error` for a `Uint8Array` whose buffer
-  is detached or out of bounds, and the tree stays usable.
-- `NotesFrontier.append` and the `IndexedMerkleTree` constructor of `@0xcurvy/rs-core-node` count a JSON
-  array against its limit while reading it.
+- `@0xcurvy/rs-core-wasm`: a refused argument leaves the module and the object usable.
+- `@0xcurvy/rs-core-node`: `NotesFrontier.append` and the `IndexedMerkleTree` constructor count a JSON array
+  against its limit while reading it.
+- WASM and macOS Node.js builds work when a tool path contains a space.
+- `curvy-prover`: a compact zkey with a short coefficient section is refused.
+- `signet`: a reference witness with repeated, overrunning or trailing data, and bytes after a postcard graph,
+  are refused.
+- `@0xcurvy/rs-core-node`: a detached `Buffer` is refused.
+- C: a decimal of more than 78 digits with leading zeros is reported as non-canonical.
+
+### Security
+
+- `curvy-core`, `curvy-wasm`: keys, note secrets, shared secrets and circuit inputs are erased from the
+  library's memory before a call returns, on BN254 too.
+- The artifact validator refuses a proving key without a phase-2 contribution.
+- The Node.js release image compiles from the checked-out sources only.
+- `curvy-prover`: a proof with a point outside the prime-order subgroup is never returned
+  (`ProofNotInSubgroup`).
+- `curvy-prover`, `curvy-witness`: assignments, blinding scalars and the buffers derived from them are erased.
 
 ## [0.1.5] - 2026-11-05
 

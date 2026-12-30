@@ -1,6 +1,6 @@
 //! The notes tree against the published roots and paths, and against a plain
 //! rebuild from its definition over 100,000 random appends.
-#![cfg(feature = "poseidon-bls12-381")]
+#![cfg(feature = "bls12-381")]
 
 use std::collections::HashMap;
 

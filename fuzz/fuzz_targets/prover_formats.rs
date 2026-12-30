@@ -1,4 +1,6 @@
 #![no_main]
+//! BN254 proving formats: the first byte picks a parser. The multiplier
+//! fixture's own key must prove its public signal on every path.
 #![allow(deprecated)]
 use std::io::Cursor;
 use std::sync::LazyLock;
@@ -7,6 +9,16 @@ use curvy_prover::sparrow::{self, StreamingConfig};
 use curvy_witness::WitnessGraph;
 use libfuzzer_sys::fuzz_target;
 use sha2::{Digest, Sha256};
+const ZKEY: &[u8] = include_bytes!("../../crates/prover/testdata/multiplier.zkey");
+/// A result over mutated input may be an error; over the intact key it must be
+/// a proof of `3 * 11`.
+fn check<E: std::fmt::Display>(intact: bool, result: Result<curvy_prover::ProofBundle, E>) {
+    match result {
+        Ok(bundle) if intact => assert_eq!(bundle.public_signals_json, r#"["33"]"#),
+        Err(error) if intact => panic!("the fixture was refused: {error}"),
+        _ => {}
+    }
+}
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -38,7 +50,7 @@ fuzz_target!(|data: &[u8]| {
             let pin = Sha256::digest(data).iter().map(|b| format!("{b:02x}")).collect::<String>();
             let key_pin = data.get(24..56).map(|v| v.iter().map(|b| format!("{b:02x}")).collect::<String>()).unwrap_or_else(|| "00".repeat(32));
             if let Ok(manifest) = curvy_prover::artifacts::manifest::ZkeyChunkManifest::from_bytes(data, &pin, &key_pin) {
-                let mut key = &include_bytes!("../../crates/prover/testdata/multiplier.zkey")[..];
+                let mut key = ZKEY;
                 let _ = curvy_prover::Prover::from_zkey_manifest_reader(&mut key, &manifest);
             }
         }
@@ -49,23 +61,25 @@ fuzz_target!(|data: &[u8]| {
                 assert_eq!(digest[..], Sha256::digest(data)[..], "digest must cover every byte");
             }
             // With `zkey-single-pass`, the whole-file pin gates the same forward walk.
-            let _ = curvy_prover::Prover::from_zkey_reader(&mut Cursor::new(data), &hex(&Sha256::digest(data)));
+            let loaded = curvy_prover::Prover::from_zkey_reader(&mut Cursor::new(data), &hex(&Sha256::digest(data)));
+            assert!(data != ZKEY || loaded.is_ok(), "the fixture was refused");
             if let Some(manifest) = manifest_for(data) {
-                let _ = curvy_prover::Prover::from_zkey_manifest_reader(&mut Cursor::new(data), &manifest);
+                let loaded = curvy_prover::Prover::from_zkey_manifest_reader(&mut Cursor::new(data), &manifest);
+                assert!(data != ZKEY || loaded.is_ok(), "the fixture was refused");
             }
         }
         // SPARROW streaming proofs over the mutated key, seekable and manifest-fed.
         _ => {
             let assignment = GRAPH.calculate_json(r#"{"a":"3","b":"11"}"#).unwrap();
             let pin = hex(&Sha256::digest(data));
-            let _ = sparrow::prove_reader(&mut Cursor::new(data), &assignment, &pin, STREAMING);
+            check(data == ZKEY, sparrow::prove_reader(&mut Cursor::new(data), &assignment, &pin, STREAMING));
             if let Some(manifest) = manifest_for(data) {
-                let _ = sparrow::manifest::prove_reader_with_manifest_owned(
+                check(data == ZKEY, sparrow::manifest::prove_reader_with_manifest_owned(
                     &mut Cursor::new(data),
                     assignment,
                     manifest,
                     STREAMING,
-                );
+                ));
             }
         }
     }

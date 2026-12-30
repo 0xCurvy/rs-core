@@ -8,7 +8,7 @@
 //! The public API speaks **decimal strings** at the boundary; internally we use
 //! `ark_bn254::Fr`. These helpers are the single conversion point, the BN254
 //! instances of [`crate::protocol::field`]. For BLS12-381 see
-//! `crate::bls12_381::field` (feature `poseidon-bls12-381`).
+//! `crate::bls12_381::field` (feature `bls12-381`).
 
 use num_bigint::BigUint;
 

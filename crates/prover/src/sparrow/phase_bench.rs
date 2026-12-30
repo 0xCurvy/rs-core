@@ -1,15 +1,20 @@
 //! Identical native/WASM kernels used to locate the platform performance gap.
 
+#[cfg(feature = "bn254")]
 use ark_bn254::{Fr, G1Affine, G2Affine};
+#[cfg(feature = "bn254")]
+use ark_ec::{AffineRepr, CurveGroup};
 use ark_ec::{
-    AffineRepr, CurveConfig, CurveGroup,
+    CurveConfig,
     short_weierstrass::{Affine, Projective},
 };
 use ark_ff::{BigInt, FftField, PrimeField};
 use ark_poly::{EvaluationDomain, GeneralEvaluationDomain};
 use sha2::{Digest, Sha256};
 
-use super::{G1Windows, G2Windows, accumulate_affine_windows};
+use super::accumulate_affine_windows;
+#[cfg(feature = "bn254")]
+use super::{G1Windows, G2Windows};
 use crate::msm::{WindowBuckets, reduce_affine_windows};
 
 pub fn sha256(bytes: usize, rounds: usize) -> Result<u32, &'static str> {
@@ -26,22 +31,26 @@ pub fn sha256(bytes: usize, rounds: usize) -> Result<u32, &'static str> {
     Ok(fingerprint)
 }
 
+#[cfg(feature = "bn254")]
 #[deprecated(note = "BN254 is removed in a future release")]
 pub fn field_multiplication(iterations: usize) -> Result<u32, &'static str> {
     field_multiplication_over::<Fr>(iterations)
 }
 
+#[cfg(feature = "bn254")]
 #[deprecated(note = "BN254 is removed in a future release")]
 pub fn fft(log_size: u32, rounds: usize) -> Result<u32, &'static str> {
     fft_over::<Fr>(log_size, rounds)
 }
 
+#[cfg(feature = "bn254")]
 #[deprecated(note = "BN254 is removed in a future release")]
 pub fn g1_msm(log_size: u32, width: usize) -> Result<u32, &'static str> {
     let result = synthetic_msm::<G1Windows>(G1Affine::generator(), log_size, width)?;
     Ok(result.into_affine().x.into_bigint().0[0] as u32)
 }
 
+#[cfg(feature = "bn254")]
 #[deprecated(note = "BN254 is removed in a future release")]
 pub fn g2_msm(log_size: u32, width: usize) -> Result<u32, &'static str> {
     let result = synthetic_msm::<G2Windows>(G2Affine::generator(), log_size, width)?;

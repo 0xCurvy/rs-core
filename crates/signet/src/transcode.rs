@@ -288,7 +288,7 @@ mod tests {
         let mut graph = Vec::new();
         graph.extend_from_slice(b"SIGNET01");
         graph.extend_from_slice(&1_u16.to_le_bytes());
-        graph.extend_from_slice(&1_u16.to_le_bytes());
+        graph.extend_from_slice(&crate::Field::Bls12_381.tag().to_le_bytes());
         graph.extend_from_slice(&64_u32.to_le_bytes());
         graph.extend_from_slice(&[0x5A; 32]);
         let extra_nodes = u32::from(!extra.is_empty());

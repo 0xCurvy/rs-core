@@ -4,10 +4,14 @@
 //! Constructors authenticate artifacts against the supplied SHA-256.
 
 use std::ffi::c_char;
+use std::fmt::Write as _;
 
 use curvy_prover::{CircomCurve, Groth16Prover, ProofBundle, ResidentGroth16Prover};
 use curvy_witness::sage::FieldSageGraph;
 use curvy_witness::{FieldGraph, Limits};
+use zeroize::Zeroizing;
+
+use ark_ff::PrimeField;
 
 use super::handles::{construct, usize_out, with_handle};
 use crate::abi::{
@@ -48,6 +52,47 @@ fn bundle_json(bundle: &ProofBundle) -> String {
     )
 }
 
+/// The values as a JSON array of decimal strings. A witness is private: every value
+/// is formatted into one string that is allocated once and erased on drop.
+fn decimals_json<F: PrimeField>(values: &[F]) -> Zeroizing<String> {
+    /// The quotes, comma and 77 digits of the longest value.
+    const VALUE_LEN: usize = 80;
+    /// The largest power of 10 in a `u64`.
+    const CHUNK: u128 = 10_000_000_000_000_000_000;
+    let mut json = Zeroizing::new(String::with_capacity(values.len() * VALUE_LEN + 2));
+    json.push('[');
+    for (index, value) in values.iter().enumerate() {
+        let mut limbs = Zeroizing::new([0_u64; 4]);
+        limbs.copy_from_slice(value.into_bigint().as_ref());
+        let mut chunks = Zeroizing::new([0_u64; 5]);
+        let mut count = 0;
+        loop {
+            let mut remainder = 0_u128;
+            for limb in limbs.iter_mut().rev() {
+                let current = remainder << 64 | u128::from(*limb);
+                *limb = (current / CHUNK) as u64;
+                remainder = current % CHUNK;
+            }
+            chunks[count] = remainder as u64;
+            count += 1;
+            if *limbs == [0; 4] {
+                break;
+            }
+        }
+        if index > 0 {
+            json.push(',');
+        }
+        json.push('"');
+        write!(json, "{}", chunks[count - 1]).expect("writing to a String");
+        for chunk in chunks[..count - 1].iter().rev() {
+            write!(json, "{chunk:019}").expect("writing to a String");
+        }
+        json.push('"');
+    }
+    json.push(']');
+    json
+}
+
 // FieldGraph
 
 /// Selects client limits when `batch_profile` is false and batch-prover limits
@@ -66,10 +111,14 @@ pub(crate) unsafe fn witness_graph_new<C: Curve>(
     construct(
         &C::provers().graphs,
         || {
-            let bytes =
-                unsafe { bytes_in(graph, len) }.map_err(|_| invalid("invalid graph buffer"))?;
-            let expected = unsafe { str_in(expected_sha256) }
-                .map_err(|_| invalid("invalid expected graph sha256"))?;
+            // SAFETY: the caller's inputs, as `# Safety` states.
+            let (bytes, expected) = unsafe {
+                (
+                    bytes_in(graph, len).map_err(|_| invalid("invalid graph buffer"))?,
+                    str_in(expected_sha256)
+                        .map_err(|_| invalid("invalid expected graph sha256"))?,
+                )
+            };
             let limits = if batch_profile {
                 Limits::batch_prover()
             } else {
@@ -82,11 +131,12 @@ pub(crate) unsafe fn witness_graph_new<C: Curve>(
 }
 
 pub(crate) fn witness_graph_free<C: Curve>(handle: u64) -> CurvyStatus {
-    guard(|| free_status(C::provers().graphs.remove(handle)))
+    guard((), || free_status(C::provers().graphs.remove(handle)))
 }
 
 pub(crate) fn witness_graph_assignment_size<C: Curve>(handle: u64, out: *mut u32) -> CurvyStatus {
     with_handle(
+        out,
         &C::provers().graphs,
         handle,
         |graph| Ok(graph.assignment_size()),
@@ -105,14 +155,16 @@ pub(crate) unsafe fn witness_graph_calculate<C: Curve>(
     out: *mut *mut c_char,
 ) -> CurvyStatus {
     with_handle(
+        out,
         &C::provers().graphs,
         handle,
         |graph| {
+            // SAFETY: the caller's pointers, valid as `# Safety` states.
             let input = unsafe { str_in(input_json) }.map_err(|_| invalid("invalid input json"))?;
-            let assignment = graph.calculate_json(input).map_err(failed)?;
-            Ok(curvy_prover::publics_to_json(&assignment))
+            let assignment = Zeroizing::new(graph.calculate_json(input).map_err(failed)?);
+            Ok(decimals_json(&assignment))
         },
-        |json| string_out(json, out),
+        |mut json| string_out(std::mem::take(&mut *json), out),
     )
 }
 
@@ -127,11 +179,13 @@ pub(crate) unsafe fn witness_graph_calculate_packed<C: Curve>(
     out: *mut CurvyBytes,
 ) -> CurvyStatus {
     with_handle(
+        out,
         &C::provers().graphs,
         handle,
         |graph| {
+            // SAFETY: the caller's pointers, valid as `# Safety` states.
             let input = unsafe { str_in(input_json) }.map_err(|_| invalid("invalid input json"))?;
-            let assignment = graph.calculate_json(input).map_err(failed)?;
+            let assignment = Zeroizing::new(graph.calculate_json(input).map_err(failed)?);
             Ok(curvy_prover::assignment_to_packed_be(&assignment))
         },
         |packed| bytes_out(packed, out),
@@ -152,10 +206,13 @@ pub(crate) unsafe fn prover_new<C: Curve>(
     construct(
         &C::provers().provers,
         || {
-            let bytes =
-                unsafe { bytes_in(zkey, len) }.map_err(|_| invalid("invalid zkey buffer"))?;
-            let expected = unsafe { str_in(expected_sha256) }
-                .map_err(|_| invalid("invalid expected zkey sha256"))?;
+            // SAFETY: the caller's inputs, as `# Safety` states.
+            let (bytes, expected) = unsafe {
+                (
+                    bytes_in(zkey, len).map_err(|_| invalid("invalid zkey buffer"))?,
+                    str_in(expected_sha256).map_err(|_| invalid("invalid expected zkey sha256"))?,
+                )
+            };
             Groth16Prover::from_zkey_bytes(bytes, expected).map_err(failed)
         },
         out,
@@ -163,11 +220,12 @@ pub(crate) unsafe fn prover_new<C: Curve>(
 }
 
 pub(crate) fn prover_free<C: Curve>(handle: u64) -> CurvyStatus {
-    guard(|| free_status(C::provers().provers.remove(handle)))
+    guard((), || free_status(C::provers().provers.remove(handle)))
 }
 
 pub(crate) fn prover_num_constraints<C: Curve>(handle: u64, out: *mut u32) -> CurvyStatus {
     with_handle(
+        out,
         &C::provers().provers,
         handle,
         |prover| Ok(prover.num_constraints()),
@@ -177,6 +235,7 @@ pub(crate) fn prover_num_constraints<C: Curve>(handle: u64, out: *mut u32) -> Cu
 
 pub(crate) fn prover_num_public<C: Curve>(handle: u64, out: *mut u32) -> CurvyStatus {
     with_handle(
+        out,
         &C::provers().provers,
         handle,
         |prover| Ok(prover.num_public()),
@@ -189,6 +248,7 @@ pub(crate) unsafe fn prover_verifying_key_digest<C: Curve>(
     out: *mut *mut c_char,
 ) -> CurvyStatus {
     with_handle(
+        out,
         &C::provers().provers,
         handle,
         |prover| Ok(prover.verifying_key_digest()),
@@ -207,9 +267,11 @@ pub(crate) unsafe fn prover_prove<C: Curve>(
     out: *mut *mut c_char,
 ) -> CurvyStatus {
     with_handle(
+        out,
         &C::provers().provers,
         handle,
         |prover| {
+            // SAFETY: the caller's pointers, valid as `# Safety` states.
             let bytes =
                 unsafe { bytes_in(wtns, len) }.map_err(|_| invalid("invalid wtns buffer"))?;
             let bundle = prover.prove_wtns(bytes).map_err(failed)?;
@@ -236,14 +298,17 @@ pub(crate) unsafe fn resident_prover_new<C: Curve>(
     construct(
         &C::provers().resident,
         || {
-            let zkey_bytes =
-                unsafe { bytes_in(zkey, zkey_len) }.map_err(|_| invalid("invalid zkey buffer"))?;
-            let graph_bytes = unsafe { bytes_in(graph, graph_len) }
-                .map_err(|_| invalid("invalid graph buffer"))?;
-            let zkey_hash = unsafe { str_in(expected_zkey_sha256) }
-                .map_err(|_| invalid("invalid expected zkey sha256"))?;
-            let graph_hash = unsafe { str_in(expected_graph_sha256) }
-                .map_err(|_| invalid("invalid expected graph sha256"))?;
+            // SAFETY: the caller's inputs, as `# Safety` states.
+            let (zkey_bytes, graph_bytes, zkey_hash, graph_hash) = unsafe {
+                (
+                    bytes_in(zkey, zkey_len).map_err(|_| invalid("invalid zkey buffer"))?,
+                    bytes_in(graph, graph_len).map_err(|_| invalid("invalid graph buffer"))?,
+                    str_in(expected_zkey_sha256)
+                        .map_err(|_| invalid("invalid expected zkey sha256"))?,
+                    str_in(expected_graph_sha256)
+                        .map_err(|_| invalid("invalid expected graph sha256"))?,
+                )
+            };
             ResidentGroth16Prover::from_artifacts(zkey_bytes, zkey_hash, graph_bytes, graph_hash)
                 .map_err(failed)
         },
@@ -252,7 +317,7 @@ pub(crate) unsafe fn resident_prover_new<C: Curve>(
 }
 
 pub(crate) fn resident_prover_free<C: Curve>(handle: u64) -> CurvyStatus {
-    guard(|| free_status(C::provers().resident.remove(handle)))
+    guard((), || free_status(C::provers().resident.remove(handle)))
 }
 
 /// Compiles an authenticated witness graph to SAGE for resident proving.
@@ -272,14 +337,17 @@ pub(crate) unsafe fn resident_prover_new_sage<C: Curve>(
     construct(
         &C::provers().resident,
         || {
-            let zkey =
-                unsafe { bytes_in(zkey, zkey_len) }.map_err(|_| invalid("invalid zkey buffer"))?;
-            let graph = unsafe { bytes_in(graph, graph_len) }
-                .map_err(|_| invalid("invalid graph buffer"))?;
-            let zkey_hash = unsafe { str_in(expected_zkey_sha256) }
-                .map_err(|_| invalid("invalid expected zkey sha256"))?;
-            let graph_hash = unsafe { str_in(expected_graph_sha256) }
-                .map_err(|_| invalid("invalid expected graph sha256"))?;
+            // SAFETY: the caller's inputs, as `# Safety` states.
+            let (zkey, graph, zkey_hash, graph_hash) = unsafe {
+                (
+                    bytes_in(zkey, zkey_len).map_err(|_| invalid("invalid zkey buffer"))?,
+                    bytes_in(graph, graph_len).map_err(|_| invalid("invalid graph buffer"))?,
+                    str_in(expected_zkey_sha256)
+                        .map_err(|_| invalid("invalid expected zkey sha256"))?,
+                    str_in(expected_graph_sha256)
+                        .map_err(|_| invalid("invalid expected graph sha256"))?,
+                )
+            };
             let prover = Groth16Prover::from_zkey_bytes(zkey, zkey_hash).map_err(failed)?;
             let sage = FieldSageGraph::from_bytes(graph, graph_hash).map_err(failed)?;
             ResidentGroth16Prover::with_sage(prover, sage).map_err(failed)
@@ -309,16 +377,20 @@ pub(crate) unsafe fn resident_prover_new_compiled_sage<C: Curve>(
     construct(
         &C::provers().resident,
         || {
-            let zkey =
-                unsafe { bytes_in(zkey, zkey_len) }.map_err(|_| invalid("invalid zkey buffer"))?;
-            let program = unsafe { bytes_in(program, program_len) }
-                .map_err(|_| invalid("invalid program buffer"))?;
-            let zkey_hash = unsafe { str_in(expected_zkey_sha256) }
-                .map_err(|_| invalid("invalid expected zkey sha256"))?;
-            let program_hash = unsafe { str_in(expected_program_sha256) }
-                .map_err(|_| invalid("invalid expected program sha256"))?;
-            let graph_hash = unsafe { str_in(expected_graph_sha256) }
-                .map_err(|_| invalid("invalid expected graph sha256"))?;
+            // SAFETY: the caller's inputs, as `# Safety` states.
+            let (zkey, program, zkey_hash, program_hash, graph_hash) = unsafe {
+                (
+                    bytes_in(zkey, zkey_len).map_err(|_| invalid("invalid zkey buffer"))?,
+                    bytes_in(program, program_len)
+                        .map_err(|_| invalid("invalid program buffer"))?,
+                    str_in(expected_zkey_sha256)
+                        .map_err(|_| invalid("invalid expected zkey sha256"))?,
+                    str_in(expected_program_sha256)
+                        .map_err(|_| invalid("invalid expected program sha256"))?,
+                    str_in(expected_graph_sha256)
+                        .map_err(|_| invalid("invalid expected graph sha256"))?,
+                )
+            };
             let prover = Groth16Prover::from_zkey_bytes(zkey, zkey_hash).map_err(failed)?;
             ResidentGroth16Prover::from_compiled_sage(
                 prover,
@@ -335,6 +407,7 @@ pub(crate) unsafe fn resident_prover_new_compiled_sage<C: Curve>(
 
 pub(crate) fn resident_prover_num_constraints<C: Curve>(handle: u64, out: *mut u32) -> CurvyStatus {
     with_handle(
+        out,
         &C::provers().resident,
         handle,
         |prover| Ok(prover.num_constraints()),
@@ -344,6 +417,7 @@ pub(crate) fn resident_prover_num_constraints<C: Curve>(handle: u64, out: *mut u
 
 pub(crate) fn resident_prover_num_public<C: Curve>(handle: u64, out: *mut u32) -> CurvyStatus {
     with_handle(
+        out,
         &C::provers().resident,
         handle,
         |prover| Ok(prover.num_public()),
@@ -357,6 +431,7 @@ pub(crate) unsafe fn resident_prover_mode<C: Curve>(
     out: *mut *mut c_char,
 ) -> CurvyStatus {
     with_handle(
+        out,
         &C::provers().resident,
         handle,
         |prover| Ok(prover.mode().as_str().to_owned()),
@@ -370,6 +445,7 @@ pub(crate) unsafe fn resident_prover_profile<C: Curve>(
     out: *mut *mut c_char,
 ) -> CurvyStatus {
     with_handle(
+        out,
         &C::provers().resident,
         handle,
         |prover| Ok(prover.profile().to_owned()),
@@ -383,6 +459,7 @@ pub(crate) unsafe fn resident_prover_verifying_key_digest<C: Curve>(
     out: *mut *mut c_char,
 ) -> CurvyStatus {
     with_handle(
+        out,
         &C::provers().resident,
         handle,
         |prover| Ok(prover.verifying_key_digest()),
@@ -400,9 +477,11 @@ pub(crate) unsafe fn resident_prover_prove<C: Curve>(
     out: *mut *mut c_char,
 ) -> CurvyStatus {
     with_handle(
+        out,
         &C::provers().resident,
         handle,
         |prover| {
+            // SAFETY: the caller's pointers, valid as `# Safety` states.
             let input = unsafe { str_in(input_json) }.map_err(|_| invalid("invalid input json"))?;
             let bundle = prover.prove_json(input).map_err(failed)?;
             Ok(bundle_json(&bundle))

@@ -9,7 +9,7 @@
 //! <https://github.com/arkworks-rs/groth16> under MIT OR Apache-2.0; Curvy uses
 //! it under MIT. See `THIRD-PARTY-NOTICES.md`.
 
-#[cfg(feature = "scratch")]
+#[cfg(all(feature = "bn254", feature = "scratch"))]
 use ark_bn254::{Bn254, Fr};
 use ark_ec::{AffineRepr, CurveGroup, PrimeGroup};
 use ark_ff::{BigInt, PrimeField, Zero};
@@ -205,7 +205,7 @@ fn into_bigints<F: PrimeField<BigInt = BigInt<4>>>(scalars: Vec<F>) -> WipeOnDro
     WipeOnDrop(scalars.into_iter().map(PrimeField::into_bigint).collect())
 }
 
-#[cfg(feature = "scratch")]
+#[cfg(all(feature = "bn254", feature = "scratch"))]
 #[allow(deprecated)]
 pub(crate) fn create_proof_with_workspace(
     prover: &crate::Groth16Prover<Bn254>,
@@ -241,7 +241,7 @@ pub(crate) fn create_proof_with_workspace(
     )
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "bn254"))]
 mod tests {
     use std::io::Cursor;
 

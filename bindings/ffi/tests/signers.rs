@@ -1,3 +1,4 @@
+#![cfg(feature = "bn254")]
 #![allow(deprecated)]
 
 use curvy_ffi::*;

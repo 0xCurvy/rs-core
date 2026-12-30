@@ -45,10 +45,10 @@ in `portable` mode. The suite checks:
 | Check | Expected value |
 |---|---|
 | exports | `initThreadPool` exactly in a threaded build; a `bls12381*` name exactly with `--bls12-381` |
-| bulk flat, ordered and sharded trees and the frontier, 513 leaves at depth 11, BN254 and with `--bls12-381` BLS12-381 | the root folded from scalar Poseidon calls, which take no bulk path; the proofs and witnesses verify |
-| BLS12-381 trees of the committed vectors (`crates/core/testdata/bls12_381_protocol_vectors.json`) | their roots |
-| `scan` and `viewerScan`, BN254 and with `--bls12-381` BLS12-381, over the committed announcements (`stealth_vectors.json`, `stealth_bls12_381_vectors.json`) repeated 24 times | the committed spending keys at each index |
-| with `--bls12-381`, wrong-typed arguments (`bls12381OwnerHash(1, 2, 3)`, a string where an array belongs, `2 ** 32 + 8` as a depth, a detached `Uint8Array` as the leaves of a tree) | an ordinary `Error`, not a `RuntimeError`; then a successful call, and the tree is unchanged, usable and freed |
+| bulk BN254 flat, ordered and sharded trees and the frontier, 513 leaves at depth 11 | the root folded from scalar Poseidon calls, which take no bulk path; the proofs and witnesses verify |
+| BN254 `scan` and `viewerScan` over the committed announcements (`crates/core/testdata/stealth_vectors.json`) repeated 24 times | the committed spending keys at each index |
+| with `--bls12-381`, the v4 notes tree (`crates/core/testdata/v4_notes_mmr.json`) | its committed roots |
+| with `--bls12-381`, wrong-typed arguments (numbers where strings belong, a string where a number belongs, `2 ** 32 + 3` as a note count, a detached `Uint8Array`) | an ordinary `Error`, not a `RuntimeError`; then a successful call, and the notes tree is unchanged, usable and freed |
 
 `core-check.mjs` owns the worker and terminates it, failing the check, when it
 posts nothing for 60 s, or when the call after the first refusal does not finish

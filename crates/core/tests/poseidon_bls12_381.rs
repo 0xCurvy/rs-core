@@ -1,4 +1,4 @@
-//! Poseidon over the BLS12-381 scalar field (feature `poseidon-bls12-381`): the
+//! Poseidon over the BLS12-381 scalar field (feature `bls12-381`): the
 //! reference script's test vectors, golden-vector parity with
 //! curvy-monorepo `packages/zk-circuits/src/bls12-381/poseidon.ts` for every
 //! arity 1..=16 (`testdata/poseidon_bls12_381_vectors.json`, written by that
@@ -6,7 +6,7 @@
 //! an independent arkworks implementation of the direct schedule on edge and
 //! pseudorandom inputs. The tests exercise the schedule the build selects:
 //! optimized by default, direct with `--no-default-features`.
-#![cfg(feature = "poseidon-bls12-381")]
+#![cfg(feature = "bls12-381")]
 
 use std::collections::BTreeMap;
 use std::str::FromStr;

@@ -1,5 +1,18 @@
+// Builds and assembles @0xcurvy/rs-core-node and its platform packages.
+//
+//   node scripts/lib/node-release.mjs                  every target, then assemble
+//                                                      (Apple Silicon Mac with Docker)
+//   node scripts/lib/node-release.mjs build <target>   one target, into
+//                                                      bindings/node/release/artifacts
+//   node scripts/lib/node-release.mjs assemble         the npm tarballs from the
+//                                                      four binaries there, into
+//                                                      bindings/node/release/tarballs
+//
+// <target> is darwin-arm64 (on an Apple Silicon Mac), linux-x64, linux-arm64 or
+// windows-x64 (the last three in Docker, with Dockerfile.release).
 import { createHash } from "node:crypto";
 import {
+  appendFileSync,
   copyFileSync,
   mkdirSync,
   mkdtempSync,
@@ -7,22 +20,28 @@ import {
   readdirSync,
   rmSync,
   statSync,
+  writeFileSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
 
+import { dependencyNotices } from "./dependency-notices.mjs";
+
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const packageDir = join(root, "bindings/node");
 const dockerfile = join(packageDir, "Dockerfile.release");
 const releaseDir = join(packageDir, "release");
 const artifactsDir = join(releaseDir, "artifacts");
-const temporaryRoot = mkdtempSync(join(tmpdir(), "curvy-node-release-"));
+const tarballDir = join(releaseDir, "tarballs");
+const npmEnvironment = { npm_config_cache: join(tmpdir(), "curvy-rs-core-node-npm-cache") };
 
 const targets = [
   {
     filename: "curvy_rs_core_node.darwin-arm64.node",
+    id: "darwin-arm64",
+    triple: "aarch64-apple-darwin",
     format: /Mach-O 64-bit.*arm64/i,
     host: true,
     npmDirectory: "darwin-arm64",
@@ -30,25 +49,28 @@ const targets = [
   },
   {
     filename: "curvy_rs_core_node.linux-x64-gnu.node",
+    id: "linux-x64",
+    triple: "x86_64-unknown-linux-gnu",
     format: /ELF 64-bit.*x86-64/i,
     dockerPlatform: "linux/amd64",
-    dockerTarget: "linux-x64",
     npmDirectory: "linux-x64-gnu",
     packageName: "@0xcurvy/rs-core-node-linux-x64-gnu",
   },
   {
     filename: "curvy_rs_core_node.linux-arm64-gnu.node",
+    id: "linux-arm64",
+    triple: "aarch64-unknown-linux-gnu",
     format: /ELF 64-bit.*(?:ARM aarch64|aarch64)/i,
     dockerPlatform: "linux/arm64",
-    dockerTarget: "linux-arm64",
     npmDirectory: "linux-arm64-gnu",
     packageName: "@0xcurvy/rs-core-node-linux-arm64-gnu",
   },
   {
     filename: "curvy_rs_core_node.win32-x64-msvc.node",
+    id: "windows-x64",
+    triple: "x86_64-pc-windows-msvc",
     format: /PE32\+.*x86-64.*Windows/i,
     dockerPlatform: "linux/amd64",
-    dockerTarget: "windows-x64",
     npmDirectory: "win32-x64-msvc",
     packageName: "@0xcurvy/rs-core-node-win32-x64-msvc",
     // Cross-compiled in a Linux container, where it can be neither loaded nor tested.
@@ -56,63 +78,76 @@ const targets = [
   },
 ];
 
-try {
-  if (process.platform !== "darwin" || process.arch !== "arm64") {
-    throw new Error(
-      `release assembly must run on an Apple Silicon Mac; got ${process.platform}-${process.arch}`,
-    );
-  }
-
-  run("docker", ["version", "--format", "{{.Server.Version}}"], root, {}, 15_000);
-  run("docker", ["buildx", "version"], root, {}, 15_000);
-  run("npm", ["ci", "--ignore-scripts"], packageDir, {
-    npm_config_cache: join(tmpdir(), "curvy-rs-core-node-npm-cache"),
-  });
-
+const [command, id, ...rest] = process.argv.slice(2);
+if (command === "build" && rest.length === 0) {
+  const target = targets.find((candidate) => candidate.id === id);
+  if (!target) throw new Error(`unknown target ${id}: use ${targets.map((item) => item.id).join(", ")}`);
+  build(target);
+} else if (command === "assemble" && id === undefined) {
+  assemble();
+} else if (command === undefined) {
   rmSync(releaseDir, { recursive: true, force: true });
+  for (const target of targets) build(target);
+  assemble();
+  for (const target of targets.filter((candidate) => candidate.untested)) warnUntested(target);
+} else {
+  throw new Error("usage: node scripts/lib/node-release.mjs [build <target> | assemble]");
+}
+
+function build(target) {
   mkdirSync(artifactsDir, { recursive: true });
-  for (const target of targets) rmSync(join(packageDir, target.filename), { force: true });
-
-  console.log("\n==> Building and testing macOS arm64");
-  run(
-    "npm",
-    ["run", "build", "--", "--target", "aarch64-apple-darwin", "--", "--locked"],
-    packageDir,
-    { MACOSX_DEPLOYMENT_TARGET: "11.0", RUSTFLAGS: releaseRustflags() },
-  );
-  run("npm", ["test"], packageDir);
-  verifyBinary(targets[0], join(packageDir, targets[0].filename));
-  copyFileSync(join(packageDir, targets[0].filename), join(artifactsDir, targets[0].filename));
-
-  for (const target of targets.filter((candidate) => !candidate.host)) {
-    console.log(`\n==> Building ${target.dockerTarget} with Docker Buildx`);
-    const outputDir = join(temporaryRoot, target.dockerTarget);
+  const destination = join(artifactsDir, target.filename);
+  console.log(`\n==> Building ${target.id}`);
+  if (target.host) {
+    if (process.platform !== "darwin" || process.arch !== "arm64") {
+      throw new Error(`${target.id} builds on an Apple Silicon Mac; got ${process.platform}-${process.arch}`);
+    }
+    run("npm", ["ci", "--ignore-scripts"], packageDir, npmEnvironment);
+    rmSync(join(packageDir, target.filename), { force: true });
+    console.log(`linker and SDK:`);
+    run("ld", ["-v"], root);
+    run("xcrun", ["--show-sdk-version"], root);
     run(
-      "docker",
-      [
-        "buildx",
-        "build",
-        "--platform",
-        target.dockerPlatform,
-        "--file",
-        dockerfile,
-        "--target",
-        "artifact",
-        "--build-arg",
-        `NODE_RELEASE_TARGET=${target.dockerTarget}`,
-        "--output",
-        `type=local,dest=${outputDir}`,
-        root,
-      ],
-      root,
+      "npm",
+      ["run", "build", "--", "--target", target.triple, "--", "--locked"],
+      packageDir,
+      { MACOSX_DEPLOYMENT_TARGET: "11.0", CARGO_ENCODED_RUSTFLAGS: releaseRustflags() },
     );
-    const built = findFile(outputDir, target.filename);
-    const destination = join(artifactsDir, target.filename);
-    copyFileSync(built, destination);
-    verifyBinary(target, destination);
-    if (target.untested) warnUntested(target);
+    run("npm", ["test"], packageDir);
+    copyFileSync(join(packageDir, target.filename), destination);
+  } else {
+    const outputDir = mkdtempSync(join(tmpdir(), "curvy-node-release-"));
+    try {
+      run(
+        "docker",
+        [
+          "buildx",
+          "build",
+          "--platform",
+          target.dockerPlatform,
+          "--file",
+          dockerfile,
+          "--target",
+          "artifact",
+          "--build-arg",
+          `NODE_RELEASE_TARGET=${target.id}`,
+          "--output",
+          `type=local,dest=${outputDir}`,
+          root,
+        ],
+        root,
+      );
+      copyFileSync(findFile(outputDir, target.filename), destination);
+    } finally {
+      rmSync(outputDir, { recursive: true, force: true });
+    }
   }
+  verifyBinary(target, destination);
+}
 
+function assemble() {
+  for (const target of targets) verifyBinary(target, join(artifactsDir, target.filename));
+  run("npm", ["ci", "--ignore-scripts"], packageDir, npmEnvironment);
   run("npm", ["run", "package:metadata"], packageDir);
   for (const filename of [
     "package.json",
@@ -125,93 +160,57 @@ try {
     copyFileSync(join(packageDir, filename), join(releaseDir, filename));
   }
 
-  run(
-    "npx",
-    ["--no-install", "napi", "create-npm-dirs", "--cwd", releaseDir, "--npm-dir", "npm"],
-    packageDir,
-  );
-  run(
-    "npx",
-    [
-      "--no-install",
-      "napi",
-      "artifacts",
-      "--cwd",
-      releaseDir,
-      "--output-dir",
-      "artifacts",
-      "--npm-dir",
-      "npm",
-    ],
-    packageDir,
-  );
-  run(
-    "npx",
-    [
-      "--no-install",
-      "napi",
-      "pre-publish",
-      "--cwd",
-      releaseDir,
-      "--npm-dir",
-      "npm",
-      "--no-gh-release",
-      "--skip-optional-publish",
-    ],
-    packageDir,
-  );
-
-  const preview = capture(
-    "npm",
-    ["pack", "--dry-run", "--ignore-scripts", "--json"],
-    releaseDir,
-    { npm_config_cache: join(tmpdir(), "curvy-rs-core-node-npm-cache") },
-  );
-  const packed = JSON.parse(preview)[0];
-  const packedFiles = new Set(packed.files.map((file) => file.path));
-  for (const target of targets) {
-    if (packedFiles.has(target.filename)) {
-      throw new Error(`${target.filename} leaked into the root loader package`);
-    }
-  }
+  const napi = ["--no-install", "napi"];
+  const npmDirs = ["--cwd", releaseDir, "--npm-dir", "npm"];
+  run("npx", [...napi, "create-npm-dirs", ...npmDirs], packageDir);
+  run("npx", [...napi, "artifacts", ...npmDirs, "--output-dir", "artifacts"], packageDir);
+  run("npx", [...napi, "pre-publish", ...npmDirs, "--no-gh-release", "--skip-optional-publish"], packageDir);
 
   const releasePackage = JSON.parse(readFileSync(join(releaseDir, "package.json"), "utf8"));
+  rmSync(tarballDir, { recursive: true, force: true });
+  mkdirSync(tarballDir);
   for (const target of targets) {
     if (releasePackage.optionalDependencies?.[target.packageName] !== releasePackage.version) {
       throw new Error(`${target.packageName} is not pinned to ${releasePackage.version}`);
     }
-    const platformPreview = JSON.parse(
-      capture(
-        "npm",
-        ["pack", "--dry-run", "--ignore-scripts", "--json"],
-        join(releaseDir, "npm", target.npmDirectory),
-        { npm_config_cache: join(tmpdir(), "curvy-rs-core-node-npm-cache") },
-      ),
-    )[0];
-    if (!platformPreview.files.some((file) => file.path === target.filename)) {
+    const directory = join(releaseDir, "npm", target.npmDirectory);
+    copyFileSync(join(releaseDir, "LICENSE"), join(directory, "LICENSE"));
+    copyFileSync(join(releaseDir, "THIRD-PARTY-NOTICES.md"), join(directory, "THIRD-PARTY-NOTICES.md"));
+    appendFileSync(
+      join(directory, "THIRD-PARTY-NOTICES.md"),
+      `\n${dependencyNotices(["curvy-node"], target.triple)}`,
+    );
+    const manifestPath = join(directory, "package.json");
+    const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+    manifest.files = [...new Set([...(manifest.files ?? []), "LICENSE", "THIRD-PARTY-NOTICES.md"])];
+    // npm provenance requires the repository the package is built from.
+    manifest.repository = releasePackage.repository;
+    writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
+    const packed = pack(directory);
+    if (!packed.files.some((file) => file.path === target.filename)) {
       throw new Error(`${target.filename} is missing from ${target.packageName}`);
     }
   }
+  const packed = pack(releaseDir);
+  for (const target of targets) {
+    if (packed.files.some((file) => file.path === target.filename)) {
+      throw new Error(`${target.filename} leaked into the root loader package`);
+    }
+  }
 
-  console.log("\nRelease packages ready:");
+  console.log(`\nRelease packages ready in ${tarballDir}:`);
   console.log(`  ${packed.name}@${packed.version}`);
   for (const target of targets) console.log(`  ${target.packageName}@${packed.version}`);
-  console.log(`  root packed size: ${formatBytes(packed.size)}`);
-  console.log(`  staged at: ${releaseDir}`);
-  console.log("  npm packages to publish: 5 (users install only the root package)");
-  for (const target of targets.filter((candidate) => candidate.untested)) warnUntested(target);
-  // npm refuses a prerelease without a dist-tag, and a prerelease must never become `latest`.
-  const distTag = packed.version.includes("-") ? "next" : "latest";
-  console.log("\nPublish manually from the staging directory, platform packages first:");
-  console.log(`  cd ${releaseDir}`);
-  for (const target of targets) {
-    console.log(
-      `  npm publish ./npm/${target.npmDirectory} --ignore-scripts --access public --tag ${distTag} --provenance=false`,
-    );
-  }
-  console.log(`  npm publish . --ignore-scripts --access public --tag ${distTag} --provenance=false`);
-} finally {
-  rmSync(temporaryRoot, { recursive: true, force: true });
+}
+
+function pack(directory) {
+  const report = capture(
+    "npm",
+    ["pack", "--ignore-scripts", "--json", "--pack-destination", tarballDir],
+    directory,
+    npmEnvironment,
+  );
+  return JSON.parse(report)[0];
 }
 
 // The binary names dependency and standard-library sources by these prefixes instead of this
@@ -223,10 +222,11 @@ function releaseRustflags() {
   const commit = capture("rustc", ["-vV"], root).match(/^commit-hash: (\S+)$/m)?.[1];
   if (!commit) throw new Error("rustc -vV printed no commit-hash");
   const cargoHome = process.env.CARGO_HOME || join(homedir(), ".cargo");
+  // The separator CARGO_ENCODED_RUSTFLAGS takes, so that a path with a space stays one argument.
   return [
     `--remap-path-prefix=${cargoHome}=/cargo-home`,
     `--remap-path-prefix=${sysroot}/lib/rustlib/src/rust=/rustc/${commit}`,
-  ].join(" ");
+  ].join("\x1f");
 }
 
 function warnUntested(target) {
@@ -239,12 +239,11 @@ function warnUntested(target) {
   );
 }
 
-function run(command, args, cwd, extraEnv = {}, timeout) {
+function run(command, args, cwd, extraEnv = {}) {
   execFileSync(command, args, {
     cwd,
     env: { ...process.env, ...extraEnv },
     stdio: "inherit",
-    timeout,
   });
 }
 
@@ -293,8 +292,4 @@ function verifyBinary(target, path) {
   console.log(`  ${target.filename}`);
   console.log(`    ${description}`);
   console.log(`    sha256=${sha256}`);
-}
-
-function formatBytes(bytes) {
-  return `${(bytes / 1024 / 1024).toFixed(2)} MiB`;
 }

@@ -174,7 +174,7 @@ test("threads, queue size and the batch profile are options of the prover", asyn
     await assert.rejects(Bls12381ResidentProver.create(options("SIGNET v1", { threads })), /between 1 and 64/);
   }
   for (const maxPendingProofs of [0, 65]) {
-    assert.throws(() => new Bls12381ResidentProver(options("SIGNET v1", { maxPendingProofs })), /maxPendingProofs must be between 1 and 64/);
+    assert.throws(() => new Bls12381ResidentProver(options("SIGNET v1", { maxPendingProofs })), /maxPendingProofs must be an integer between 1 and 64/);
   }
 });
 
@@ -339,6 +339,13 @@ test("a bounded queue rejects overload and recovers", async () => {
     }
   }
   await assert.rejects(prover.prove("{"));
+
+  const bytes = Buffer.from(committedInput);
+  const pending = prover.prove(bytes);
+  bytes.fill(0);
+  assert.equal((await pending).publicSignalsJson, (await prover.prove(committedInput)).publicSignalsJson);
+  await assert.rejects(prover.prove(Buffer.from([0x7b, 0xff])), /proof input is not UTF-8/);
+  await assert.rejects(prover.prove(Buffer.alloc(16 * 1024 * 1024 + 1)), /proof input JSON exceeds 16 MiB/);
   for (let i = 0; i < 3; i++) await prove(prover, `after overload ${i}`);
   await prover.close();
 });

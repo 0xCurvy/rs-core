@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
-# End-to-end smoke test for the graph pipeline, on a circuit small enough to run
-# in seconds.
+# End-to-end smoke test for the graph pipeline over BN254 (deprecated) and
+# BLS12-381, on a circuit small enough to run in seconds.
 #
 #   scripts/smoke-graph.sh
 #
@@ -75,48 +75,62 @@ template Other() {
 component main = Other();
 CIRCOM
 
-echo "==> compiling the proving-key R1CS and the reference witness generator with circom"
-circom "$CIRCUITS/smoke.circom" --r1cs --wasm --O2 -o "$SIGNET_WORK" >/dev/null
-circom "$CIRCUITS/other.circom" --r1cs --O2 -o "$SIGNET_WORK" >/dev/null
-
-echo "==> build-graph.sh refuses another circuit's R1CS"
-if CIRCUITS_DIR="$SIGNET_WORK" PROVING_KEY_R1CS="$SIGNET_WORK/other.r1cs" \
-  "$SCRIPTS_DIR/build-graph.sh" smoke/smoke.circom "$SIGNET_WORK/refused.bin" \
-  > "$SIGNET_WORK/refused.log" 2>&1; then
-  echo "build-graph.sh accepted the R1CS of a different circuit" >&2
-  exit 1
-fi
-grep -q "does not describe the compiled circuit" "$SIGNET_WORK/refused.log" \
-  || { cat "$SIGNET_WORK/refused.log" >&2; echo "build-graph.sh failed for another reason" >&2; exit 1; }
-test ! -e "$SIGNET_WORK/refused.bin" || { echo "a refused build left a graph" >&2; exit 1; }
-
-echo "==> building the graph with build-graph.sh"
-CIRCUITS_DIR="$SIGNET_WORK" PROVING_KEY_R1CS="$SIGNET_WORK/smoke.r1cs" \
-  "$SCRIPTS_DIR/build-graph.sh" smoke/smoke.circom "$SIGNET_WORK/graph.bin" \
-  | tee "$SIGNET_WORK/build.log"
-R1CS_SHA256="$(sed -n 's/^r1cs_sha256=//p' "$SIGNET_WORK/build.log")"
-[[ "$R1CS_SHA256" == "$(signet_sha256 "$SIGNET_WORK/smoke.r1cs")" ]] \
-  || { echo "build-graph.sh reported r1cs_sha256=$R1CS_SHA256 for another file" >&2; exit 1; }
-test -s "$SIGNET_WORK/graph.bin" || { echo "build-graph.sh produced no graph.bin" >&2; exit 1; }
-
-echo "==> exporting an artifact, which round-trips it through WitnessGraph"
+echo "==> building the signet binary"
 cargo build --quiet --release --locked --manifest-path "$REPO_ROOT/Cargo.toml" -p curvy-signet
 SIGNET="${CARGO_TARGET_DIR:-$REPO_ROOT/target}/release/signet"
-"$SIGNET" export "$SIGNET_WORK/graph.bin" "$SIGNET_WORK/artifact.bin" "$R1CS_SHA256" \
-  | tee "$SIGNET_WORK/export.log"
-grep -q '^round_trip=ok$' "$SIGNET_WORK/export.log" \
-  || { echo "export did not report round_trip=ok" >&2; exit 1; }
-ARTIFACT_SHA256="$(sed -n 's/^artifact_sha256=//p' "$SIGNET_WORK/export.log")"
 
-for input in '{"a": "0", "b": "5"}' '{"a": "7", "b": "0"}' '{"a": "7", "b": "5"}'; do
-  echo "==> parity against circom's witness for $input"
-  echo "$input" > "$SIGNET_WORK/input.json"
-  node "$SIGNET_WORK/smoke_js/generate_witness.js" "$SIGNET_WORK/smoke_js/smoke.wasm" \
-    "$SIGNET_WORK/input.json" "$SIGNET_WORK/reference.wtns"
-  "$SIGNET" validate "$SIGNET_WORK/artifact.bin" "$ARTIFACT_SHA256" "$SIGNET_WORK/input.json" \
-    "$SIGNET_WORK/reference.wtns" | tee "$SIGNET_WORK/validate.log"
-  grep -q '^parity=exact$' "$SIGNET_WORK/validate.log" \
-    || { echo "validate did not report parity=exact" >&2; exit 1; }
-done
+# The whole pipeline over one scalar field: $1 is circom's --prime, $2 the
+# field `signet export` takes.
+smoke() {
+  local prime="$1" field="$2" work="$SIGNET_WORK/$1"
+  mkdir -p "$work"
+
+  echo "==> [$prime] compiling the proving-key R1CS and the reference witness generator with circom"
+  circom "$CIRCUITS/smoke.circom" --prime "$prime" --r1cs --wasm --O2 -o "$work" >/dev/null
+  circom "$CIRCUITS/other.circom" --prime "$prime" --r1cs --O2 -o "$work" >/dev/null
+
+  echo "==> [$prime] build-graph.sh refuses another circuit's R1CS"
+  if CIRCOM_PRIME="$prime" CIRCUITS_DIR="$SIGNET_WORK" PROVING_KEY_R1CS="$work/other.r1cs" \
+    "$SCRIPTS_DIR/build-graph.sh" smoke/smoke.circom "$work/refused.bin" \
+    > "$work/refused.log" 2>&1; then
+    echo "build-graph.sh accepted the R1CS of a different circuit" >&2
+    exit 1
+  fi
+  grep -q "does not describe the compiled circuit" "$work/refused.log" \
+    || { cat "$work/refused.log" >&2; echo "build-graph.sh failed for another reason" >&2; exit 1; }
+  test ! -e "$work/refused.bin" || { echo "a refused build left a graph" >&2; exit 1; }
+
+  echo "==> [$prime] building the graph with build-graph.sh"
+  CIRCOM_PRIME="$prime" CIRCUITS_DIR="$SIGNET_WORK" PROVING_KEY_R1CS="$work/smoke.r1cs" \
+    "$SCRIPTS_DIR/build-graph.sh" smoke/smoke.circom "$work/graph.bin" \
+    | tee "$work/build.log"
+  local r1cs_sha256 artifact_sha256
+  r1cs_sha256="$(sed -n 's/^r1cs_sha256=//p' "$work/build.log")"
+  [[ "$r1cs_sha256" == "$(signet_sha256 "$work/smoke.r1cs")" ]] \
+    || { echo "build-graph.sh reported r1cs_sha256=$r1cs_sha256 for another file" >&2; exit 1; }
+  test -s "$work/graph.bin" || { echo "build-graph.sh produced no graph.bin" >&2; exit 1; }
+
+  echo "==> [$prime] exporting an artifact, which round-trips it through the evaluator"
+  "$SIGNET" export "$work/graph.bin" "$work/artifact.bin" "$r1cs_sha256" --field "$field" \
+    | tee "$work/export.log"
+  grep -q '^round_trip=ok$' "$work/export.log" \
+    || { echo "export did not report round_trip=ok" >&2; exit 1; }
+  artifact_sha256="$(sed -n 's/^artifact_sha256=//p' "$work/export.log")"
+
+  local input
+  for input in '{"a": "0", "b": "5"}' '{"a": "7", "b": "0"}' '{"a": "7", "b": "5"}'; do
+    echo "==> [$prime] parity against circom's witness for $input"
+    echo "$input" > "$work/input.json"
+    node "$work/smoke_js/generate_witness.js" "$work/smoke_js/smoke.wasm" \
+      "$work/input.json" "$work/reference.wtns"
+    "$SIGNET" validate "$work/artifact.bin" "$artifact_sha256" "$work/input.json" \
+      "$work/reference.wtns" | tee "$work/validate.log"
+    grep -q '^parity=exact$' "$work/validate.log" \
+      || { echo "validate did not report parity=exact" >&2; exit 1; }
+  done
+}
+
+smoke bn128 bn254
+smoke bls12381 bls12-381
 
 echo "==> smoke test passed"

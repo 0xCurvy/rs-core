@@ -155,18 +155,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ark-ed-on-bls12-381"
-version = "0.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "224468fbacac532a5498a9f30a80d42e499514cf5e17296342380e6a45296029"
-dependencies = [
- "ark-bls12-381",
- "ark-ec",
- "ark-ff 0.6.0",
- "ark-std 0.6.0",
-]
-
-[[package]]
 name = "ark-ff"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -993,11 +981,9 @@ dependencies = [
  "ark-bls12-381",
  "ark-bn254",
  "ark-ec",
- "ark-ed-on-bls12-381",
  "ark-ff 0.6.0",
  "ark-secp256k1",
  "bip39",
- "blake2",
  "crypto-bigint",
  "ctr",
  "getrandom 0.2.17",
@@ -1035,6 +1021,7 @@ version = "0.1.5"
 dependencies = [
  "ark-bls12-381",
  "ark-bn254",
+ "ark-ff 0.6.0",
  "ark-groth16",
  "curvy-core",
  "curvy-prover",
@@ -1085,6 +1072,7 @@ dependencies = [
  "byteorder",
  "curvy-witness",
  "getrandom 0.2.17",
+ "js-sys",
  "num-bigint 0.5.1",
  "rayon",
  "ruzstd",
@@ -1119,8 +1107,10 @@ name = "curvy-wasm"
 version = "0.1.5"
 dependencies = [
  "curvy-core",
+ "getrandom 0.2.17",
  "js-sys",
  "num-bigint 0.5.1",
+ "rayon",
  "wasm-bindgen",
  "wasm-bindgen-rayon",
  "zeroize",

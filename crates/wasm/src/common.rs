@@ -1,26 +1,25 @@
-//! Helpers shared by the BN254 and BLS12-381 exports: checked arguments, byte
-//! inputs, packed field codecs, and the batch-size, tree and calldata checks,
-//! generic over the protocol field.
+//! Checked arguments and byte inputs shared by the exports.
 //!
-//! A byte input is copied through a call that reports a throw, so a detached
-//! buffer, or a view outside its resizable buffer, is an error and not an
-//! exception that crosses Rust frames and leaves a tree borrowed. A string
-//! array and an integer are checked before they are used: only a real `Array`
-//! of primitive strings and a number that is an integer in range are accepted.
-#![deny(deprecated)]
+//! A byte input is read through the intrinsic `TypedArray` getters, so an object that
+//! redefines `length` or `buffer` gives neither a wrong length nor a call back into the
+//! module. It is copied through a call that reports a throw, so a detached buffer, or a
+//! view outside its resizable buffer, is an error and not an exception that crosses Rust
+//! frames and leaves an object borrowed. Array elements are read as own data properties,
+//! which runs no getter. A string array and an integer are checked before they are used:
+//! only a real `Array` of primitive strings and a number that is an integer in range are
+//! accepted.
+//!
+//! A refused argument is an [`InputError`]. The v4 exports throw it with `code`
+//! `"invalid-argument"` and the parameter's name as `argument`.
 
-use curvy_core::protocol::bound_pending::{
-    BoundPendingCommitment, build_bound_pending_commitment_packed,
-};
 use curvy_core::protocol::calldata::{
     CalldataBinding, CalldataError, MAX_CALLDATA_WORDS, bind_calldata,
 };
 use curvy_core::protocol::field::{
     CanonicalFr, ProtocolField, from_be_32_checked, from_be_32_packed,
 };
-use curvy_core::protocol::tree::{AppendableNotesTree, TreeError};
-use curvy_core::protocol::witness::MAX_PENDING_BATCH_SIZE;
 use js_sys::Reflect;
+use std::fmt;
 use wasm_bindgen::prelude::*;
 use zeroize::{Zeroize, Zeroizing};
 
@@ -40,15 +39,73 @@ extern "C" {
     /// `source` is detached or out of bounds of its resizable buffer.
     #[wasm_bindgen(catch, js_namespace = Uint8Array, js_name = "prototype.set.call")]
     fn copy_bytes(destination: &mut [u8], source: &js_sys::Uint8Array) -> Result<(), JsValue>;
+
+    /// `Object.getOwnPropertyDescriptor`, which throws only for a proxy.
+    #[wasm_bindgen(catch, js_namespace = Object, js_name = getOwnPropertyDescriptor)]
+    fn own_property(target: &JsValue, name: &JsValue) -> Result<JsValue, JsValue>;
+}
+
+/// A refused argument: what is wrong with it, and the parameter's name.
+#[derive(Debug)]
+pub(crate) struct InputError {
+    message: String,
+    argument: String,
+}
+
+impl InputError {
+    pub(crate) fn new(argument: &str, problem: impl fmt::Display) -> Self {
+        Self {
+            message: format!("{argument} {problem}"),
+            argument: argument.to_owned(),
+        }
+    }
+}
+
+impl fmt::Display for InputError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for InputError {}
+
+impl From<InputError> for JsValue {
+    fn from(error: InputError) -> Self {
+        coded_error(
+            &error.message,
+            "invalid-argument",
+            &[("argument", error.argument.as_str().into())],
+        )
+    }
+}
+
+/// An `Error` with a `code` and further properties.
+pub(crate) fn coded_error(message: &str, code: &str, fields: &[(&str, JsValue)]) -> JsValue {
+    let error = js_sys::Error::new(message);
+    set(&error, "code", &JsValue::from_str(code));
+    for (key, value) in fields {
+        set(&error, key, value);
+    }
+    error.into()
+}
+
+/// Sets a property of an object that this module made.
+pub(crate) fn set(object: &js_sys::Object, key: &str, value: &JsValue) {
+    Reflect::set(object, &JsValue::from_str(key), value)
+        .expect("setting a property on a fresh object");
+}
+
+pub(crate) fn set_bytes(object: &js_sys::Object, key: &str, bytes: &[u8]) {
+    set(object, key, &js_sys::Uint8Array::from(bytes).into());
 }
 
 impl StringParam {
     /// The text of a primitive string. Any other value, a `String` object
     /// included, is an error that names `name` and not the value.
-    pub(crate) fn text(&self, name: &str) -> Result<Zeroizing<String>, JsError> {
+    pub(crate) fn text(&self, name: &str) -> Result<Zeroizing<String>, InputError> {
         self.as_string()
             .map(Zeroizing::new)
-            .ok_or_else(|| JsError::new(&format!("{name} must be a string")))
+            .ok_or_else(|| InputError::new(name, "must be a string"))
     }
 }
 
@@ -67,7 +124,7 @@ pub(crate) enum StringArrayError {
     TooLong(usize),
     /// The element at this index is not a primitive string.
     NotString(usize),
-    /// A getter or a proxy trap threw.
+    /// A proxy trap threw.
     Unreadable,
 }
 
@@ -83,17 +140,13 @@ pub(crate) fn string_array(
     if !is_array(value).map_err(|_| StringArrayError::Unreadable)? {
         return Err(StringArrayError::NotArray);
     }
-    let length = Reflect::get(value, &JsValue::from_str("length"))
-        .ok()
-        .and_then(|length| length.as_f64())
-        .ok_or(StringArrayError::Unreadable)? as usize;
+    let length = array_length(value).ok_or(StringArrayError::Unreadable)?;
     if length > max_len {
         return Err(StringArrayError::TooLong(length));
     }
     let mut strings = Zeroizing::new(Vec::new());
     for index in 0..length {
-        let element = Reflect::get(value, &JsValue::from_f64(index as f64))
-            .map_err(|_| StringArrayError::Unreadable)?;
+        let element = element(value, index).ok_or(StringArrayError::Unreadable)?;
         strings.push(
             element
                 .as_string()
@@ -103,43 +156,70 @@ pub(crate) fn string_array(
     Ok(strings)
 }
 
-/// The stack that [`erasing_stack`] erases.
-const ERASED_STACK: usize = 16 * 1024;
+/// The length of an array, or `None` where a proxy throws or gives no array length.
+fn array_length(array: &JsValue) -> Option<usize> {
+    let length = property(array, "length")?;
+    integer_in_range(&length, 0, u32::MAX).map(|length| length as usize)
+}
+
+/// The element `index` of an array as an own data property: `undefined` for a hole or a
+/// getter, `None` where a proxy throws.
+fn element(array: &JsValue, index: usize) -> Option<JsValue> {
+    let descriptor = own_property(array, &JsValue::from_f64(index as f64)).ok()?;
+    if descriptor.is_undefined() {
+        return Some(descriptor);
+    }
+    property(&descriptor, "value")
+}
+
+/// The stack that [`erasing_stack`] erases. The deepest call, ML-KEM key generation, uses
+/// less.
+const ERASED_STACK: usize = 64 * 1024;
+
+#[inline(never)]
+fn erase_stack() {
+    let mut used = [0_u8; ERASED_STACK];
+    used.zeroize();
+    std::hint::black_box(&used);
+}
 
 /// Runs `work`, then erases the stack its calls used: a value moved out of a frame
-/// leaves its bytes there, and linear memory keeps them until a later call.
+/// leaves its bytes there, and linear memory keeps them until a later call. Every export
+/// that handles a secret runs in it.
 pub(crate) fn erasing_stack<T>(work: impl FnOnce() -> T) -> T {
     #[inline(never)]
     fn run<T>(work: impl FnOnce() -> T) -> T {
         work()
     }
-    #[inline(never)]
-    fn erase() {
-        let mut used = [0_u8; ERASED_STACK];
-        used.zeroize();
-        std::hint::black_box(&used);
-    }
     let result = run(work);
-    erase();
+    erase_stack();
     result
 }
 
-/// The byte inputs of an array, each a `Uint8Array`. Anything else, an array-like and an
-/// element that throws included, is an error that names `what`.
-pub(crate) fn byte_arrays(value: &JsValue, what: &str) -> Result<Vec<Vec<u8>>, JsError> {
-    let not_bytes = || JsError::new(&format!("{what} must be an array of Uint8Array"));
+/// [`erasing_stack`] for work that a threaded build spreads over Rayon's pool: it also
+/// erases the stack of every pool thread.
+pub(crate) fn erasing_pool_stacks<T>(work: impl FnOnce() -> T) -> T {
+    let result = erasing_stack(work);
+    #[cfg(feature = "wasm-threads")]
+    rayon::broadcast(|_| erase_stack());
+    result
+}
+
+/// The byte inputs of an array, each a `Uint8Array`. Anything else, an array-like, a hole
+/// and a getter included, is an error that names `what`.
+pub(crate) fn byte_arrays(value: &JsValue, what: &str) -> Result<Vec<Vec<u8>>, InputError> {
+    let not_bytes = || InputError::new(what, "must be an array of Uint8Array");
     if !is_array(value).unwrap_or(false) {
         return Err(not_bytes());
     }
-    let length = property(value, "length").and_then(|length| length.as_f64());
-    let length = length.ok_or_else(not_bytes)? as usize;
+    let length = array_length(value).ok_or_else(not_bytes)?;
     let mut out = Vec::new();
     for index in 0..length {
-        let item = Reflect::get(value, &JsValue::from_f64(index as f64))
-            .ok()
-            .and_then(|item| item.dyn_into::<js_sys::Uint8Array>().ok())
-            .ok_or_else(not_bytes)?;
-        out.push(input_bytes(&item, what)?);
+        let item = element(value, index).ok_or_else(not_bytes)?;
+        if byte_length(&item).is_none() {
+            return Err(not_bytes());
+        }
+        out.push(input_bytes(item.unchecked_ref(), what)?);
     }
     Ok(out)
 }
@@ -149,40 +229,49 @@ fn property(target: &JsValue, name: &str) -> Option<JsValue> {
     Reflect::get(target, &JsValue::from_str(name)).ok()
 }
 
-/// The length of a `Uint8Array` whose bytes can be copied. A view whose buffer
-/// is detached, or that lies outside its resizable buffer, reports length 0 and
-/// makes every copy throw: it is an error here, never an empty input.
-fn readable_length(input: &js_sys::Uint8Array, what: &str) -> Result<usize, JsError> {
-    if !input.is_instance_of::<js_sys::Uint8Array>() {
-        return Err(JsError::new(&format!("{what} must be a Uint8Array")));
-    }
-    // `ArrayBuffer.prototype.detached` is missing from older engines; there the
-    // copy in `copy_into` is what fails.
-    let detached = property(input, "buffer")
-        .and_then(|buffer| property(&buffer, "detached"))
-        .and_then(|detached| detached.as_bool())
-        .unwrap_or(false);
-    if detached {
-        return Err(JsError::new(&format!("{what} is a detached Uint8Array")));
-    }
-    property(input, "length")
-        .and_then(|length| length.as_f64())
-        .map(|length| length as usize)
-        .ok_or_else(|| JsError::new(&format!("{what} could not be read")))
+thread_local! {
+    /// The getters `byteLength` and `[Symbol.toStringTag]` of `%TypedArray%.prototype`.
+    static TYPED_ARRAY_GETTERS: [js_sys::Function; 2] = {
+        let prototype = property(&js_sys::global(), "Uint8Array")
+            .and_then(|constructor| property(&constructor, "prototype"))
+            .map(|prototype| js_sys::Object::get_prototype_of(&prototype))
+            .expect("Uint8Array.prototype");
+        let tag: JsValue = js_sys::Symbol::to_string_tag().into();
+        [JsValue::from_str("byteLength"), tag].map(|name| {
+            own_property(&prototype, &name)
+                .ok()
+                .and_then(|descriptor| property(&descriptor, "get"))
+                .and_then(|getter| getter.dyn_into().ok())
+                .expect("a getter of %TypedArray%.prototype")
+        })
+    };
 }
 
-/// Copies all of `input` into `destination`, which has the length that
-/// [`readable_length`] returned. Throws nothing into the caller's frames: a
-/// failed copy is an error.
+/// The length of a `Uint8Array` of any realm, a Node `Buffer` included, and `None` for
+/// any other value. A detached array and a view outside its buffer have length 0.
+fn byte_length(value: &JsValue) -> Option<usize> {
+    TYPED_ARRAY_GETTERS.with(|[length, tag]| {
+        // The tag getter gives the name of the real type, and `undefined` for a value that
+        // is no typed array.
+        if tag.call0(value).ok()?.as_string()? != "Uint8Array" {
+            return None;
+        }
+        Some(length.call0(value).ok()?.as_f64()? as usize)
+    })
+}
+
+/// Copies all of `input` into `destination`, which has its [`byte_length`]. Throws
+/// nothing into the caller's frames: a failed copy is an error.
 fn copy_into(
     input: &js_sys::Uint8Array,
     destination: &mut [u8],
     what: &str,
-) -> Result<(), JsError> {
+) -> Result<(), InputError> {
     copy_bytes(destination, input).map_err(|_| {
-        JsError::new(&format!(
-            "{what} could not be read: its buffer is detached or out of bounds"
-        ))
+        InputError::new(
+            what,
+            "could not be read: its buffer is detached or out of bounds",
+        )
     })
 }
 
@@ -190,23 +279,32 @@ fn copy_into(
 /// buffer that is not detached. A `&[u8]` parameter would copy any array-like
 /// instead, converting each element to a byte: a string's characters, or an
 /// array's numbers wrapped modulo 256.
-pub(crate) fn input_bytes(input: &js_sys::Uint8Array, what: &str) -> Result<Vec<u8>, JsError> {
-    let mut bytes = vec![0_u8; readable_length(input, what)?];
+pub(crate) fn input_bytes(input: &js_sys::Uint8Array, what: &str) -> Result<Vec<u8>, InputError> {
+    let length = byte_length(input).ok_or_else(|| InputError::new(what, "must be a Uint8Array"))?;
+    let mut bytes = vec![0_u8; length];
     copy_into(input, &mut bytes, what)?;
     Ok(bytes)
 }
 
-/// A 32-byte key input: a `Uint8Array` of exactly 32 bytes over a buffer that
-/// is not detached, copied into zeroizing storage.
-pub(crate) fn key_bytes(input: &js_sys::Uint8Array) -> Result<Zeroizing<[u8; 32]>, JsError> {
-    named_key_bytes(input, "key")
+/// The bytes of an `ArrayBuffer`, as WebAuthn and `fetch` give them, or the value itself.
+pub(crate) fn buffer_or_view(value: &JsValue) -> js_sys::Uint8Array {
+    if value.is_instance_of::<js_sys::ArrayBuffer>()
+        && let Some(constructor) = property(&js_sys::global(), "Uint8Array")
+        && let Ok(view) = Reflect::construct(
+            constructor.unchecked_ref::<js_sys::Function>(),
+            &js_sys::Array::of1(value),
+        )
+    {
+        return view.unchecked_into();
+    }
+    value.clone().unchecked_into()
 }
 
-/// [`key_bytes`] for an input that its errors call `what`.
-pub(crate) fn named_key_bytes(
+/// A 32-byte key input that its errors call `what`, copied into zeroizing storage.
+pub(crate) fn key_bytes(
     input: &js_sys::Uint8Array,
     what: &str,
-) -> Result<Zeroizing<[u8; 32]>, JsError> {
+) -> Result<Zeroizing<[u8; 32]>, InputError> {
     fixed_bytes(input, what)
 }
 
@@ -216,41 +314,36 @@ pub(crate) fn named_key_bytes(
 pub(crate) fn fixed_bytes<const N: usize>(
     input: &js_sys::Uint8Array,
     what: &str,
-) -> Result<Zeroizing<[u8; N]>, JsError> {
-    let exact = input.is_instance_of::<js_sys::Uint8Array>() && readable_length(input, what)? == N;
-    if !exact {
-        return Err(JsError::new(&format!(
-            "{what} must be a Uint8Array containing exactly {N} bytes"
-        )));
+) -> Result<Zeroizing<[u8; N]>, InputError> {
+    if byte_length(input) != Some(N) {
+        let problem = format!("must be a Uint8Array containing exactly {N} bytes");
+        return Err(InputError::new(what, problem));
     }
     let mut bytes = Zeroizing::new([0_u8; N]);
     copy_into(input, &mut bytes[..], what)?;
     Ok(bytes)
 }
 
-/// One canonical 32-byte big-endian field element of a tree boundary.
+/// One canonical 32-byte big-endian field element.
 pub(crate) fn decode_field<F: ProtocolField>(
     input: &js_sys::Uint8Array,
     what: &str,
-) -> Result<F, JsError> {
+) -> Result<F, InputError> {
     from_be_32_checked(&input_bytes(input, what)?).ok_or_else(|| {
-        JsError::new(&format!(
-            "sharded tree: {what} must be one canonical 32-byte big-endian field element",
-        ))
+        InputError::new(
+            what,
+            "must be one canonical 32-byte big-endian field element",
+        )
     })
 }
 
-/// Concatenated canonical 32-byte big-endian field elements of a tree boundary.
+/// Concatenated canonical 32-byte big-endian field elements.
 pub(crate) fn decode_fields<F: ProtocolField>(
     input: &js_sys::Uint8Array,
     what: &str,
-) -> Result<Vec<F>, JsError> {
+) -> Result<Vec<F>, InputError> {
     from_be_32_packed(&input_bytes(input, what)?)
-        .map_err(|error| JsError::new(&format!("sharded tree: {what}: {error}")))
-}
-
-pub(crate) fn js_tree_error(error: TreeError) -> JsError {
-    JsError::new(&error.to_string())
+        .map_err(|error| InputError::new(what, format_args!("is refused: {error}")))
 }
 
 /// Calldata words must already be field elements: a word and that word plus the
@@ -282,43 +375,4 @@ pub(crate) fn bind_calldata_words<F: ProtocolField>(
         .map(|word| canonical_field_input::<F>(word))
         .collect::<Result<Vec<_>, _>>()?;
     bind_calldata(&words).map_err(|error| JsError::new(&error.to_string()))
-}
-
-/// A batch size is a JavaScript number, and only an integer from 1 to
-/// `MAX_PENDING_BATCH_SIZE`: not a string or boolean converted to one, and not
-/// a number that would wrap or truncate into range.
-fn batch_size_from_js(value: &JsValue) -> Result<usize, JsError> {
-    u32::try_from(MAX_PENDING_BATCH_SIZE)
-        .ok()
-        .and_then(|max| integer_in_range(value, 1, max))
-        .map(|size| size as usize)
-        .ok_or_else(|| {
-            JsError::new(&format!(
-                "batchSize must be an integer between 1 and {MAX_PENDING_BATCH_SIZE}"
-            ))
-        })
-}
-
-/// Every check runs before the tree changes: the batch size, that the new note
-/// index fits `newNoteIndex`, and then the core builder's own. Refusals and
-/// failures alike throw an `Error`, as every other call here does. Returns the
-/// batch and its new note index.
-pub(crate) fn build_bound<T: AppendableNotesTree>(
-    tree: &mut T,
-    batch_size: &JsValue,
-    packed_note_ids: &js_sys::Uint8Array,
-) -> Result<(BoundPendingCommitment<T::Field>, u32), JsError> {
-    let batch_size = batch_size_from_js(batch_size)?;
-    let packed_note_ids = input_bytes(packed_note_ids, "packedNoteIds")?;
-    // A batch longer than `batch_size` is the core builder's to refuse.
-    let note_count = (packed_note_ids.len() / 32).min(batch_size);
-    let new_note_index = tree
-        .leaf_count()
-        .checked_add(note_count)
-        .and_then(|index| u32::try_from(index).ok())
-        .ok_or_else(|| JsError::new("the new note index would not fit a u32"))?;
-    let commitment = build_bound_pending_commitment_packed(tree, batch_size, &packed_note_ids)
-        .map_err(|error| JsError::new(&error.to_string()))?;
-    debug_assert_eq!(commitment.new_note_index, u64::from(new_note_index));
-    Ok((commitment, new_note_index))
 }

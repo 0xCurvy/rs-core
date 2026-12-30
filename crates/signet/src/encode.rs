@@ -8,6 +8,7 @@ use curvy_witness::wire;
 use crate::postcard::{Graph, Node, Operation};
 use crate::{Envelope, Field, FormatVersion, SignetError};
 
+#[cfg(feature = "bn254")]
 /// Encode one BN254 graph into an authenticated-artifact body.
 ///
 /// `r1cs_sha256` is provenance: it records which optimised R1CS the graph was

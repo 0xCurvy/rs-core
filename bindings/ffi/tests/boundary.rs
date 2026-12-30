@@ -1,3 +1,4 @@
+#![cfg(feature = "bn254")]
 #![allow(deprecated)]
 
 use std::ffi::{CStr, CString, c_char};
@@ -39,12 +40,12 @@ fn prefixed_private_key_is_an_error_not_a_panic() {
 fn handles_are_not_reused_after_free() {
     let mut first = 0;
     assert_eq!(curvy_merkle_new(8, &mut first), CurvyStatus::Ok);
-    curvy_merkle_free(first);
+    assert_eq!(curvy_merkle_free(first), CurvyStatus::Ok);
 
     let mut second = 0;
     assert_eq!(curvy_merkle_new(8, &mut second), CurvyStatus::Ok);
     assert!(second > first);
-    curvy_merkle_free(second);
+    assert_eq!(curvy_merkle_free(second), CurvyStatus::Ok);
 }
 
 /// Calls `curvy_verify_merkle_proof` with packed fields and returns `out`.
@@ -158,7 +159,7 @@ fn merkle_verification_rejects_malformed_encodings_as_invalid_arguments() {
         assert_eq!(status, CurvyStatus::InvalidArgument);
         assert!(!last_error().is_empty());
     }
-    assert_eq!(valid, -1);
+    assert_eq!(valid, 0);
     let status = unsafe {
         curvy_verify_merkle_proof(
             0,
@@ -203,7 +204,7 @@ fn depth_zero_merkle_handle_starts_empty_and_accepts_one_leaf() {
     assert_eq!(curvy_merkle_truncate(tree, 0), CurvyStatus::Ok);
     assert_eq!(curvy_merkle_leaf_count(tree, &mut count), CurvyStatus::Ok);
     assert_eq!(count, 0);
-    curvy_merkle_free(tree);
+    assert_eq!(curvy_merkle_free(tree), CurvyStatus::Ok);
 }
 
 /// A 64-byte SIGNET v1 header with no body, declaring `nodes` nodes.
@@ -325,7 +326,7 @@ fn owned_buffers_free_with_the_layout_they_were_allocated_with() {
         unsafe { curvy_bytes_free(out) };
     }
 
-    curvy_merkle_free(tree);
+    assert_eq!(curvy_merkle_free(tree), CurvyStatus::Ok);
 }
 
 #[test]
@@ -367,7 +368,7 @@ fn witness_assignments_have_a_packed_binary_boundary() {
     );
     assert!(rejected.ptr.is_null());
     assert!(!last_error().contains("PRIVATE_SENTINEL"));
-    curvy_witness_graph_free(handle);
+    assert_eq!(curvy_witness_graph_free(handle), CurvyStatus::Ok);
 }
 
 #[test]
@@ -405,7 +406,7 @@ fn resident_prover_reports_hawk_identity() {
         unsafe { curvy_string_free(value) };
     }
 
-    curvy_resident_prover_free(handle);
+    assert_eq!(curvy_resident_prover_free(handle), CurvyStatus::Ok);
 }
 
 /// A rejected drain must leave the dirty set unchanged.
@@ -454,7 +455,7 @@ fn a_null_out_pointer_does_not_consume_the_dirty_set() {
     );
     unsafe { curvy_bytes_free(out) };
 
-    curvy_sharded_free(tree);
+    assert_eq!(curvy_sharded_free(tree), CurvyStatus::Ok);
 }
 
 /// Rejected constructors must not allocate unreachable handles.
@@ -483,8 +484,8 @@ fn a_null_out_pointer_does_not_strand_a_handle() {
         after - before
     );
 
-    curvy_merkle_free(before);
-    curvy_merkle_free(after);
+    assert_eq!(curvy_merkle_free(before), CurvyStatus::Ok);
+    assert_eq!(curvy_merkle_free(after), CurvyStatus::Ok);
 }
 
 /// A 32-byte big-endian field element from a small integer.
@@ -578,7 +579,7 @@ fn resident_sage_constructors_authenticate_and_prove() {
             ),
             CurvyStatus::Ok
         );
-        curvy_resident_prover_free(handle);
+        assert_eq!(curvy_resident_prover_free(handle), CurvyStatus::Ok);
         for (program_pin, source_pin) in [(&wrong, &graph_hash), (&program_hash, &wrong)] {
             assert_eq!(
                 curvy_resident_prover_new_compiled_sage(
@@ -615,7 +616,7 @@ fn resident_sage_constructors_authenticate_and_prove() {
         );
         assert!(CStr::from_ptr(output).to_str().unwrap().contains("33"));
         curvy_string_free(output);
-        curvy_resident_prover_free(handle);
+        assert_eq!(curvy_resident_prover_free(handle), CurvyStatus::Ok);
     }
 }
 
@@ -708,7 +709,7 @@ fn malformed_inputs_are_invalid_arguments_with_a_message() {
             },
             CurvyStatus::InvalidArgument
         );
-        assert_eq!(valid, -1);
+        assert_eq!(valid, 0);
         assert_eq!(
             unsafe { curvy_get_meta(scalar, scalar, &mut out) },
             CurvyStatus::InvalidArgument
@@ -816,6 +817,7 @@ fn identity_points_are_rejected_or_skipped_without_panicking() {
 
     let rs = CString::new(r#"["0.0"]"#).unwrap();
     let tags = CString::new(r#"["00"]"#).unwrap();
+    let mut viewer_out: *mut c_char = std::ptr::null_mut();
     for status in unsafe {
         [
             curvy_scan(k.as_ptr(), v.as_ptr(), rs.as_ptr(), tags.as_ptr(), &mut out),
@@ -824,15 +826,16 @@ fn identity_points_are_rejected_or_skipped_without_panicking() {
                 big_k.as_ptr(),
                 rs.as_ptr(),
                 tags.as_ptr(),
-                &mut out,
+                &mut viewer_out,
             ),
         ]
     } {
         assert_eq!(status, CurvyStatus::Ok);
     }
-    // Both calls wrote `[]`; the second overwrote the first pointer.
-    assert_eq!(unsafe { CStr::from_ptr(out) }.to_str().unwrap(), "[]");
-    unsafe { curvy_string_free(out) };
+    for found in [out, viewer_out] {
+        assert_eq!(unsafe { CStr::from_ptr(found) }.to_str().unwrap(), "[]");
+        unsafe { curvy_string_free(found) };
+    }
 
     out = std::ptr::null_mut();
     for (spend, view) in [
@@ -1121,8 +1124,8 @@ fn refused_bound_pending_commitments_leave_the_tree_unchanged() {
     );
     assert_eq!(leaves, 2);
 
-    curvy_merkle_free(merkle);
-    curvy_frontier_free(frontier);
+    assert_eq!(curvy_merkle_free(merkle), CurvyStatus::Ok);
+    assert_eq!(curvy_frontier_free(frontier), CurvyStatus::Ok);
 }
 
 /// A batch the tree has no room for is a failure of the call, not of its
@@ -1158,7 +1161,7 @@ fn a_bound_pending_commitment_into_a_full_tree_is_an_error() {
         CurvyStatus::Ok
     );
     assert_eq!(leaves, 0);
-    curvy_frontier_free(frontier);
+    assert_eq!(curvy_frontier_free(frontier), CurvyStatus::Ok);
 }
 
 #[test]
@@ -1241,4 +1244,17 @@ fn version_2_graphs_load_only_with_the_signet_v2_feature() {
         let error = last_error();
         assert!(error.contains("format version 2"), "{error}");
     }
+}
+
+#[test]
+fn calldata_words_longer_than_the_limit_are_not_parsed() {
+    use curvy_ffi::curvy_bind_calldata;
+
+    let words = CString::new(format!(r#"["1"{}]"#, " ".repeat(1 << 20))).unwrap();
+    let mut out: *mut c_char = std::ptr::null_mut();
+    assert_eq!(
+        unsafe { curvy_bind_calldata(words.as_ptr(), &mut out) },
+        CurvyStatus::InvalidArgument
+    );
+    assert_eq!(last_error(), "calldata words JSON is longer than 1 MiB");
 }

@@ -1,11 +1,13 @@
-//! Regenerates outputs in `testdata/babyjubjub_vectors.json`.
+//! Compares Rust with the reference values in `testdata/babyjubjub_vectors.json`.
 //!
 //! ```text
 //! cargo run -p curvy-core --example babyjubjub_vectors \
 //!   | diff crates/core/testdata/babyjubjub_vectors.json -
 //! ```
 //!
-//! Inputs come from the committed corpus; outputs are recomputed by Rust.
+//! Prints the file with every output recomputed by Rust; a difference is a bug. The
+//! committed outputs are those of the reference libraries, so do not replace them with
+//! this output.
 #![allow(deprecated)]
 
 use std::collections::BTreeMap;
@@ -37,7 +39,7 @@ struct Meta {
     description: String,
     reference: BTreeMap<String, String>,
     validation: BTreeMap<String, String>,
-    regenerate: String,
+    compare: String,
 }
 
 #[derive(Serialize, Deserialize)]

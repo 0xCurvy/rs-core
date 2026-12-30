@@ -8,7 +8,9 @@ use sha2::{Digest, Sha256};
 use sha3::Keccak256;
 
 use super::field::{Fr, fr_from_be_32_checked, fr_to_be_32};
-use crate::mlkem_delivery::{MlKem1024ViewPublicKey, VIEW_PUBLIC_KEY_LEN};
+use super::hash_ownership::SpendKey;
+use crate::account_secret::AccountSecret;
+use crate::mlkem_delivery::{MlKem1024ViewKey, MlKem1024ViewPublicKey, VIEW_PUBLIC_KEY_LEN};
 
 /// Length of an address record in bytes.
 pub const ADDRESS_RECORD_LEN: usize = PREFIX_LEN + VIEW_PUBLIC_KEY_LEN;
@@ -29,6 +31,7 @@ pub fn delivery_word(record: &[u8]) -> Fr {
 
 /// Why bytes or values are no address record.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum InvalidAddressRecord {
     /// The first byte is not [`ADDRESS_RECORD_VERSION`]; holds the byte found.
     Version(u8),
@@ -56,6 +59,18 @@ impl fmt::Display for InvalidAddressRecord {
 
 impl std::error::Error for InvalidAddressRecord {}
 
+impl InvalidAddressRecord {
+    /// The stable name of the reason, which the JavaScript binding gives as `code`.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Version(_) => "unknown-version",
+            Self::Length(_) => "invalid-length",
+            Self::PkHash => "invalid-pk-hash",
+            Self::ViewPublicKey => "invalid-view-public-key",
+        }
+    }
+}
+
 /// What an account publishes to be paid:
 /// `0x01 ‖ features (1) ‖ key version (4) ‖ pkHash (32) ‖ view public key (1568)`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -67,8 +82,21 @@ pub struct AddressRecord {
 }
 
 impl AddressRecord {
-    /// The record of an account's `pk_hash` and its view public key of
-    /// `key_version`, with no features. Refuses a `pk_hash` of 0.
+    /// The record of an account with its view key of `key_version`, with no features.
+    pub fn of_account(account_secret: &AccountSecret, key_version: u32) -> Self {
+        let view_key = MlKem1024ViewKey::from_account_secret(account_secret, key_version);
+        Self {
+            features: 0,
+            key_version,
+            pk_hash: SpendKey::from_account_secret(account_secret).pk_hash(),
+            view_public_key: view_key.view_public_key().clone(),
+        }
+    }
+
+    /// The record of a `pk_hash` and a view public key of `key_version`, with no
+    /// features. Refuses a `pk_hash` of 0. Both keys must be of one account: a payment to
+    /// a mixed pair is found by one account, spendable only by the other, and lost to
+    /// both. [`AddressRecord::of_account`] takes both from one account.
     pub fn new(
         key_version: u32,
         pk_hash: Fr,

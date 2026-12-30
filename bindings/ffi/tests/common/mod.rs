@@ -11,28 +11,14 @@ use serde_json::Value;
 
 /// The BLS12-381 scalar modulus `r`.
 pub const R: &str = "52435875175126190479447740508185965837690552500527637822603658699938581184513";
-/// The BLS12-381 base-field modulus `q`.
-pub const Q: &str = "4002409555221667393417789825735904156556882819939007885332058136124031650490837864442687629129015664037894272559787";
-/// The order `l` of the prime-order subgroup of Jubjub.
-pub const L: &str = "6554484396890773809930967563523245729705921265872317281365359162392183254199";
 /// The BN254 scalar modulus.
 pub const BN254_R: &str =
     "21888242871839275222246405745257275088548364400416034343698204186575808495617";
 
-pub const PROTOCOL_VECTORS: &str =
-    include_str!("../../../../crates/core/testdata/bls12_381_protocol_vectors.json");
+pub const CALLDATA_VECTORS: &str =
+    include_str!("../../../../crates/core/testdata/bls12_381_calldata_vectors.json");
 pub const POSEIDON_VECTORS: &str =
     include_str!("../../../../crates/core/testdata/poseidon_bls12_381_vectors.json");
-pub const EDDSA_VECTORS: &str =
-    include_str!("../../../../crates/core/testdata/eddsa_jubjub_vectors.json");
-pub const STEALTH_VECTORS: &str =
-    include_str!("../../../../crates/core/testdata/stealth_bls12_381_vectors.json");
-pub const CIPHER_VECTORS: &str =
-    include_str!("../../../../crates/core/testdata/cipher_bls12_381_vectors.json");
-pub const WITNESS_VECTORS: &str =
-    include_str!("../../../../crates/core/testdata/bls12_381_witness_vectors.json");
-pub const BOUND_PENDING_256_30: &str =
-    include_str!("../../../../crates/core/testdata/bls12_381_pending_notes_bound_256_30.json");
 
 pub fn json(text: &str) -> Value {
     serde_json::from_str(text).expect("committed test data is JSON")
@@ -84,12 +70,12 @@ fn refusal(status: CurvyStatus) -> Refusal {
 }
 
 /// Calls `call` with a string out-pointer and takes ownership of the result. A
-/// refused call must leave the out-pointer untouched.
+/// refused call must leave the out-pointer empty.
 pub fn string_call(call: impl FnOnce(*mut *mut c_char) -> CurvyStatus) -> Result<String, Refusal> {
-    let mut out: *mut c_char = std::ptr::null_mut();
+    let mut out: *mut c_char = std::ptr::dangling_mut();
     let status = call(&mut out);
     if status != CurvyStatus::Ok {
-        assert!(out.is_null(), "a refused call wrote its output");
+        assert!(out.is_null(), "a refused call left its output");
         return Err(refusal(status));
     }
     assert!(!out.is_null());
@@ -110,12 +96,19 @@ pub fn strings_call(
 
 /// Calls `call` with a byte-buffer out-pointer and takes ownership of the result.
 pub fn bytes_call(call: impl FnOnce(*mut CurvyBytes) -> CurvyStatus) -> Result<Vec<u8>, Refusal> {
-    let mut out = CurvyBytes::empty();
+    let mut out = CurvyBytes {
+        ptr: std::ptr::dangling_mut(),
+        len: 1,
+    };
     let status = call(&mut out);
     if status != CurvyStatus::Ok {
-        assert!(out.ptr.is_null(), "a refused call wrote its output");
+        assert!(
+            out.ptr.is_null() && out.len == 0,
+            "a refused call left its output"
+        );
         return Err(refusal(status));
     }
+    assert_eq!(out.ptr.is_null(), out.len == 0, "an empty output is NULL");
     let value = if out.ptr.is_null() {
         Vec::new()
     } else {
@@ -130,21 +123,21 @@ pub fn u32_call(call: impl FnOnce(*mut u32) -> CurvyStatus) -> Result<u32, Refus
     match call(&mut out) {
         CurvyStatus::Ok => Ok(out),
         status => {
-            assert_eq!(out, u32::MAX, "a refused call wrote its output");
+            assert_eq!(out, 0, "a refused call left its output");
             Err(refusal(status))
         }
     }
 }
 
 pub fn handle_call(call: impl FnOnce(*mut u64) -> CurvyStatus) -> Result<u64, Refusal> {
-    let mut out = 0_u64;
+    let mut out = u64::MAX;
     match call(&mut out) {
         CurvyStatus::Ok => {
             assert_ne!(out, 0);
             Ok(out)
         }
         status => {
-            assert_eq!(out, 0, "a refused call wrote its output");
+            assert_eq!(out, 0, "a refused call left its output");
             Err(refusal(status))
         }
     }
@@ -159,7 +152,7 @@ pub fn flag_call(call: impl FnOnce(*mut i32) -> CurvyStatus) -> Result<bool, Ref
             Ok(out == 1)
         }
         status => {
-            assert_eq!(out, -1, "a refused call wrote its output");
+            assert_eq!(out, 0, "a refused call left its output");
             Err(refusal(status))
         }
     }

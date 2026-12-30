@@ -489,7 +489,7 @@ pub(crate) fn finish_evaluations<F: PrimeField, D: EvaluationDomain<F>>(
     Ok(())
 }
 
-#[cfg(feature = "scratch")]
+#[cfg(all(feature = "bn254", feature = "scratch"))]
 #[allow(deprecated)]
 pub(crate) fn witness_map_with_workspace(
     matrices: &[CompactMatrix<ark_bn254::Fr>; 2],
@@ -535,11 +535,14 @@ mod snarkjs_domain_tests {
     /// arkworks' domain. BLS12-381's is `5^t`, computed independently.
     #[test]
     fn snarkjs_roots_of_unity() {
-        use ark_bn254::Fr as Bn254Fr;
-        assert_eq!(
-            SnarkjsDomain::<Bn254Fr>::two_adic_root_of_unity(),
-            Bn254Fr::TWO_ADIC_ROOT_OF_UNITY
-        );
+        #[cfg(feature = "bn254")]
+        {
+            use ark_bn254::Fr as Bn254Fr;
+            assert_eq!(
+                SnarkjsDomain::<Bn254Fr>::two_adic_root_of_unity(),
+                Bn254Fr::TWO_ADIC_ROOT_OF_UNITY
+            );
+        }
 
         use ark_bls12_381::Fr;
         let root = SnarkjsDomain::<Fr>::two_adic_root_of_unity();
@@ -579,20 +582,20 @@ mod snarkjs_domain_tests {
 #[cfg(test)]
 mod arithmetic_tests {
     use super::*;
-    use ark_bn254::Fr;
+    use crate::test_curves::TestCurve;
     use ark_ff::{FftField, Field, UniformRand};
     use ark_poly::GeneralEvaluationDomain as Domain;
 
     // Independent quadratic interpolation: no ark-poly FFT, witness map,
     // distribute_powers, or production matrix-evaluation helper is used.
-    fn interpolate(values: &[Fr], omega: Fr) -> Vec<Fr> {
-        let n_inverse = Fr::from(values.len() as u64).inverse().unwrap();
+    fn interpolate<F: FftField>(values: &[F], omega: F) -> Vec<F> {
+        let n_inverse = F::from(values.len() as u64).inverse().unwrap();
         let omega_inverse = omega.inverse().unwrap();
         (0..values.len())
             .map(|power| {
                 let step = omega_inverse.pow([power as u64]);
-                let mut factor = Fr::from(1);
-                let mut sum = Fr::from(0);
+                let mut factor = F::from(1);
+                let mut sum = F::from(0);
                 for value in values {
                     sum += *value * factor;
                     factor *= step;
@@ -602,42 +605,46 @@ mod arithmetic_tests {
             .collect()
     }
 
-    fn horner(coefficients: &[Fr], point: Fr) -> Fr {
+    fn horner<F: FftField>(coefficients: &[F], point: F) -> F {
         coefficients
             .iter()
             .rev()
-            .fold(Fr::from(0), |sum, coefficient| sum * point + coefficient)
+            .fold(F::from(0), |sum, coefficient| sum * point + coefficient)
     }
 
-    #[test]
-    fn qap_matches_independent_interpolation_on_domain_boundaries() {
+    fn qap_matches_independent_interpolation_on_domain_boundaries<E: TestCurve>() {
         let mut rng = ark_std::test_rng();
-        let assignment = (0..16).map(|_| Fr::rand(&mut rng)).collect::<Vec<_>>();
+        let assignment = (0..16)
+            .map(|_| E::ScalarField::rand(&mut rng))
+            .collect::<Vec<_>>();
         for m in [0_usize, 1, 2, 3, 4, 7, 8, 15, 16, 31, 32, 63] {
             for inputs in [1, 2, 4] {
                 let n = (m + inputs).next_power_of_two();
-                let omega = Fr::get_root_of_unity(n as u64).unwrap();
-                let eta = Fr::get_root_of_unity(2 * n as u64).unwrap();
-                let matrices: [Matrix<Fr>; 2] = std::array::from_fn(|_| {
+                let omega = E::ScalarField::get_root_of_unity(n as u64).unwrap();
+                let eta = E::ScalarField::get_root_of_unity(2 * n as u64).unwrap();
+                let matrices: [Matrix<E::ScalarField>; 2] = std::array::from_fn(|_| {
                     (0..m)
                         .map(|row| {
                             let signal = row % assignment.len();
                             // Empty rows, duplicate terms, cancellations, and zero coefficients.
-                            let coefficient = Fr::rand(&mut rng);
+                            let coefficient = E::ScalarField::rand(&mut rng);
                             if row % 5 == 0 {
                                 vec![]
                             } else {
                                 vec![
                                     (coefficient, signal),
                                     (-coefficient, signal),
-                                    (Fr::from(0), 0),
-                                    (Fr::rand(&mut rng), (signal + 1) % assignment.len()),
+                                    (E::ScalarField::from(0), 0),
+                                    (
+                                        E::ScalarField::rand(&mut rng),
+                                        (signal + 1) % assignment.len(),
+                                    ),
                                 ]
                             }
                         })
                         .collect()
                 });
-                let mut a = vec![Fr::from(0); n];
+                let mut a = vec![E::ScalarField::from(0); n];
                 let mut b = a.clone();
                 let mut c = a.clone();
                 for row in 0..m {
@@ -661,37 +668,33 @@ mod arithmetic_tests {
                         horner(&a, point) * horner(&b, point) - horner(&c, point)
                     })
                     .collect::<Vec<_>>();
-                let t = Fr::rand(&mut rng);
-                let delta_inverse = Fr::rand(&mut rng);
-                let query = CircomReduction::h_query_scalars::<Fr, Domain<Fr>>(
-                    n - 1,
-                    t,
-                    Fr::from(0),
-                    delta_inverse,
-                )
+                let t = E::ScalarField::rand(&mut rng);
+                let delta_inverse = E::ScalarField::rand(&mut rng);
+                let query = CircomReduction::h_query_scalars::<
+                    E::ScalarField,
+                    Domain<E::ScalarField>,
+                >(n - 1, t, E::ScalarField::from(0), delta_inverse)
                 .unwrap();
                 assert_eq!(query.len(), n);
-                let hz: Fr = expected.iter().zip(query).map(|(h, q)| *h * q).sum();
+                let hz: E::ScalarField = expected.iter().zip(query).map(|(h, q)| *h * q).sum();
                 assert_eq!(
                     hz,
                     (horner(&a, t) * horner(&b, t) - horner(&c, t)) * delta_inverse
                 );
-                let actual = CircomReduction::witness_map_from_matrices::<Fr, Domain<Fr>>(
-                    &matrices,
-                    inputs,
-                    m,
-                    &assignment,
-                )
+                let actual = CircomReduction::witness_map_from_matrices::<
+                    E::ScalarField,
+                    Domain<E::ScalarField>,
+                >(&matrices, inputs, m, &assignment)
                 .unwrap();
                 assert_eq!(actual, expected, "m={m}, inputs={inputs}, n={n}");
                 #[cfg(feature = "compact-matrix")]
                 {
                     let compact = [
-                        super::tests::compact(&matrices[0]),
-                        super::tests::compact(&matrices[1]),
+                        super::tests::compact::<E::ScalarField>(&matrices[0]),
+                        super::tests::compact::<E::ScalarField>(&matrices[1]),
                     ];
                     assert_eq!(
-                        witness_map_from_compact_matrices::<Fr, Domain<Fr>>(
+                        witness_map_from_compact_matrices::<E::ScalarField, Domain<E::ScalarField>>(
                             &compact,
                             inputs,
                             m,
@@ -705,20 +708,23 @@ mod arithmetic_tests {
         }
     }
 
-    #[test]
-    fn invalid_qap_dimensions_return_errors_without_panicking() {
-        let one = [Fr::from(1)];
+    fn invalid_qap_dimensions_return_errors_without_panicking<E: TestCurve>() {
+        let one = [E::ScalarField::from(1)];
         for (matrices, inputs, constraints) in [
             (vec![], 1, 0),
             (vec![vec![], vec![]], 0, 0),
             (vec![vec![], vec![]], 2, 0),
             (vec![vec![], vec![]], 1, 1),
-            (vec![vec![vec![(Fr::from(1), 1)]], vec![vec![]]], 1, 1),
+            (
+                vec![vec![vec![(E::ScalarField::from(1), 1)]], vec![vec![]]],
+                1,
+                1,
+            ),
             (vec![vec![], vec![]], 1, usize::MAX),
             (vec![vec![], vec![]], 1, usize::MAX - 1),
         ] {
             assert!(
-                CircomReduction::witness_map_from_matrices::<Fr, Domain<Fr>>(
+                CircomReduction::witness_map_from_matrices::<E::ScalarField, Domain<E::ScalarField>>(
                     &matrices,
                     inputs,
                     constraints,
@@ -728,22 +734,33 @@ mod arithmetic_tests {
             );
         }
         assert!(
-            CircomReduction::h_query_scalars::<Fr, Domain<Fr>>(usize::MAX, one[0], one[0], one[0])
-                .is_err()
+            CircomReduction::h_query_scalars::<E::ScalarField, Domain<E::ScalarField>>(
+                usize::MAX,
+                one[0],
+                one[0],
+                one[0]
+            )
+            .is_err()
         );
     }
+
+    for_each_curve!(
+        qap_matches_independent_interpolation_on_domain_boundaries,
+        invalid_qap_dimensions_return_errors_without_panicking,
+    );
 }
 
 #[cfg(all(test, feature = "compact-matrix"))]
 mod tests {
-    use ark_bn254::Fr;
+    use crate::test_curves::TestCurve;
+    use ark_ff::PrimeField;
     use ark_groth16::r1cs_to_qap::{R1CSToQAP, evaluate_constraint};
     use ark_poly::GeneralEvaluationDomain;
     use ark_relations::utils::matrix::Matrix;
 
     use super::{CircomReduction, CompactMatrix, witness_map_from_compact_matrices};
 
-    pub(super) fn compact(matrix: &Matrix<Fr>) -> CompactMatrix<Fr> {
+    pub(super) fn compact<F: PrimeField>(matrix: &Matrix<F>) -> CompactMatrix<F> {
         let mut offsets = Vec::with_capacity(matrix.len() + 1);
         let mut coefficients = Vec::new();
         let mut signals = Vec::new();
@@ -758,22 +775,23 @@ mod tests {
         CompactMatrix::from_parts(offsets, coefficients, signals)
     }
 
-    #[test]
-    fn compact_rows_and_h_match_nested() {
-        let assignment = (0_u64..16).map(|i| Fr::from(i * i + 3)).collect::<Vec<_>>();
+    fn compact_rows_and_h_match_nested<E: TestCurve>() {
+        let assignment = (0_u64..16)
+            .map(|i| E::ScalarField::from(i * i + 3))
+            .collect::<Vec<_>>();
         let mut seed = 0x9e37_79b9_u64;
         let mut next = || {
             seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
             seed
         };
-        let mut dense: [Matrix<Fr>; 2] = [Vec::new(), Vec::new()];
+        let mut dense: [Matrix<E::ScalarField>; 2] = [Vec::new(), Vec::new()];
         for matrix in &mut dense {
             for row in 0..64 {
                 let mut entries = Vec::new();
                 for entry in 0..(row % 6) {
                     // Repeated signal indices deliberately exercise duplicate terms.
                     let signal = (next() as usize + entry / 2) % assignment.len();
-                    entries.push((Fr::from(next() | 1), signal));
+                    entries.push((E::ScalarField::from(next() | 1), signal));
                 }
                 matrix.push(entries);
             }
@@ -792,21 +810,18 @@ mod tests {
         }
 
         let dense_with_c = [dense[0].clone(), dense[1].clone(), vec![]];
-        let expected =
-            CircomReduction::witness_map_from_matrices::<Fr, GeneralEvaluationDomain<Fr>>(
-                &dense_with_c,
-                2,
-                64,
-                &assignment,
-            )
-            .expect("arkworks-compatible witness map");
-        let actual = witness_map_from_compact_matrices::<Fr, GeneralEvaluationDomain<Fr>>(
-            &compact,
-            2,
-            64,
-            &assignment,
-        )
+        let expected = CircomReduction::witness_map_from_matrices::<
+            E::ScalarField,
+            GeneralEvaluationDomain<E::ScalarField>,
+        >(&dense_with_c, 2, 64, &assignment)
+        .expect("arkworks-compatible witness map");
+        let actual = witness_map_from_compact_matrices::<
+            E::ScalarField,
+            GeneralEvaluationDomain<E::ScalarField>,
+        >(&compact, 2, 64, &assignment)
         .expect("compact witness map");
         assert_eq!(actual, expected);
     }
+
+    for_each_curve!(compact_rows_and_h_match_nested,);
 }

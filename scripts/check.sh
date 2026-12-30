@@ -7,8 +7,9 @@
 #   kernels        the generated SIMD kernels match their generator
 #   js             unit tests of the SPARROW JS adapter, the npm packager and the
 #                  proof-suite helpers
-#   ffi            curvy.h is current (cbindgen 0.29.4), the C ABI covers the WASM
-#                  API, BN254 and BLS12-381, and both agree on the golden vectors
+#   ffi            curvy.h is current (cbindgen 0.29.4), a C and a C++ program link
+#                  with it and run, the C ABI covers the WASM API, BN254 and
+#                  BLS12-381, and both agree on the golden vectors
 #                  [wasm-nodejs --bls12-381]
 #   wasm [--signet-v2] [--compact-zkey] [--sparrow] [--bls12-381]
 #                  the Node.js modules match the golden vectors, prove Groth16
@@ -19,8 +20,7 @@
 #                  BLS12-381 exports of both modules (the core module's
 #                  `bls12381*` functions and `Bls12381*` classes, the prover
 #                  classes) exactly when built with --bls12-381 (say so with the
-#                  same option); the BLS12-381 signing exports leave no key,
-#                  nonce or derived secret in memory. Every proof is verified with snarkjs when
+#                  same option). Every proof is verified with snarkjs when
 #                  tools/artifacts has it installed (CURVY_REQUIRE_SNARKJS=1
 #                  makes that mandatory)  [wasm-nodejs]
 #   simd-codegen [--expect msm,fft[,bls12-381]]
@@ -44,8 +44,13 @@
 #                  --prefix tools/browser; npx playwright install]
 #   graph          the witness-graph pipeline end to end (circom 2.2.3, node)
 #   artifacts      the release bundle validator  [npm ci --prefix tools/artifacts]
-#   all            kernels, js, ffi, wasm, npm, graph and artifacts, skipping the
-#                  ones whose build or tools are missing and saying which
+#   all [options]  kernels, js, ffi, wasm, npm, graph and artifacts, skipping the
+#                  ones whose build or tools are missing and saying which; the
+#                  options go to wasm, which also gets --bls12-381 when the
+#                  Node.js build has it (`scripts/build.sh wasm-nodejs
+#                  --bls12-381` serves both ffi and wasm)
+#
+# A check whose build or tool is missing exits with status 77.
 #
 # CURVY_WASM_OUT_DIR names the package root the builds wrote to (default crates),
 # as for scripts/build.sh; wasm and npm read it. CURVY_NPM_OUT_DIR, if set,
@@ -59,10 +64,11 @@ usage() {
   sed -n '2,/^set -euo/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'
 }
 
-# A missing prerequisite: exit status 2, so `all` can tell a skip from a failure.
+# A missing prerequisite: exit status 77, which no tool a check runs uses, so
+# `all` can tell a skip from a failure.
 needs() {
   echo "needs $*" >&2
-  return 2
+  return 77
 }
 
 have_file() {
@@ -82,19 +88,31 @@ check() {
       python3 crates/prover/scripts/gen_simd_u29.py --check
       ;;
     js)
+      have_tool node "node" || return
       node --test crates/prover/js/*.test.mjs scripts/lib/*.test.mjs tools/browser/*.test.mjs
       ;;
     ffi)
-      local packages="${CURVY_WASM_OUT_DIR:-crates}"
-      have_file "$packages/wasm/pkg-node/curvy_wasm.js" "scripts/build.sh wasm-nodejs --bls12-381" || return
-      have_file "$packages/prover/pkg-node/curvy_prover.d.ts" "scripts/build.sh wasm-nodejs --bls12-381" || return
-      grep -q 'bls12381OwnerHash' "$packages/wasm/pkg-node/curvy_wasm.d.ts" ||
-        needs "a --bls12-381 build: scripts/build.sh wasm-nodejs --bls12-381" || return
       [[ "$(cbindgen --version 2>/dev/null || true)" == "cbindgen 0.29.4" ]] ||
         needs "cbindgen 0.29.4: cargo install --locked cbindgen --version 0.29.4" || return
       cbindgen -q --verify --config bindings/ffi/cbindgen.toml --lockfile Cargo.lock \
         --output bindings/ffi/include/curvy.h bindings/ffi
       echo "bindings/ffi/include/curvy.h is current"
+      have_tool cc "a C and C++ compiler" || return
+      cargo build --locked -p curvy-ffi
+      local programs flags=(-Wall -Wextra -Werror -I bindings/ffi/include)
+      local libraries=("${CARGO_TARGET_DIR:-target}/debug/libcurvy_ffi.a" -lpthread -ldl -lm)
+      programs="$(mktemp -d)"
+      cc -std=c11 -pedantic "${flags[@]}" scripts/lib/ffi-link.c "${libraries[@]}" -o "$programs/c"
+      c++ -std=c++17 "${flags[@]}" -x c++ scripts/lib/ffi-link.c -x none "${libraries[@]}" -o "$programs/cpp"
+      "$programs/c"
+      "$programs/cpp"
+      rm -r "$programs"
+      have_tool node "node" || return
+      local packages="${CURVY_WASM_OUT_DIR:-crates}"
+      have_file "$packages/wasm/pkg-node/curvy_wasm.js" "scripts/build.sh wasm-nodejs --bls12-381" || return
+      have_file "$packages/prover/pkg-node/curvy_prover.d.ts" "scripts/build.sh wasm-nodejs --bls12-381" || return
+      grep -q 'bls12381Poseidon' "$packages/wasm/pkg-node/curvy_wasm.d.ts" ||
+        needs "a --bls12-381 build: scripts/build.sh wasm-nodejs --bls12-381" || return
       node scripts/lib/ffi-surface.mjs
       node scripts/lib/ffi-vectors.mjs
       ;;
@@ -114,8 +132,9 @@ check() {
       done
       node crates/wasm/smoke-test.cjs "$packages/wasm/pkg-node/curvy_wasm.js" \
         ${smoke_options[@]+"${smoke_options[@]}"}
-      if ((${#smoke_options[@]})); then
+      if [[ " $* " == *" --bls12-381 "* ]]; then
         node scripts/lib/wasm-secrets.cjs "$packages/wasm/pkg-node/curvy_wasm.js"
+        node crates/wasm/examples/v4-payment.cjs "$packages/wasm/pkg-node/curvy_wasm.js"
       fi
       node tools/browser/node-proof-check.mjs "$packages/prover/pkg-node/curvy_prover.js" \
         ${proof_options[@]+"${proof_options[@]}"}
@@ -166,21 +185,28 @@ check() {
       have_file tools/artifacts/node_modules "npm ci --prefix tools/artifacts" || return
       # Both suites drive the validator example; the pipeline suite also drives
       # the compact zkey encoder.
-      cargo build --locked -p curvy-prover --example artifact_manifest_check --features sage
-      cargo build --locked -p curvy-prover --example compact_zkey --features compact-zkey
+      cargo build --locked -p curvy-prover --example artifact_manifest_check --features sage,signet-v2,bls12-381
+      cargo build --locked -p curvy-prover --example compact_zkey --features compact-zkey,bls12-381
       python3 tools/artifacts/test_release.py
       python3 tools/artifacts/test_pipeline.py
       ;;
     all)
-      local each passed=() skipped=() failed=() status
+      local each passed=() skipped=() failed=() status options
+      local declarations="${CURVY_WASM_OUT_DIR:-crates}/wasm/pkg-node/curvy_wasm.d.ts"
+      local wasm_options=("$@")
+      if [[ " $* " != *" --bls12-381 "* ]] && grep -q 'bls12381Poseidon' "$declarations" 2>/dev/null; then
+        wasm_options+=(--bls12-381)
+      fi
       for each in kernels js ffi wasm npm graph artifacts; do
         echo "==> $each"
         # A separate process, so `set -e` applies inside the check.
         status=0
-        "$0" "$each" || status=$?
+        options=()
+        if [[ "$each" == wasm ]]; then options=(${wasm_options[@]+"${wasm_options[@]}"}); fi
+        scripts/check.sh "$each" ${options[@]+"${options[@]}"} || status=$?
         case "$status" in
           0) passed+=("$each") ;;
-          2) skipped+=("$each") ;;
+          77) skipped+=("$each") ;;
           *) failed+=("$each") ;;
         esac
       done

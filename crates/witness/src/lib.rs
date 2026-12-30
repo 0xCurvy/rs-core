@@ -1,3 +1,8 @@
+// Without a curve feature the shared code has no user.
+#![cfg_attr(
+    not(any(feature = "bn254", feature = "bls12-381")),
+    allow(dead_code, unused)
+)]
 #![doc = include_str!("../README.md")]
 #![forbid(unsafe_code)]
 //!
@@ -23,12 +28,29 @@
 //!
 //! ## Optional features
 //!
-//! A default build accepts the `CVYWIT01` and `SIGNET01` envelopes at version 1,
+//! Every build accepts the `CVYWIT01` and `SIGNET01` envelopes at version 1,
 //! raw or zstd-compressed.
 //!
 //! - `signet-v2` - additionally accept the production-tested version-2 body
 //!   encoding. It remains opt-in so deployments roll out v2 artifacts explicitly.
-//! - `sage` - add [`sage::SageGraph`], a second evaluator over the same artifacts.
+//! - `bn254` (default, deprecated) - graphs over BN254.
+//! - `bls12-381` - graphs over BLS12-381.
+//! - `sage` - add `sage::SageGraph`, a second evaluator over the same artifacts.
+
+/// Runs each generic test over every field the build has.
+#[cfg(test)]
+macro_rules! for_each_field {
+    ($($(#[$meta:meta])* $name:ident),+ $(,)?) => {
+        #[cfg(feature = "bn254")]
+        mod bn254 {
+            $($(#[$meta])* #[test] fn $name() { super::$name::<ark_bn254::Fr>(); })+
+        }
+        #[cfg(feature = "bls12-381")]
+        mod bls12_381 {
+            $($(#[$meta])* #[test] fn $name() { super::$name::<ark_bls12_381::Fr>(); })+
+        }
+    };
+}
 
 #[cfg(feature = "bls12-381")]
 pub mod bls12_381;
@@ -39,6 +61,7 @@ pub mod sage;
 pub use field::GraphField;
 mod workspace;
 pub use workspace::FieldWorkspace;
+#[cfg(feature = "bn254")]
 #[allow(deprecated)]
 pub use workspace::WitnessWorkspace;
 
@@ -46,9 +69,9 @@ use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::io::{Cursor, Read};
 
+#[cfg(feature = "bn254")]
 use ark_bn254::Fr;
 use ark_ff::{BigInt, BigInteger};
-use num_bigint::BigUint;
 mod input;
 use input::build_input_buffer;
 use sha2::{Digest, Sha256};
@@ -209,9 +232,6 @@ pub mod wire {
     ];
 }
 
-#[cfg(test)]
-#[allow(deprecated)]
-use wire::FIELD_BN254_FR;
 use wire::MAGIC;
 use wire::{FORMAT_VERSION_V1, HEADER_SIZE};
 #[cfg(feature = "signet-v2")]
@@ -300,28 +320,32 @@ pub enum WitnessError {
     InvalidInputJson(serde_json::Error),
     #[error("witness input must be a JSON object")]
     InputNotObject,
+    /// An input signal, or a part of one, was not supplied. The graph stores
+    /// signal names only as hashes: `signal_hash` is the FNV-1a 64 hash of the
+    /// name of the innermost signal or bus field that holds the first missing
+    /// value.
+    #[error(
+        "witness input with name hash {signal_hash:#018x} is missing ({missing} input values not supplied)"
+    )]
+    MissingInput { signal_hash: u64, missing: usize },
+    #[error("witness input {name:?} sets a value that is already set")]
+    DuplicateInput { name: String },
     #[error("unknown witness input signal {0:?}")]
     UnknownInput(String),
-    #[error("two input names resolve to the same graph signal hash {0:#018x}")]
-    InputHashCollision(u64),
     #[error("witness input {name:?} expects {expected} values, got {actual}")]
     InputLength {
         name: String,
         expected: usize,
         actual: usize,
     },
-    #[error("witness input {name:?} contains an unsupported JSON value")]
+    #[error(
+        "witness input {name:?} contains an unsupported value: expected integers without a fraction or exponent, decimal strings, or arrays of these"
+    )]
     InvalidInputValue { name: String },
-    #[error("witness input contains an invalid decimal field value")]
-    InvalidFieldValue,
-    #[error("division or modulus by zero at graph node {0}")]
+    #[error("integer division or modulus by zero at graph node {0}")]
     DivisionByZero(usize),
-    #[error("shift at graph node {0} is not in 0..256")]
-    InvalidShift(usize),
     #[error("witness assignment must begin with the constant one")]
     InvalidAssignmentOne,
-    #[error("compiled graph needs more value slots than a u32 can address")]
-    SlotOverflow,
     #[error("precompiled SAGE program exceeds the {maximum}-byte limit")]
     SageProgramTooLarge { maximum: usize },
     #[error("invalid precompiled SAGE program: {0}")]
@@ -431,26 +455,25 @@ impl Operation {
             Self::LogicalOr => F::from(!left.is_zero() || !right.is_zero()),
             Self::LogicalAnd => F::from(!left.is_zero() && !right.is_zero()),
             Self::Neg => -left,
-            Self::Inv => left.inverse().ok_or(WitnessError::DivisionByZero(index))?,
-            Self::Div => left * right.inverse().ok_or(WitnessError::DivisionByZero(index))?,
+            // circom's field division by zero is zero.
+            Self::Inv => left.inverse().unwrap_or_else(F::zero),
+            Self::Div => left * right.inverse().unwrap_or_else(F::zero),
             Self::Pow => left.pow(right.into_bigint().0),
-            Self::Shl => shift(index, left, right, true)?,
-            Self::Shr => shift(index, left, right, false)?,
+            Self::Shl => shift(left, right, true),
+            Self::Shr => shift(left, right, false),
             Self::BitAnd => bigint_to_field(left.into_bigint() & right.into_bigint()),
             Self::BitXor => bigint_to_field(left.into_bigint() ^ right.into_bigint()),
             Self::BitOr => bigint_to_field(left.into_bigint() | right.into_bigint()),
             Self::Mod | Self::IntegerDiv => {
-                let left = field_to_biguint(left);
-                let right = field_to_biguint(right);
-                if right == BigUint::from(0_u8) {
+                if right.is_zero() {
                     return Err(WitnessError::DivisionByZero(index));
                 }
-                let value = if matches!(self, Self::Mod) {
-                    left % right
+                let (quotient, remainder) = div_rem(left.into_bigint(), right.into_bigint());
+                bigint_to_field(if matches!(self, Self::Mod) {
+                    remainder
                 } else {
-                    left / right
-                };
-                F::from_le_bytes_mod_order(&value.to_bytes_le())
+                    quotient
+                })
             }
         };
         Ok(value)
@@ -510,8 +533,8 @@ enum FormatVersion {
 
 /// Parsed, reusable graph for one circuit revision over the field `F`.
 ///
-/// [`WitnessGraph`] is the BN254 graph; with the `bls12-381` feature,
-/// [`bls12_381::WitnessGraph`] is the BLS12-381 one. A graph loads only as the
+/// `WitnessGraph` is the BN254 graph; with the `bls12-381` feature,
+/// `bls12_381::WitnessGraph` is the BLS12-381 one. A graph loads only as the
 /// field its header names.
 pub struct FieldGraph<F: GraphField> {
     limits: Limits,
@@ -525,6 +548,7 @@ pub struct FieldGraph<F: GraphField> {
 }
 
 /// The BN254 witness graph for one circuit revision.
+#[cfg(feature = "bn254")]
 #[deprecated(
     note = "BN254 is removed in a future release; use `curvy_witness::bls12_381::WitnessGraph`"
 )]
@@ -571,6 +595,9 @@ impl<F: GraphField> FieldGraph<F> {
     }
 
     /// Evaluate JSON circuit signals directly into the arkworks assignment.
+    ///
+    /// No constraint or `assert` of the circuit is checked: inputs that do not
+    /// satisfy it give an assignment whose proof does not verify.
     pub fn calculate_json(&self, input_json: &str) -> Result<Vec<F>, WitnessError> {
         let mut values = zeroize::Zeroizing::new(Vec::new());
         let mut assignment = zeroize::Zeroizing::new(Vec::new());
@@ -598,6 +625,15 @@ impl<F: GraphField> FieldGraph<F> {
         assignment: &mut Vec<F>,
     ) -> Result<(), WitnessError> {
         let inputs = zeroize::Zeroizing::new(self.parse_inputs(input_json)?);
+        self.evaluate_into(&inputs, values, assignment)
+    }
+
+    fn evaluate_into(
+        &self,
+        inputs: &[F],
+        values: &mut Vec<F>,
+        assignment: &mut Vec<F>,
+    ) -> Result<(), WitnessError> {
         values
             .try_reserve(self.nodes.len())
             .map_err(|_| WitnessError::AllocationFailed {
@@ -614,10 +650,6 @@ impl<F: GraphField> FieldGraph<F> {
             };
             values.push(value);
         }
-        // Input nodes have copied every value they need into `values`; release
-        // the potentially large, JSON-derived input buffer before allocating
-        // the full witness assignment.
-        drop(inputs);
         assignment
             .try_reserve(self.signals.len())
             .map_err(|_| WitnessError::AllocationFailed {
@@ -632,6 +664,19 @@ impl<F: GraphField> FieldGraph<F> {
 
     pub fn assignment_size(&self) -> usize {
         self.signals.len()
+    }
+
+    /// The assignment of the all-zero input, for artifact tooling that compares
+    /// two encodings of a graph.
+    #[doc(hidden)]
+    pub fn calculate_zero_inputs(&self) -> Result<Vec<F>, WitnessError> {
+        let mut inputs = reserved_vec("input values", self.input_buffer_len)?;
+        inputs.resize(self.input_buffer_len, F::zero());
+        inputs[0] = F::one();
+        let mut values = zeroize::Zeroizing::new(Vec::new());
+        let mut assignment = Vec::new();
+        self.evaluate_into(&inputs, &mut values, &mut assignment)?;
+        Ok(assignment)
     }
 
     pub fn r1cs_sha256(&self) -> [u8; 32] {
@@ -1217,30 +1262,70 @@ fn compare_balanced<F: GraphField>(left: F, right: F) -> Ordering {
     }
 }
 
-fn shift<F: GraphField>(index: usize, left: F, right: F, is_left: bool) -> Result<F, WitnessError> {
-    let shift = right.into_bigint();
-    if shift.0[1..].iter().any(|limb| *limb != 0) || shift.0[0] >= 256 {
-        return Err(WitnessError::InvalidShift(index));
+/// circom's `<<` and `>>`. A count above half the modulus is negative and
+/// shifts the other way, and a magnitude of at least the field's bit length
+/// gives zero.
+fn shift<F: GraphField>(left: F, right: F, mut is_left: bool) -> F {
+    let mut count = right.into_bigint();
+    if count > F::MODULUS >> 1_u32 {
+        count = (-right).into_bigint();
+        is_left = !is_left;
     }
-    let shift = shift.0[0] as u32;
+    if count.0[1..].iter().any(|limb| *limb != 0) || count.0[0] >= u64::from(F::MODULUS_BIT_SIZE) {
+        return F::zero();
+    }
+    let count = count.0[0] as u32;
     let value = if is_left {
-        let mut value = left.into_bigint() << shift;
-        // Circom masks a left shift to the modulus's bit length (254 bits for
+        let mut value = left.into_bigint() << count;
+        // circom masks a left shift to the modulus's bit length (254 bits for
         // BN254, 255 for BLS12-381) before reducing it into the field.
         field::mask_to_field_bits::<F>(&mut value);
         value
     } else {
-        left.into_bigint() >> shift
+        left.into_bigint() >> count
     };
-    Ok(bigint_to_field(value))
+    bigint_to_field(value)
 }
 
-fn bigint_to_field<F: GraphField>(value: BigInt<4>) -> F {
-    F::from_le_bytes_mod_order(&value.to_bytes_le())
+/// Reduce an integer below twice the modulus. Operands and results stay on
+/// the stack: they are witness values.
+fn bigint_to_field<F: GraphField>(mut value: BigInt<4>) -> F {
+    if value >= F::MODULUS {
+        value.sub_with_borrow(&F::MODULUS);
+    }
+    // Canonical after the subtraction.
+    F::from_bigint(value).unwrap_or_else(F::zero)
 }
 
-fn field_to_biguint<F: GraphField>(value: F) -> BigUint {
-    BigUint::from_bytes_le(&value.into_bigint().to_bytes_le())
+/// Quotient and remainder by a non-zero divisor, without heap copies of the
+/// operands.
+fn div_rem(mut numerator: BigInt<4>, divisor: BigInt<4>) -> (BigInt<4>, BigInt<4>) {
+    let mut quotient = BigInt([0_u64; 4]);
+    if divisor.0[1..] == [0; 3] {
+        let divisor = u128::from(divisor.0[0]);
+        let mut remainder = 0_u128;
+        for (out, limb) in quotient.0.iter_mut().zip(numerator.0).rev() {
+            let current = (remainder << 64) | u128::from(limb);
+            // Below 2^64, because `remainder` is below `divisor`.
+            *out = (current / divisor) as u64;
+            remainder = current % divisor;
+        }
+        return (quotient, BigInt([remainder as u64, 0, 0, 0]));
+    }
+    if numerator < divisor {
+        return (quotient, numerator);
+    }
+    // Binary long division, from the highest quotient bit that can be set.
+    let shift = numerator.num_bits() - divisor.num_bits();
+    let mut shifted = divisor << shift;
+    for bit in (0..=shift).rev() {
+        if numerator >= shifted {
+            numerator.sub_with_borrow(&shifted);
+            quotient.0[bit as usize / 64] |= 1 << (bit % 64);
+        }
+        shifted.div2();
+    }
+    (quotient, numerator)
 }
 
 fn bigint_from_le_bytes(bytes: [u8; 32]) -> BigInt<4> {
@@ -1364,31 +1449,31 @@ impl<'a> Reader<'a> {
 #[cfg(test)]
 #[allow(deprecated)]
 mod tests {
-    use ark_ff::PrimeField;
+    use num_bigint::BigUint;
     use sha2::{Digest, Sha256};
 
     use super::{
-        FIELD_BN254_FR, FORMAT_VERSION_V1, LEGACY_MAGIC, Limits, WitnessError, WitnessGraph, fnv1a,
+        FORMAT_VERSION_V1, FieldGraph, GraphField, LEGACY_MAGIC, Limits, WitnessError, fnv1a,
     };
     #[cfg(feature = "signet-v2")]
     use super::{FORMAT_VERSION_V2, V2_CONSTANT_TAG, V2_INPUT_TAG, wire};
     use super::{MAGIC, ZSTD_MAGIC, decompress_graph_with_limits};
     use ruzstd::encoding::{CompressionLevel, compress_to_vec};
 
-    fn graph_bytes(operation_reference: u32) -> Vec<u8> {
-        v1_graph_bytes(LEGACY_MAGIC, operation_reference)
+    fn graph_bytes<F: GraphField>(operation_reference: u32) -> Vec<u8> {
+        v1_graph_bytes::<F>(LEGACY_MAGIC, operation_reference)
     }
 
     /// The combination the pipeline ships: `SIGNET01` envelope, version-1 body.
-    fn signet_v1_graph_bytes(operation_reference: u32) -> Vec<u8> {
-        v1_graph_bytes(MAGIC, operation_reference)
+    fn signet_v1_graph_bytes<F: GraphField>(operation_reference: u32) -> Vec<u8> {
+        v1_graph_bytes::<F>(MAGIC, operation_reference)
     }
 
-    fn v1_graph_bytes(magic: &[u8; 8], operation_reference: u32) -> Vec<u8> {
+    fn v1_graph_bytes<F: GraphField>(magic: &[u8; 8], operation_reference: u32) -> Vec<u8> {
         let mut bytes = Vec::new();
         bytes.extend_from_slice(magic);
         bytes.extend_from_slice(&FORMAT_VERSION_V1.to_le_bytes());
-        bytes.extend_from_slice(&FIELD_BN254_FR.to_le_bytes());
+        bytes.extend_from_slice(&F::FIELD_ID.to_le_bytes());
         bytes.extend_from_slice(&64_u32.to_le_bytes());
         bytes.extend_from_slice(&[7_u8; 32]);
         bytes.extend_from_slice(&4_u32.to_le_bytes());
@@ -1416,11 +1501,14 @@ mod tests {
     }
 
     #[cfg(feature = "signet-v2")]
-    fn v2_graph_bytes_with_operation(operation_tag: u8, right_constant: u64) -> Vec<u8> {
+    fn v2_graph_bytes_with_operation<F: GraphField>(
+        operation_tag: u8,
+        right_constant: u64,
+    ) -> Vec<u8> {
         let mut bytes = Vec::new();
         bytes.extend_from_slice(MAGIC);
         bytes.extend_from_slice(&FORMAT_VERSION_V2.to_le_bytes());
-        bytes.extend_from_slice(&FIELD_BN254_FR.to_le_bytes());
+        bytes.extend_from_slice(&F::FIELD_ID.to_le_bytes());
         bytes.extend_from_slice(&64_u32.to_le_bytes());
         bytes.extend_from_slice(&[7_u8; 32]);
         bytes.extend_from_slice(&4_u32.to_le_bytes());
@@ -1468,10 +1556,9 @@ mod tests {
             .collect()
     }
 
-    #[test]
-    fn evaluates_an_authenticated_graph() {
-        let bytes = graph_bytes(2);
-        let graph = WitnessGraph::from_bytes(&bytes, &digest(&bytes)).expect("graph must parse");
+    fn evaluates_an_authenticated_graph<F: GraphField>() {
+        let bytes = graph_bytes::<F>(2);
+        let graph = FieldGraph::<F>::from_bytes(&bytes, &digest(&bytes)).expect("graph must parse");
         let assignment = graph
             .calculate_json(r#"{"a":"5"}"#)
             .expect("input must evaluate");
@@ -1479,23 +1566,21 @@ mod tests {
         assert_eq!(assignment[1].into_bigint().0[0], 7);
     }
 
-    #[test]
-    fn accepts_legacy_cvywit_magic_during_signet_migration() {
-        let mut bytes = graph_bytes(2);
+    fn accepts_legacy_cvywit_magic_during_signet_migration<F: GraphField>() {
+        let mut bytes = graph_bytes::<F>(2);
         bytes[..8].copy_from_slice(LEGACY_MAGIC);
-        let graph = WitnessGraph::from_bytes(&bytes, &digest(&bytes))
+        let graph = FieldGraph::<F>::from_bytes(&bytes, &digest(&bytes))
             .expect("legacy graph must remain readable");
         assert_eq!(graph.assignment_size(), 2);
     }
 
     /// The shipping combination, on a default build: `SIGNET01` at version 1,
     /// uncompressed. Neither the envelope nor the body encoding is behind a flag.
-    #[test]
-    fn evaluates_a_raw_signet_v1_graph() {
-        let bytes = signet_v1_graph_bytes(2);
+    fn evaluates_a_raw_signet_v1_graph<F: GraphField>() {
+        let bytes = signet_v1_graph_bytes::<F>(2);
         assert_eq!(&bytes[..8], MAGIC.as_slice());
         let graph =
-            WitnessGraph::from_bytes(&bytes, &digest(&bytes)).expect("signet v1 must parse");
+            FieldGraph::<F>::from_bytes(&bytes, &digest(&bytes)).expect("signet v1 must parse");
         let assignment = graph
             .calculate_json(r#"{"a":"5"}"#)
             .expect("signet v1 must evaluate");
@@ -1504,24 +1589,22 @@ mod tests {
 
     /// Version 2 stays gated: a default build must refuse it rather than
     /// mis-parsing a body encoding it does not implement.
-    #[test]
     #[cfg(not(feature = "signet-v2"))]
-    fn refuses_version_2_without_the_flag() {
-        let mut bytes = signet_v1_graph_bytes(2);
+    fn refuses_version_2_without_the_flag<F: GraphField>() {
+        let mut bytes = signet_v1_graph_bytes::<F>(2);
         bytes[8..10].copy_from_slice(&2_u16.to_le_bytes());
-        let error = WitnessGraph::from_bytes(&bytes, &digest(&bytes))
+        let error = FieldGraph::<F>::from_bytes(&bytes, &digest(&bytes))
             .err()
             .expect("version 2 must be refused without the feature");
         assert!(matches!(error, WitnessError::UnsupportedVersion(2)));
     }
 
     #[cfg(feature = "signet-v2")]
-    #[test]
-    fn evaluates_v2_bitwise_xor_and_or_tags() {
+    fn evaluates_v2_bitwise_xor_and_or_tags<F: GraphField>() {
         for (tag, expected) in [(wire::BIT_XOR, 6), (wire::BIT_OR, 7)] {
-            let bytes = v2_graph_bytes_with_operation(tag, 3);
+            let bytes = v2_graph_bytes_with_operation::<F>(tag, 3);
             let graph =
-                WitnessGraph::from_bytes(&bytes, &digest(&bytes)).expect("v2 graph must parse");
+                FieldGraph::<F>::from_bytes(&bytes, &digest(&bytes)).expect("v2 graph must parse");
             let assignment = graph
                 .calculate_json(r#"{"a":"5"}"#)
                 .expect("input must evaluate");
@@ -1530,15 +1613,14 @@ mod tests {
     }
 
     #[cfg(feature = "signet-v2")]
-    #[test]
-    fn every_published_operation_tag_has_a_golden_v2_record() {
+    fn every_published_operation_tag_has_a_golden_v2_record<F: GraphField>() {
         assert_eq!(
             wire::ALL_OPERATION_TAGS,
             std::array::from_fn(|index| index as u8)
         );
         for tag in wire::ALL_OPERATION_TAGS {
-            let bytes = v2_graph_bytes_with_operation(tag, 3);
-            let graph = WitnessGraph::from_bytes(&bytes, &digest(&bytes))
+            let bytes = v2_graph_bytes_with_operation::<F>(tag, 3);
+            let graph = FieldGraph::<F>::from_bytes(&bytes, &digest(&bytes))
                 .unwrap_or_else(|error| panic!("operation tag {tag} must parse: {error}"));
             graph
                 .calculate_json(r#"{"a":"5"}"#)
@@ -1546,18 +1628,17 @@ mod tests {
         }
     }
 
-    #[test]
-    fn automatically_decodes_an_authenticated_zstd_graph() {
-        let bytes = signet_v1_graph_bytes(2);
+    fn automatically_decodes_an_authenticated_zstd_graph<F: GraphField>() {
+        let bytes = signet_v1_graph_bytes::<F>(2);
         let compressed = compress_to_vec(bytes.as_slice(), CompressionLevel::Uncompressed);
-        let graph = WitnessGraph::from_bytes(&compressed, &digest(&compressed))
+        let graph = FieldGraph::<F>::from_bytes(&compressed, &digest(&compressed))
             .expect("compressed graph must parse");
-        let raw = WitnessGraph::from_bytes(&bytes, &digest(&bytes)).unwrap();
+        let raw = FieldGraph::<F>::from_bytes(&bytes, &digest(&bytes)).unwrap();
         assert_eq!(graph.metadata(), raw.metadata());
         let metadata = graph.metadata();
         assert_eq!(metadata.magic, *MAGIC);
         assert_eq!(metadata.format_version, FORMAT_VERSION_V1);
-        assert_eq!(metadata.field_identifier, FIELD_BN254_FR);
+        assert_eq!(metadata.field_identifier, F::FIELD_ID);
         assert_eq!(metadata.r1cs_sha256, [7; 32]);
         assert_eq!(metadata.node_count, 4);
         assert_eq!(metadata.signal_count, 2);
@@ -1569,17 +1650,15 @@ mod tests {
         assert_eq!(assignment[1].into_bigint().0[0], 7);
     }
 
-    #[test]
-    fn authenticates_compressed_bytes_before_zstd_decoding() {
-        let error = WitnessGraph::from_bytes(&ZSTD_MAGIC, &"00".repeat(32))
+    fn authenticates_compressed_bytes_before_zstd_decoding<F: GraphField>() {
+        let error = FieldGraph::<F>::from_bytes(&ZSTD_MAGIC, &"00".repeat(32))
             .err()
             .expect("digest must mismatch before the invalid frame is decoded");
         assert!(matches!(error, WitnessError::HashMismatch { .. }));
     }
 
-    #[test]
-    fn rejects_zstd_output_past_the_decoded_limit() {
-        let bytes = signet_v1_graph_bytes(2);
+    fn rejects_zstd_output_past_the_decoded_limit<F: GraphField>() {
+        let bytes = signet_v1_graph_bytes::<F>(2);
         let compressed = compress_to_vec(bytes.as_slice(), CompressionLevel::Uncompressed);
         let error = decompress_graph_with_limits(
             &compressed,
@@ -1590,13 +1669,12 @@ mod tests {
         assert!(matches!(error, WitnessError::ZstdOutputTooLarge { .. }));
     }
 
-    #[test]
-    fn rejects_oversized_zstd_windows_before_decoding() {
+    fn rejects_oversized_zstd_windows_before_decoding<F: GraphField>() {
         // Non-single-segment frame with a 16 MiB window descriptor. No block is
         // needed: the configured 8 MiB ceiling rejects the header first.
         let mut compressed = ZSTD_MAGIC.to_vec();
         compressed.extend_from_slice(&[0x00, 0x70]);
-        let error = WitnessGraph::from_bytes(&compressed, &digest(&compressed))
+        let error = FieldGraph::<F>::from_bytes(&compressed, &digest(&compressed))
             .err()
             .expect("oversized window must fail");
         assert!(matches!(
@@ -1608,13 +1686,12 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn rejects_zstd_dictionaries_and_trailing_frames() {
+    fn rejects_zstd_dictionaries_and_trailing_frames<F: GraphField>() {
         // Single-segment, one-byte dictionary id, one-byte content size.
         let mut dictionary_frame = ZSTD_MAGIC.to_vec();
         dictionary_frame.extend_from_slice(&[0x21, 0x01, 0x01]);
         let dictionary_error =
-            WitnessGraph::from_bytes(&dictionary_frame, &digest(&dictionary_frame))
+            FieldGraph::<F>::from_bytes(&dictionary_frame, &digest(&dictionary_frame))
                 .err()
                 .expect("dictionary frame must fail");
         assert!(matches!(
@@ -1622,35 +1699,33 @@ mod tests {
             WitnessError::ZstdDictionaryUnsupported
         ));
 
-        let bytes = signet_v1_graph_bytes(2);
+        let bytes = signet_v1_graph_bytes::<F>(2);
         let mut with_trailing = compress_to_vec(bytes.as_slice(), CompressionLevel::Uncompressed);
         with_trailing.extend_from_slice(&ZSTD_MAGIC);
-        let trailing_error = WitnessGraph::from_bytes(&with_trailing, &digest(&with_trailing))
+        let trailing_error = FieldGraph::<F>::from_bytes(&with_trailing, &digest(&with_trailing))
             .err()
             .expect("second frame must fail");
         assert!(matches!(trailing_error, WitnessError::ZstdTrailingData));
     }
 
-    #[test]
-    fn rejects_zstd_skippable_frames() {
+    fn rejects_zstd_skippable_frames<F: GraphField>() {
         let skippable = [0x50, 0x2a, 0x4d, 0x18, 0, 0, 0, 0];
         // A skippable frame is valid zstd but carries no graph, and honouring it
         // would let two distinct artifacts decode to the same graph. It is no longer
         // recognised as a compressed artifact at all, so it falls through to the
         // envelope check and fails there - earlier, and with a clearer error.
-        let error = WitnessGraph::from_bytes(&skippable, &digest(&skippable))
+        let error = FieldGraph::<F>::from_bytes(&skippable, &digest(&skippable))
             .err()
             .expect("skippable frame must not bypass the compression policy");
         assert!(matches!(error, WitnessError::InvalidMagic));
     }
 
-    #[test]
-    fn rejects_a_zstd_checksum_mismatch() {
-        let bytes = signet_v1_graph_bytes(2);
+    fn rejects_a_zstd_checksum_mismatch<F: GraphField>() {
+        let bytes = signet_v1_graph_bytes::<F>(2);
         let mut compressed = compress_to_vec(bytes.as_slice(), CompressionLevel::Uncompressed);
         let checksum_byte = compressed.last_mut().expect("encoder must emit a checksum");
         *checksum_byte ^= 1;
-        let error = WitnessGraph::from_bytes(&compressed, &digest(&compressed))
+        let error = FieldGraph::<F>::from_bytes(&compressed, &digest(&compressed))
             .err()
             .expect("bad frame checksum must fail");
         assert!(matches!(error, WitnessError::ZstdChecksumMismatch));
@@ -1659,17 +1734,16 @@ mod tests {
     /// The whole point of the seam: the same artifact is refused under the client
     /// budget and accepted under the batch-prover one. If these two ever agree, the
     /// limits have collapsed back into one global constant.
-    #[test]
-    fn limits_are_per_consumer() {
+    fn limits_are_per_consumer<F: GraphField>() {
         assert!(Limits::batch_prover().nodes > Limits::client().nodes);
         assert!(Limits::batch_prover().graph_bytes > Limits::client().graph_bytes);
 
-        let mut bytes = graph_bytes(2);
+        let mut bytes = graph_bytes::<F>(2);
         let over_client = u32::try_from(Limits::client().nodes + 1).expect("fits u32");
         bytes[48..52].copy_from_slice(&over_client.to_le_bytes());
         let sha = digest(&bytes);
 
-        let error = WitnessGraph::from_bytes(&bytes, &sha)
+        let error = FieldGraph::<F>::from_bytes(&bytes, &sha)
             .err()
             .expect("client budget must refuse it");
         assert!(matches!(
@@ -1683,7 +1757,7 @@ mod tests {
 
         // The batch prover gets past the count check and fails later, on the body
         // that is not actually there - which is the preflight doing its job.
-        let error = WitnessGraph::from_bytes_with_limits(&bytes, &sha, Limits::batch_prover())
+        let error = FieldGraph::<F>::from_bytes_with_limits(&bytes, &sha, Limits::batch_prover())
             .err()
             .expect("the stub body is still too short");
         assert!(matches!(error, WitnessError::Truncated), "{error}");
@@ -1702,44 +1776,66 @@ mod tests {
         assert!(Limits::batch_prover().nodes > 7_442_816);
     }
 
-    #[test]
-    fn rejects_impossible_body_size_before_node_allocation() {
-        let mut bytes = graph_bytes(2);
+    fn rejects_impossible_body_size_before_node_allocation<F: GraphField>() {
+        let mut bytes = graph_bytes::<F>(2);
         bytes.truncate(64);
         bytes[48..52].copy_from_slice(&(Limits::default().nodes as u32).to_le_bytes());
         bytes[52..56].copy_from_slice(&1_u32.to_le_bytes());
         bytes[56..60].copy_from_slice(&0_u32.to_le_bytes());
         bytes[60..64].copy_from_slice(&1_u32.to_le_bytes());
-        let error = WitnessGraph::from_bytes(&bytes, &digest(&bytes))
+        let error = FieldGraph::<F>::from_bytes(&bytes, &digest(&bytes))
             .err()
             .expect("impossible body must fail before reserving nodes");
         assert!(matches!(error, WitnessError::Truncated));
     }
 
     #[cfg(feature = "signet-v2")]
-    #[test]
-    fn rejects_non_canonical_v2_varints() {
-        let mut bytes = v2_graph_bytes_with_operation(2, 2);
+    fn rejects_non_canonical_v2_varints<F: GraphField>() {
+        let mut bytes = v2_graph_bytes_with_operation::<F>(2, 2);
         let input_varint = 64 + 33 + 1;
         bytes.splice(input_varint..=input_varint, [0x81, 0x00]);
-        let error = WitnessGraph::from_bytes(&bytes, &digest(&bytes))
+        let error = FieldGraph::<F>::from_bytes(&bytes, &digest(&bytes))
             .err()
             .expect("overlong varint must fail");
         assert!(matches!(error, WitnessError::NonCanonicalVarint));
     }
 
     #[test]
-    fn authenticates_before_parsing() {
-        let error = WitnessGraph::from_bytes(b"not a graph", &"00".repeat(32))
+    fn stack_division_matches_bigint_division() {
+        let big = |value: ark_ff::BigInt<4>| {
+            BigUint::from_bytes_le(&ark_ff::BigInteger::to_bytes_le(&value))
+        };
+        // Operands of every limb width, so both divisor paths and long and
+        // short quotients are reached.
+        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut next = |limbs: usize| {
+            let mut value = [0_u64; 4];
+            for limb in &mut value[..limbs] {
+                state = state.wrapping_mul(0xD134_2543_DE82_EF95).wrapping_add(1);
+                *limb = state.rotate_left(29);
+            }
+            value[3] >>= 2;
+            ark_ff::BigInt(value)
+        };
+        for round in 0..4000 {
+            let numerator = next(1 + round % 4);
+            let divisor = next(1 + (round / 4) % 4);
+            let (quotient, remainder) = super::div_rem(numerator, divisor);
+            assert_eq!(big(quotient), big(numerator) / big(divisor));
+            assert_eq!(big(remainder), big(numerator) % big(divisor));
+        }
+    }
+
+    fn authenticates_before_parsing<F: GraphField>() {
+        let error = FieldGraph::<F>::from_bytes(b"not a graph", &"00".repeat(32))
             .err()
             .expect("digest must mismatch");
         assert!(matches!(error, WitnessError::HashMismatch { .. }));
     }
 
-    #[test]
-    fn rejects_forward_references_without_panicking() {
-        let bytes = graph_bytes(3);
-        let error = WitnessGraph::from_bytes(&bytes, &digest(&bytes))
+    fn rejects_forward_references_without_panicking<F: GraphField>() {
+        let bytes = graph_bytes::<F>(3);
+        let error = FieldGraph::<F>::from_bytes(&bytes, &digest(&bytes))
             .err()
             .expect("self-reference must fail");
         assert!(matches!(
@@ -1751,16 +1847,43 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn permits_omitted_zero_inputs_and_rejects_unknown_inputs() {
-        let bytes = graph_bytes(2);
-        let graph = WitnessGraph::from_bytes(&bytes, &digest(&bytes)).expect("graph must parse");
-        graph
-            .calculate_json("{}")
-            .expect("omitted inputs remain zero");
+    fn refuses_missing_and_unknown_inputs<F: GraphField>() {
+        let bytes = graph_bytes::<F>(2);
+        let graph = FieldGraph::<F>::from_bytes(&bytes, &digest(&bytes)).expect("graph must parse");
+        assert!(matches!(
+            graph.calculate_json("{}"),
+            Err(WitnessError::MissingInput { signal_hash, missing: 1 }) if signal_hash == fnv1a("a")
+        ));
+        graph.calculate_zero_inputs().expect("all-zero input");
         assert!(matches!(
             graph.calculate_json(r#"{"b":"5"}"#),
             Err(WitnessError::UnknownInput(name)) if name == "b"
         ));
     }
+
+    for_each_field!(
+        evaluates_an_authenticated_graph,
+        accepts_legacy_cvywit_magic_during_signet_migration,
+        evaluates_a_raw_signet_v1_graph,
+        #[cfg(not(feature = "signet-v2"))]
+        refuses_version_2_without_the_flag,
+        #[cfg(feature = "signet-v2")]
+        evaluates_v2_bitwise_xor_and_or_tags,
+        #[cfg(feature = "signet-v2")]
+        every_published_operation_tag_has_a_golden_v2_record,
+        automatically_decodes_an_authenticated_zstd_graph,
+        authenticates_compressed_bytes_before_zstd_decoding,
+        rejects_zstd_output_past_the_decoded_limit,
+        rejects_oversized_zstd_windows_before_decoding,
+        rejects_zstd_dictionaries_and_trailing_frames,
+        rejects_zstd_skippable_frames,
+        rejects_a_zstd_checksum_mismatch,
+        limits_are_per_consumer,
+        rejects_impossible_body_size_before_node_allocation,
+        #[cfg(feature = "signet-v2")]
+        rejects_non_canonical_v2_varints,
+        authenticates_before_parsing,
+        rejects_forward_references_without_panicking,
+        refuses_missing_and_unknown_inputs,
+    );
 }

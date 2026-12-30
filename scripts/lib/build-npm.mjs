@@ -20,11 +20,12 @@
 // package out of their bundler's pre-bundling/optimization step (see README).
 
 import { execFileSync } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { dependencyNotices } from "./dependency-notices.mjs";
 import { marker, owner, validateOutput, publishOutput } from "./npm-output.mjs";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
@@ -76,13 +77,9 @@ const PROVER_CLASSES = [
   "WasmBls12381WitnessGraph", "WasmBls12381Prover", "WasmBls12381ResidentProver", "WasmBls12381StreamingProver",
 ];
 
-// The BLS12-381 exports every shipped core entry declares: the `bls12381*`
-// functions and `Bls12381*` classes of crates/wasm/bls12-381-exports.json
+// The exports every shipped core entry declares beside the BN254 ones
 // (scripts/build.sh npm-web and npm-web-threads pass --bls12-381).
-const CORE_BLS12_381_EXPORTS = (() => {
-  const list = JSON.parse(readFileSync(join(repoRoot, "crates/wasm/bls12-381-exports.json"), "utf8"));
-  return [...Object.values(list.counterparts), ...list.onlyBls12381];
-})();
+const CORE_EXPORTS = JSON.parse(readFileSync(join(repoRoot, "crates/wasm/v4-exports.json"), "utf8"));
 
 function assertBuilt({ subpath, source, module, threaded }) {
   const sourceDir = resolve(repoRoot, source);
@@ -105,8 +102,8 @@ function assertBuilt({ subpath, source, module, threaded }) {
   }
   if (module === "curvy_wasm") {
     const declarations = readFileSync(join(sourceDir, `${module}.d.ts`), "utf8");
-    for (const name of CORE_BLS12_381_EXPORTS) {
-      const declaration = name.startsWith("Bls12381") ? `export class ${name} ` : `export function ${name}(`;
+    for (const name of threaded ? [...CORE_EXPORTS, "initThreadPool"] : CORE_EXPORTS) {
+      const declaration = /^[A-Z]/.test(name) ? `export class ${name} ` : `export function ${name}(`;
       if (!declarations.includes(declaration)) {
         throw new Error(`${source}/${module}.d.ts does not declare ${name} - build it with scripts/build.sh npm-web and npm-web-threads`);
       }
@@ -219,6 +216,10 @@ writeFileSync(
 for (const file of ["LICENSE", "THIRD-PARTY-NOTICES.md"]) {
   cpSync(join(repoRoot, file), join(outDir, file));
 }
+appendFileSync(
+  join(outDir, "THIRD-PARTY-NOTICES.md"),
+  `\n${dependencyNotices(["curvy-wasm", "curvy-prover"], "wasm32-unknown-unknown")}`,
+);
 cpSync(join(repoRoot, "bindings/wasm/README.md"), join(outDir, "README.md"));
 
 writeFileSync(join(outDir, marker), owner);

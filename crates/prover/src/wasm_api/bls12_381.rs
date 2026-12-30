@@ -3,10 +3,11 @@
 
 use wasm_bindgen::prelude::*;
 
-use super::args::{StringParam, strings};
-use super::bundle_json;
+use super::args::{BoolParam, BytesParam, InputParam, StringParam, byte_inputs, strings};
+use super::errors::Failure;
 #[cfg(feature = "sparrow")]
 use super::streaming::streaming_class;
+use super::{StringValue, bundle_json, decimal_array, evaluate, limits, packed_array, resident};
 use crate::bls12_381;
 
 /// A BLS12-381 witness graph, as `WasmWitnessGraph` for BN254.
@@ -18,23 +19,19 @@ impl WasmBls12381WitnessGraph {
     /// Authenticate and decode a graph whose header names BLS12-381.
     #[wasm_bindgen(constructor)]
     pub fn new(
-        witness_graph: &[u8],
+        witness_graph: &BytesParam,
         expected_graph_sha256: &StringParam,
-        batch_profile: bool,
-    ) -> Result<WasmBls12381WitnessGraph, JsError> {
+        batch_profile: &BoolParam,
+    ) -> Result<WasmBls12381WitnessGraph, JsValue> {
+        byte_inputs!(witness_graph);
         strings!(expected_graph_sha256);
-        let limits = if batch_profile {
-            curvy_witness::Limits::batch_prover()
-        } else {
-            curvy_witness::Limits::client()
-        };
         curvy_witness::bls12_381::WitnessGraph::from_bytes_with_limits(
-            witness_graph,
+            &witness_graph,
             &expected_graph_sha256,
-            limits,
+            limits(batch_profile.bool("batch_profile")?),
         )
         .map(WasmBls12381WitnessGraph)
-        .map_err(|error| JsError::new(&error.to_string()))
+        .map_err(|error| Failure::from(error).into())
     }
 
     #[wasm_bindgen(getter, js_name = assignmentSize)]
@@ -43,23 +40,17 @@ impl WasmBls12381WitnessGraph {
     }
 
     /// Return the complete assignment as decimal strings.
-    pub fn calculate(&self, input_json: &StringParam) -> Result<String, JsError> {
-        strings!(input_json);
-        self.0
-            .calculate_json(&input_json)
-            .map(|assignment| crate::publics_to_json(&assignment))
-            .map_err(|error| JsError::new(&error.to_string()))
+    pub fn calculate(&self, input_json: &InputParam) -> Result<StringValue, JsValue> {
+        let assignment = evaluate(&self.0, &input_json.text()?)?;
+        Ok(decimal_array(&assignment))
     }
 
     /// Return the complete assignment as concatenated canonical 32-byte
     /// big-endian field elements.
     #[wasm_bindgen(js_name = calculatePacked)]
-    pub fn calculate_packed(&self, input_json: &StringParam) -> Result<Vec<u8>, JsError> {
-        strings!(input_json);
-        self.0
-            .calculate_json(&input_json)
-            .map(|assignment| crate::assignment_to_packed_be(&assignment))
-            .map_err(|error| JsError::new(&error.to_string()))
+    pub fn calculate_packed(&self, input_json: &InputParam) -> Result<js_sys::Uint8Array, JsValue> {
+        let assignment = evaluate(&self.0, &input_json.text()?)?;
+        Ok(packed_array(&assignment))
     }
 }
 
@@ -74,31 +65,20 @@ impl WasmBls12381ResidentProver {
     /// whichever file it is.
     #[wasm_bindgen(constructor)]
     pub fn new(
-        zkey: &[u8],
+        zkey: &BytesParam,
         expected_zkey_sha256: &StringParam,
-        witness_graph: &[u8],
+        witness_graph: &BytesParam,
         expected_graph_sha256: &StringParam,
-    ) -> Result<WasmBls12381ResidentProver, JsError> {
+    ) -> Result<WasmBls12381ResidentProver, JsValue> {
+        byte_inputs!(zkey, witness_graph);
         strings!(expected_zkey_sha256, expected_graph_sha256);
-        #[cfg(feature = "compact-zkey")]
-        if crate::compact_zkey::is_compact(zkey) {
-            return bls12_381::ResidentProver::from_compact_artifacts(
-                zkey,
-                &expected_zkey_sha256,
-                witness_graph,
-                &expected_graph_sha256,
-            )
-            .map(WasmBls12381ResidentProver)
-            .map_err(|error| JsError::new(&error.to_string()));
-        }
-        bls12_381::ResidentProver::from_artifacts(
-            zkey,
+        Ok(resident(
+            &zkey,
             &expected_zkey_sha256,
-            witness_graph,
+            &witness_graph,
             &expected_graph_sha256,
         )
-        .map(WasmBls12381ResidentProver)
-        .map_err(|error| JsError::new(&error.to_string()))
+        .map(WasmBls12381ResidentProver)?)
     }
 
     #[wasm_bindgen(getter, js_name = numConstraints)]
@@ -128,12 +108,11 @@ impl WasmBls12381ResidentProver {
     }
 
     /// Calculate, prove, and self-verify directly from circuit input JSON.
-    pub fn prove(&self, input_json: &StringParam) -> Result<String, JsError> {
-        strings!(input_json);
+    pub fn prove(&self, input_json: &InputParam) -> Result<String, JsValue> {
         self.0
-            .prove_json(&input_json)
+            .prove_json(&input_json.text()?)
             .map(bundle_json)
-            .map_err(|error| JsError::new(&error.to_string()))
+            .map_err(|error| Failure::from(error).into())
     }
 }
 
@@ -144,11 +123,15 @@ pub struct WasmBls12381Prover(bls12_381::Prover);
 #[wasm_bindgen]
 impl WasmBls12381Prover {
     #[wasm_bindgen(constructor)]
-    pub fn new(zkey: &[u8], expected_sha256: &StringParam) -> Result<WasmBls12381Prover, JsError> {
+    pub fn new(
+        zkey: &BytesParam,
+        expected_sha256: &StringParam,
+    ) -> Result<WasmBls12381Prover, JsValue> {
+        byte_inputs!(zkey);
         strings!(expected_sha256);
-        bls12_381::Prover::from_zkey_bytes(zkey, &expected_sha256)
+        bls12_381::Prover::from_zkey_bytes(&zkey, &expected_sha256)
             .map(WasmBls12381Prover)
-            .map_err(|error| JsError::new(&error.to_string()))
+            .map_err(|error| Failure::from(error).into())
     }
 
     #[wasm_bindgen(getter, js_name = numConstraints)]
@@ -168,11 +151,12 @@ impl WasmBls12381Prover {
 
     /// Return `{"proof": ..., "publicSignals": [...]}` in snarkjs shape, with
     /// `"curve":"bls12381"`.
-    pub fn prove(&self, wtns: &[u8]) -> Result<String, JsError> {
+    pub fn prove(&self, wtns: &BytesParam) -> Result<String, JsValue> {
+        byte_inputs!(wtns);
         self.0
-            .prove_wtns(wtns)
+            .prove_wtns(&wtns)
             .map(bundle_json)
-            .map_err(|error| JsError::new(&error.to_string()))
+            .map_err(|error| Failure::from(error).into())
     }
 }
 

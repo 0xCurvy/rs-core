@@ -5,19 +5,18 @@
 //! returns the nullifier key. A field element is a
 //! canonical decimal below the BLS12-381 scalar modulus; nothing is reduced. A
 //! refused field element, note secret or amount throws a `HashOwnershipError`. A
-//! parameter of another JavaScript type throws an `Error` that names it.
+//! parameter of another JavaScript type throws an `InvalidArgumentError`.
 
 use curvy_core::bls12_381::field::{Bls12381Fr, Fr, fr_to_dec};
 use curvy_core::bls12_381::hash_ownership::{
-    self, InvalidNote, NullifierKey, SpendKey, delivered_note, domain_tags,
+    self, DeliveredNote, InvalidNote, NullifierKey, SpendKey, delivered_note, domain_tags,
 };
 use curvy_core::mlkem_delivery::amount_from_dec;
 use wasm_bindgen::prelude::*;
-use zeroize::Zeroizing;
 
 use super::params::{NumberParam, StringParam};
-use crate::account_secret::{WasmAccountSecret, coded_error};
-use crate::common::named_key_bytes;
+use crate::account_secret::WasmAccountSecret;
+use crate::common::{coded_error, erasing_stack, key_bytes, set};
 
 #[wasm_bindgen(typescript_custom_section)]
 const TS_TYPES: &'static str = r#"
@@ -51,32 +50,16 @@ export interface HashOwnershipError extends Error {
 }
 "#;
 
-fn set(object: &js_sys::Object, key: &str, value: &str) {
-    js_sys::Reflect::set(object, &JsValue::from_str(key), &JsValue::from_str(value))
-        .expect("setting a property on a fresh object");
-}
-
 fn invalid_field_element(argument: &str) -> JsValue {
-    let error = coded_error(
+    coded_error(
         &format!("{argument} is not a canonical BLS12-381 field element"),
         "invalid-field-element",
-        &[],
-    );
-    js_sys::Reflect::set(
-        &error,
-        &JsValue::from_str("argument"),
-        &JsValue::from_str(argument),
+        &[("argument", argument.into())],
     )
-    .expect("setting a property on a fresh Error");
-    error
 }
 
 pub(super) fn invalid_note(error: InvalidNote) -> JsValue {
-    let code = match error {
-        InvalidNote::SharedSecret => "invalid-note-secret",
-        InvalidNote::Amount => "invalid-amount",
-    };
-    coded_error(&error.to_string(), code, &[])
+    coded_error(&error.to_string(), error.code(), &[])
 }
 
 /// A note's amount: a primitive string holding a canonical decimal from 1 to
@@ -93,15 +76,18 @@ fn token_input(value: &NumberParam) -> Result<u32, JsValue> {
 /// BLS12-381 scalar modulus.
 pub(super) fn field_input(value: &StringParam, argument: &str) -> Result<Fr, JsValue> {
     let text = value.text(argument)?;
-    Bls12381Fr::try_from_dec(&text)
-        .map(Bls12381Fr::into_inner)
-        .map_err(|_| invalid_field_element(argument))
+    canonical_field(&text).ok_or_else(|| invalid_field_element(argument))
 }
 
-/// A 32-byte input: a `Uint8Array` of exactly 32 bytes over a buffer that is
-/// not detached, copied into zeroizing storage.
-fn bytes_32(input: &js_sys::Uint8Array, what: &str) -> Result<Zeroizing<[u8; 32]>, JsValue> {
-    Ok(named_key_bytes(input, what)?)
+/// A canonical decimal below the BLS12-381 scalar modulus.
+pub(super) fn canonical_field(text: &str) -> Option<Fr> {
+    Bls12381Fr::try_from_dec(text)
+        .map(Bls12381Fr::into_inner)
+        .ok()
+}
+
+fn set_field(object: &js_sys::Object, key: &str, value: &Fr) {
+    set(object, key, &fr_to_dec(value).into());
 }
 
 /// The account's spend key, the only credential that spends its notes. It stays
@@ -116,23 +102,23 @@ impl Bls12381SpendKey {
     /// `spendKey = Poseidon(SPEND, sk)` of the account's spend secret `sk`.
     #[wasm_bindgen(js_name = fromAccountSecret)]
     pub fn from_account_secret(secret: &WasmAccountSecret) -> Bls12381SpendKey {
-        Self {
+        erasing_stack(|| Self {
             key: SpendKey::from_account_secret(&secret.secret),
-        }
+        })
     }
 
     /// `pkHash = Poseidon(OWNER_KEY, spendKey)`, as a decimal string.
     #[wasm_bindgen(js_name = pkHash)]
     pub fn pk_hash(&self) -> String {
-        fr_to_dec(&self.key.pk_hash())
+        erasing_stack(|| fr_to_dec(&self.key.pk_hash()))
     }
 
     /// The nullifier key `nk = Poseidon(NK, spendKey)`.
     #[wasm_bindgen(js_name = nullifierKey)]
     pub fn nullifier_key(&self) -> Bls12381NullifierKey {
-        Bls12381NullifierKey {
+        erasing_stack(|| Bls12381NullifierKey {
             key: self.key.nullifier_key(),
-        }
+        })
     }
 }
 
@@ -151,9 +137,19 @@ impl Bls12381NullifierKey {
         &self,
         #[wasm_bindgen(js_name = noteId)] note_id: &StringParam,
     ) -> Result<String, JsValue> {
-        let note_id = field_input(note_id, "noteId")?;
-        Ok(fr_to_dec(&self.key.nullifier(note_id)))
+        erasing_stack(|| {
+            let note_id = field_input(note_id, "noteId")?;
+            Ok(fr_to_dec(&self.key.nullifier(note_id)))
+        })
     }
+}
+
+/// A `HashOwnershipDeliveredNote`.
+pub(super) fn note_value(note: &DeliveredNote) -> JsValue {
+    let object = js_sys::Object::new();
+    set_field(&object, "ownerHash", &note.owner_hash);
+    set_field(&object, "noteId", &note.note_id);
+    object.into()
 }
 
 /// The domain tags: `SHA-256(label) mod r` of each label.
@@ -164,29 +160,31 @@ impl Bls12381NullifierKey {
 pub fn hash_ownership_domain_tags() -> JsValue {
     let tags = domain_tags();
     let object = js_sys::Object::new();
-    set(&object, "spend", &fr_to_dec(&tags.spend));
-    set(&object, "ownerKey", &fr_to_dec(&tags.owner_key));
-    set(&object, "nullifierKey", &fr_to_dec(&tags.nullifier_key));
-    set(&object, "owner", &fr_to_dec(&tags.owner));
-    set(&object, "noteId", &fr_to_dec(&tags.note_id));
-    set(&object, "nullifier", &fr_to_dec(&tags.nullifier));
-    set(&object, "padding", &fr_to_dec(&tags.padding));
+    set_field(&object, "spend", &tags.spend);
+    set_field(&object, "ownerKey", &tags.owner_key);
+    set_field(&object, "nullifierKey", &tags.nullifier_key);
+    set_field(&object, "owner", &tags.owner);
+    set_field(&object, "noteId", &tags.note_id);
+    set_field(&object, "nullifier", &tags.nullifier);
+    set_field(&object, "padding", &tags.padding);
     object.into()
 }
 
-/// `ownerHash = Poseidon(OWNER, pkHash, sharedSecret)`, from a canonical decimal
+/// `ownerHash = Poseidon(OWNER, pkHash, noteSecret)`, from a canonical decimal
 /// `pkHash` and a 32-byte note secret or portal owner blinding. Throws a
 /// `HashOwnershipError`.
 #[wasm_bindgen(js_name = bls12381HashOwnershipOwnerHash)]
 pub fn hash_ownership_owner_hash(
     #[wasm_bindgen(js_name = pkHash)] pk_hash: &StringParam,
-    #[wasm_bindgen(js_name = sharedSecret)] shared_secret: js_sys::Uint8Array,
+    #[wasm_bindgen(js_name = noteSecret)] note_secret: js_sys::Uint8Array,
 ) -> Result<String, JsValue> {
-    let pk_hash = field_input(pk_hash, "pkHash")?;
-    let shared_secret = bytes_32(&shared_secret, "sharedSecret")?;
-    hash_ownership::owner_hash(pk_hash, &shared_secret)
-        .map(|hash| fr_to_dec(&hash))
-        .map_err(invalid_note)
+    erasing_stack(|| {
+        let pk_hash = field_input(pk_hash, "pkHash")?;
+        let note_secret = key_bytes(&note_secret, "noteSecret")?;
+        hash_ownership::owner_hash(pk_hash, &note_secret)
+            .map(|hash| fr_to_dec(&hash))
+            .map_err(invalid_note)
+    })
 }
 
 /// `noteId = Poseidon(NOTE_ID, ownerHash, amount, token)`, from a canonical
@@ -198,16 +196,19 @@ pub fn hash_ownership_note_id(
     amount: &StringParam,
     #[wasm_bindgen(js_name = tokenId)] token_id: &NumberParam,
 ) -> Result<String, JsValue> {
-    let owner_hash = field_input(owner_hash, "ownerHash")?;
-    hash_ownership::note_id(owner_hash, amount_input(amount)?, token_input(token_id)?)
-        .map(|id| fr_to_dec(&id))
-        .map_err(invalid_note)
+    erasing_stack(|| {
+        let owner_hash = field_input(owner_hash, "ownerHash")?;
+        hash_ownership::note_id(owner_hash, amount_input(amount)?, token_input(token_id)?)
+            .map(|id| fr_to_dec(&id))
+            .map_err(invalid_note)
+    })
 }
 
 /// The `ownerHash` and `noteId` of an output delivered to the
 /// holder of `pkHash`: `noteSecret` is the 32-byte note secret of its record,
 /// `amount` its decimal amount from 1 to `2 ** 96 - 1`, `tokenId` its token id.
-/// A received output is a note only when `noteId` equals the note id on chain.
+/// A received output is a note only when `noteId` equals the note id posted in its
+/// record's own slot and was not counted before: `Bls12381ReceivedNotes` checks both.
 /// Throws a `HashOwnershipError`.
 #[wasm_bindgen(
     js_name = bls12381HashOwnershipDeliveredNote,
@@ -219,17 +220,16 @@ pub fn hash_ownership_delivered_note(
     amount: &StringParam,
     #[wasm_bindgen(js_name = tokenId)] token_id: &NumberParam,
 ) -> Result<JsValue, JsValue> {
-    let pk_hash = field_input(pk_hash, "pkHash")?;
-    let note_secret = bytes_32(&note_secret, "noteSecret")?;
-    let note = delivered_note(
-        pk_hash,
-        &note_secret,
-        amount_input(amount)?,
-        token_input(token_id)?,
-    )
-    .map_err(invalid_note)?;
-    let object = js_sys::Object::new();
-    set(&object, "ownerHash", &fr_to_dec(&note.owner_hash));
-    set(&object, "noteId", &fr_to_dec(&note.note_id));
-    Ok(object.into())
+    erasing_stack(|| {
+        let pk_hash = field_input(pk_hash, "pkHash")?;
+        let note_secret = key_bytes(&note_secret, "noteSecret")?;
+        let note = delivered_note(
+            pk_hash,
+            &note_secret,
+            amount_input(amount)?,
+            token_input(token_id)?,
+        )
+        .map_err(invalid_note)?;
+        Ok(note_value(&note))
+    })
 }

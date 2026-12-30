@@ -22,6 +22,8 @@ pub mod phase_bench;
 ))]
 pub(crate) mod simd_self_test;
 
+use zeroize::{Zeroize, Zeroizing};
+
 use std::{
     io::{Read, Seek, SeekFrom},
     sync::Arc,
@@ -29,12 +31,13 @@ use std::{
 
 use std::marker::PhantomData;
 
+#[cfg(feature = "bn254")]
 use ark_bn254::{Bn254, Fr};
 use ark_ec::{
     AffineRepr, CurveConfig, CurveGroup, PrimeGroup,
-    short_weierstrass::{Affine, Projective, SWCurveConfig},
+    short_weierstrass::{Affine, Projective},
 };
-use ark_ff::{BigInt, BigInteger, One, PrimeField, UniformRand, Zero};
+use ark_ff::{BigInt, One, PrimeField, UniformRand, Zero};
 use ark_groth16::{Groth16, Proof, VerifyingKey, prepare_verifying_key};
 use ark_poly::EvaluationDomain;
 use curvy_witness::{Limits, WitnessError, sage::FieldSageGraph};
@@ -44,33 +47,42 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 use crate::{
-    CircomCurve, ProofBundle, ProverMode, SPARROW_PROFILE, msm::WindowBuckets,
+    CircomCurve, ProofBundle, ProverMode, SPARROW_PROFILE, ZkeyError,
+    msm::WindowBuckets,
     proof_to_snarkjs_json, publics_to_json,
+    qap::WipeOnDrop,
+    zkey_format::{
+        COEFFICIENT_BYTES, FILE_HEADER_BYTES, GrothHeader, SECTION_HEADER_BYTES, SECTIONS, Walk,
+        check_groth_header_length, check_protocol, u64_at, valid_point,
+    },
 };
 
+#[cfg(all(feature = "bn254", feature = "bench"))]
 /// BN254's persistent G1 and G2 query buckets (see [`CircomCurve`]).
 #[cfg(any(feature = "bench", test))]
 type G1Windows = <Bn254 as CircomCurve>::SparrowG1;
+#[cfg(all(feature = "bn254", feature = "bench"))]
 #[cfg(any(feature = "bench", test))]
 type G2Windows = <Bn254 as CircomCurve>::SparrowG2;
+
+/// Witness-derived scalars shared by the sections that use them, wiped when the
+/// last owner drops.
+type Secret<F> = Arc<WipeOnDrop<F>>;
 
 /// A query's scalar field.
 type Scalar<W> = <<W as WindowBuckets>::Curve as CurveConfig>::ScalarField;
 
-const FILE_HEADER_BYTES: usize = 12;
-const SECTION_HEADER_BYTES: usize = 12;
-const COEFFICIENT_BYTES: usize = 44;
+#[cfg(all(feature = "bn254", feature = "bench"))]
 /// BN254 point widths.
 #[cfg(any(feature = "bench", test))]
 const G1_BYTES: usize = Bn254::G1_BYTES;
+#[cfg(all(feature = "bn254", feature = "bench"))]
 #[cfg(any(feature = "bench", test))]
 const G2_BYTES: usize = Bn254::G2_BYTES;
-const ZKEY_SECTIONS: u32 = 10;
 const MAX_PUBLIC_INPUTS: usize = 65_536;
 // A hard resource ceiling also applies to the low-level externally authenticated
 // builder: two initial QAP arrays total at most 256 MiB, not 128 GiB.
 const MAX_DOMAIN_SIZE: usize = 1 << 22;
-const MAX_CONTRIBUTIONS_BYTES: u64 = 16 * 1024 * 1024;
 
 #[derive(Debug, Error)]
 pub enum StreamingError {
@@ -88,8 +100,20 @@ pub enum StreamingError {
         expected: String,
         actual: String,
     },
-    #[error("invalid zkey for SPARROW: {0}")]
-    InvalidZkey(String),
+    #[error("invalid zkey: {0}")]
+    InvalidZkey(#[from] ZkeyError),
+    #[error("invalid zkey chunk manifest: {0}")]
+    InvalidManifest(&'static str),
+    #[error("invalid streaming configuration: {0}")]
+    InvalidConfig(&'static str),
+    /// The framing methods were called in the wrong order or with the wrong
+    /// sizes.
+    #[error("invalid streaming state: {0}")]
+    InvalidState(&'static str),
+    #[error("witness assignment length mismatch: expected {expected}, got {actual}")]
+    AssignmentLength { expected: usize, actual: usize },
+    #[error("witness assignment must start with the constant one signal")]
+    AssignmentConstant,
     #[error("zkey stream ended early")]
     UnexpectedEof,
     #[error("zkey I/O failed: {0}")]
@@ -98,8 +122,12 @@ pub enum StreamingError {
     Witness(#[from] WitnessError),
     #[error("Groth16 verification failed: {0}")]
     Verification(String),
-    #[error("generated Groth16 proof did not verify")]
+    #[error(
+        "generated Groth16 proof did not verify: the inputs probably do not satisfy the circuit"
+    )]
     SelfVerificationFailed,
+    #[error("generated Groth16 proof has a point outside the prime-order subgroup")]
+    ProofNotInSubgroup,
 }
 
 impl From<crate::artifacts::manifest::ArtifactError> for StreamingError {
@@ -123,7 +151,8 @@ impl From<crate::artifacts::manifest::ArtifactError> for StreamingError {
                 expected,
                 actual,
             },
-            A::InvalidZkey(message) => Self::InvalidZkey(message),
+            A::InvalidZkey(error) => error.into(),
+            A::InvalidManifest(message) => Self::InvalidManifest(message),
             A::UnexpectedEof => Self::UnexpectedEof,
             A::Io(error) => Self::Io(error),
         }
@@ -164,7 +193,7 @@ impl StreamingAuthenticator {
         self.bytes = self
             .bytes
             .checked_add(bytes.len() as u64)
-            .ok_or_else(|| StreamingError::InvalidZkey("artifact byte count overflow".into()))?;
+            .ok_or(StreamingError::InvalidState("artifact byte count overflow"))?;
         self.hasher.update(bytes);
         Ok(())
     }
@@ -221,22 +250,22 @@ impl StreamingConfig {
 
     fn validate(self) -> Result<Self, StreamingError> {
         if !self.uses_adaptive_window() && !(4..=16).contains(&self.window_bits) {
-            return invalid("MSM window bits must be 0 (adaptive) or in 4..=16");
+            return Err(StreamingError::InvalidConfig(
+                "MSM window bits must be 0 (adaptive) or in 4..=16",
+            ));
         }
         if !(1..=1_048_576).contains(&self.msm_chunk_points) {
-            return invalid("MSM chunk points must be in 1..=1048576");
+            return Err(StreamingError::InvalidConfig(
+                "MSM chunk points must be in 1..=1048576",
+            ));
         }
         if !(FILE_HEADER_BYTES..=8 * 1024 * 1024).contains(&self.io_chunk_bytes) {
-            return invalid("I/O chunk bytes must be in 12..=8388608");
+            return Err(StreamingError::InvalidConfig(
+                "I/O chunk bytes must be in 12..=8388608",
+            ));
         }
         Ok(self)
     }
-}
-
-/// The Groth16 header section's size: `n8q`, `q`, `n8r`, `r`, three
-/// dimensions and the six anchor points.
-fn groth_header_bytes<E: CircomCurve>() -> usize {
-    4 + E::FQ_BYTES + 4 + 32 + 12 + 3 * E::G1_BYTES + 3 * E::G2_BYTES
 }
 
 /// SPARROW streaming prover over the pairing `E` whose large proving key is
@@ -251,6 +280,7 @@ pub struct StreamingGroth16Prover<E: CircomCurve> {
     curve: PhantomData<fn() -> E>,
 }
 
+#[cfg(feature = "bn254")]
 /// SPARROW streaming BN254 prover.
 #[deprecated(
     note = "BN254 is removed in a future release; use `curvy_prover::bls12_381::StreamingProver`"
@@ -397,19 +427,19 @@ impl<E: CircomCurve> StreamingGroth16Prover<E> {
 /// [`StreamingProofBuilder`] is the BN254 builder; with `bls12-381`,
 /// [`crate::bls12_381::StreamingProofBuilder`] is the BLS12-381 one.
 pub struct StreamingGroth16ProofBuilder<E: CircomCurve> {
-    assignment: Option<Arc<[E::ScalarField]>>,
+    assignment: Option<Secret<E::ScalarField>>,
     public_inputs: Option<Vec<E::ScalarField>>,
     expected_sha256: String,
     config: StreamingConfig,
-    max_domain_size: usize,
     hasher: Option<Sha256>,
-    began: bool,
-    seen_sections: [bool; (ZKEY_SECTIONS + 1) as usize],
-    section_count: u32,
+    walk: Walk,
+    /// The file length, where the zkey was authenticated as a whole.
+    authenticated_length: Option<u64>,
+    seen_sections: [bool; (SECTIONS + 1) as usize],
     active: Option<ActiveSection<E>>,
     header: Option<GrothHeader<E>>,
     ic: Option<Vec<Affine<E::G1Config>>>,
-    h: Option<Arc<[E::ScalarField]>>,
+    h: Option<Secret<E::ScalarField>>,
     num_constraints: Option<usize>,
     a_msm: Option<Projective<E::G1Config>>,
     b1_msm: Option<Projective<E::G1Config>>,
@@ -418,6 +448,7 @@ pub struct StreamingGroth16ProofBuilder<E: CircomCurve> {
     h_msm: Option<Projective<E::G1Config>>,
 }
 
+#[cfg(feature = "bn254")]
 /// SPARROW's BN254 proof builder.
 #[deprecated(
     note = "BN254 is removed in a future release; use `curvy_prover::bls12_381::StreamingProofBuilder`"
@@ -448,9 +479,11 @@ impl<E: CircomCurve> StreamingGroth16ProofBuilder<E> {
         Self::new_with_hashing(assignment, expected_sha256, config, false)
     }
 
-    /// Further bound dimensions using a length obtained from authentication.
+    /// Bound the sections and dimensions by a length obtained from
+    /// authentication.
     pub(crate) fn with_authenticated_length(mut self, bytes: u64) -> Self {
-        self.max_domain_size = (bytes / E::G1_BYTES as u64).min(MAX_DOMAIN_SIZE as u64) as usize;
+        self.walk.set_length(bytes);
+        self.authenticated_length = Some(bytes);
         self
     }
 
@@ -460,19 +493,19 @@ impl<E: CircomCurve> StreamingGroth16ProofBuilder<E> {
         config: StreamingConfig,
         hash_zkey: bool,
     ) -> Result<Self, StreamingError> {
+        let assignment = WipeOnDrop(assignment);
         if assignment.first() != Some(&E::ScalarField::one()) {
-            return invalid("witness assignment must begin with constant one");
+            return Err(StreamingError::AssignmentConstant);
         }
         Ok(Self {
-            assignment: Some(assignment.into()),
+            assignment: Some(Arc::new(assignment)),
             public_inputs: None,
             expected_sha256: normalize_hash(expected_sha256)?,
             config: config.validate()?,
-            max_domain_size: MAX_DOMAIN_SIZE,
             hasher: hash_zkey.then(Sha256::new),
-            began: false,
-            seen_sections: [false; (ZKEY_SECTIONS + 1) as usize],
-            section_count: 0,
+            walk: Walk::new(None),
+            authenticated_length: None,
+            seen_sections: [false; (SECTIONS + 1) as usize],
             active: None,
             header: None,
             ic: None,
@@ -487,31 +520,28 @@ impl<E: CircomCurve> StreamingGroth16ProofBuilder<E> {
     }
 
     pub fn begin_zkey(&mut self, header: &[u8]) -> Result<(), StreamingError> {
-        if self.began || self.active.is_some() || header.len() != FILE_HEADER_BYTES {
-            return invalid("invalid or duplicate zkey file header");
+        if self.walk.position() != 0 || header.len() != FILE_HEADER_BYTES {
+            return Err(StreamingError::InvalidState(
+                "invalid or duplicate zkey file header",
+            ));
         }
-        if &header[..4] != b"zkey"
-            || le_u32(&header[4..8])? != 1
-            || le_u32(&header[8..12])? != ZKEY_SECTIONS
-        {
-            return invalid("unsupported zkey file header");
-        }
+        self.walk.file_header(header)?;
         if let Some(hasher) = &mut self.hasher {
             hasher.update(header);
         }
-        self.began = true;
         Ok(())
     }
 
     pub fn begin_section(&mut self, section_header: &[u8]) -> Result<(), StreamingError> {
-        if !self.began || self.active.is_some() || section_header.len() != SECTION_HEADER_BYTES {
-            return invalid("section began in an invalid stream state");
+        let header: &[u8; SECTION_HEADER_BYTES] = section_header
+            .try_into()
+            .map_err(|_| StreamingError::InvalidState("invalid section header width"))?;
+        if self.walk.position() == 0 || self.active.is_some() || self.walk.is_complete() {
+            return Err(StreamingError::InvalidState(
+                "section began in an invalid stream state",
+            ));
         }
-        let id = le_u32(&section_header[..4])?;
-        let length = le_u64(&section_header[4..])?;
-        if id == 0 || id > ZKEY_SECTIONS || self.seen_sections[id as usize] {
-            return invalid(format!("invalid or duplicate zkey section {id}"));
-        }
+        let (id, length) = self.walk.section(header)?;
         let processor = self.processor_for(id, length)?;
         if let Some(hasher) = &mut self.hasher {
             hasher.update(section_header);
@@ -529,17 +559,14 @@ impl<E: CircomCurve> StreamingGroth16ProofBuilder<E> {
         let active = self
             .active
             .as_mut()
-            .ok_or_else(|| StreamingError::InvalidZkey("no active zkey section".into()))?;
+            .ok_or(StreamingError::InvalidState("no active zkey section"))?;
         let next = active
             .received
             .checked_add(bytes.len() as u64)
-            .ok_or_else(|| StreamingError::InvalidZkey("section byte count overflow".into()))?;
-        if next > active.length {
-            return invalid(format!(
-                "zkey section {} exceeded its declared size",
-                active.id
-            ));
-        }
+            .filter(|next| *next <= active.length)
+            .ok_or(StreamingError::InvalidState(
+                "zkey section exceeded its declared size",
+            ))?;
         active.processor.push(bytes)?;
         active.received = next;
         if let Some(hasher) = &mut self.hasher {
@@ -552,30 +579,30 @@ impl<E: CircomCurve> StreamingGroth16ProofBuilder<E> {
         let active = self
             .active
             .take()
-            .ok_or_else(|| StreamingError::InvalidZkey("no active zkey section".into()))?;
+            .ok_or(StreamingError::InvalidState("no active zkey section"))?;
         if active.received != active.length {
             self.active = Some(active);
-            return invalid("zkey section ended before its declared size");
+            return Err(StreamingError::InvalidState(
+                "zkey section ended before its declared size",
+            ));
         }
 
         match (active.id, active.processor) {
-            (1, SectionProcessor::Small(bytes)) => {
-                if bytes.len() != 4 || le_u32(&bytes)? != 1 {
-                    return invalid("zkey is not a Groth16 proving key");
-                }
-            }
+            (1, SectionProcessor::Small(bytes)) => check_protocol(&bytes)?,
             (2, SectionProcessor::Small(bytes)) => {
                 let header = GrothHeader::<E>::parse(&bytes)?;
-                if header.domain_size > self.max_domain_size {
-                    return invalid("Groth16 domain exceeds authenticated zkey length");
+                if let Some(length) = self.authenticated_length {
+                    header.check_fits(length)?;
+                }
+                if header.domain_size > MAX_DOMAIN_SIZE {
+                    return Err(ZkeyError::Limit("SPARROW domain size").into());
                 }
                 let assignment = self.assignment()?;
                 if header.n_vars != assignment.len() {
-                    return invalid(format!(
-                        "witness assignment length mismatch: expected {}, got {}",
-                        header.n_vars,
-                        assignment.len()
-                    ));
+                    return Err(StreamingError::AssignmentLength {
+                        expected: header.n_vars,
+                        actual: assignment.len(),
+                    });
                 }
                 let public_end = header.n_public + 1;
                 let public_inputs = assignment[1..public_end].to_vec();
@@ -583,25 +610,18 @@ impl<E: CircomCurve> StreamingGroth16ProofBuilder<E> {
                 self.header = Some(header);
             }
             (3, SectionProcessor::Small(bytes)) => {
-                let header = self.header()?;
-                if !bytes.len().is_multiple_of(E::G1_BYTES) {
-                    return invalid("verification-key IC section size mismatch");
-                }
                 let points = bytes
                     .chunks_exact(E::G1_BYTES)
-                    .map(decode_g1::<E>)
+                    .map(|bytes| decode_g1::<E>(bytes, 3))
                     .collect::<Result<Vec<_>, _>>()?;
-                if points.iter().any(|point| !valid_point(point)) {
-                    return invalid("invalid verification-key IC point");
-                }
-                if points.len() != header.n_public + 1 {
-                    return invalid("verification-key IC count mismatch");
+                if !points.iter().all(valid_point) {
+                    return Err(ZkeyError::InvalidPoint { section: 3 }.into());
                 }
                 self.ic = Some(points);
             }
             (4, SectionProcessor::Coefficients(coefficients)) => {
                 let (h, num_constraints) = coefficients.finish()?;
-                self.h = Some(h.into());
+                self.h = Some(Arc::new(WipeOnDrop(h)));
                 self.num_constraints = Some(num_constraints);
             }
             (5, SectionProcessor::G1(query)) => self.a_msm = Some(query.finish()?),
@@ -610,10 +630,9 @@ impl<E: CircomCurve> StreamingGroth16ProofBuilder<E> {
             (8, SectionProcessor::G1(query)) => self.l_msm = Some(query.finish()?),
             (9, SectionProcessor::G1(query)) => self.h_msm = Some(query.finish()?),
             (10, SectionProcessor::Ignore) => {}
-            _ => return invalid("zkey section processor mismatch"),
+            _ => return Err(StreamingError::InvalidState("section processor mismatch")),
         }
         self.seen_sections[active.id as usize] = true;
-        self.section_count += 1;
         if (4..=8).all(|id| self.seen_sections[id]) {
             self.assignment = None;
         }
@@ -624,9 +643,10 @@ impl<E: CircomCurve> StreamingGroth16ProofBuilder<E> {
     }
 
     pub fn finish(self) -> Result<ProofBundle, StreamingError> {
-        if self.active.is_some() || !self.began || self.section_count != ZKEY_SECTIONS {
-            return invalid("incomplete zkey stream");
+        if self.active.is_some() || !self.walk.is_complete() {
+            return Err(StreamingError::InvalidState("incomplete zkey stream"));
         }
+        self.walk.finish()?;
         if let Some(hasher) = self.hasher {
             let actual = hex_digest(hasher.finalize());
             if actual != self.expected_sha256 {
@@ -639,10 +659,10 @@ impl<E: CircomCurve> StreamingGroth16ProofBuilder<E> {
 
         let header = self
             .header
-            .ok_or_else(|| StreamingError::InvalidZkey("missing Groth16 header".into()))?;
+            .ok_or(StreamingError::InvalidState("missing Groth16 header"))?;
         let ic = self
             .ic
-            .ok_or_else(|| StreamingError::InvalidZkey("missing IC query".into()))?;
+            .ok_or(StreamingError::InvalidState("missing IC query"))?;
         let vk = VerifyingKey::<E> {
             alpha_g1: header.alpha_g1,
             beta_g2: header.beta_g2,
@@ -652,45 +672,48 @@ impl<E: CircomCurve> StreamingGroth16ProofBuilder<E> {
         };
 
         let mut rng = ark_std::rand::rngs::OsRng;
-        let r = E::ScalarField::rand(&mut rng);
-        let s = E::ScalarField::rand(&mut rng);
+        let r = Zeroizing::new(E::ScalarField::rand(&mut rng));
+        let s = Zeroizing::new(E::ScalarField::rand(&mut rng));
         let mut g_a = self
             .a_msm
-            .ok_or_else(|| StreamingError::InvalidZkey("missing A query".into()))?;
+            .ok_or(StreamingError::InvalidState("missing A query"))?;
         g_a += header.alpha_g1;
         g_a += header.delta_g1.mul_bigint(r.into_bigint());
 
         let mut g1_b = self
             .b1_msm
-            .ok_or_else(|| StreamingError::InvalidZkey("missing B1 query".into()))?;
+            .ok_or(StreamingError::InvalidState("missing B1 query"))?;
         g1_b += header.beta_g1;
         g1_b += header.delta_g1.mul_bigint(s.into_bigint());
 
         let mut g2_b = self
             .b2_msm
-            .ok_or_else(|| StreamingError::InvalidZkey("missing B2 query".into()))?;
+            .ok_or(StreamingError::InvalidState("missing B2 query"))?;
         g2_b += header.beta_g2;
         g2_b += header.delta_g2.mul_bigint(s.into_bigint());
 
         let mut c = g_a.mul_bigint(s.into_bigint());
         c += g1_b.mul_bigint(r.into_bigint());
-        c -= header.delta_g1.mul_bigint((r * s).into_bigint());
+        c -= header.delta_g1.mul_bigint((*r * *s).into_bigint());
         c += self
             .l_msm
-            .ok_or_else(|| StreamingError::InvalidZkey("missing L query".into()))?;
+            .ok_or(StreamingError::InvalidState("missing L query"))?;
         c += self
             .h_msm
-            .ok_or_else(|| StreamingError::InvalidZkey("missing H query".into()))?;
+            .ok_or(StreamingError::InvalidState("missing H query"))?;
 
         let proof = Proof::<E> {
             a: g_a.into_affine(),
             b: g2_b.into_affine(),
             c: c.into_affine(),
         };
+        if !crate::in_subgroup::<E>(&proof) {
+            return Err(StreamingError::ProofNotInSubgroup);
+        }
         let public_inputs = self
             .public_inputs
             .as_deref()
-            .ok_or_else(|| StreamingError::InvalidZkey("missing public inputs".into()))?;
+            .ok_or(StreamingError::InvalidState("missing public inputs"))?;
         let verified =
             Groth16::<E>::verify_proof(&prepare_verifying_key(&vk), &proof, public_inputs)
                 .map_err(|error| StreamingError::Verification(error.to_string()))?;
@@ -701,93 +724,92 @@ impl<E: CircomCurve> StreamingGroth16ProofBuilder<E> {
         Ok(ProofBundle {
             proof_json: proof_to_snarkjs_json(&proof),
             public_signals_json: publics_to_json(public_inputs),
+            verifying_key_digest: crate::hex(&crate::verifying_key_digest::<E>(&vk)),
         })
     }
 
-    fn header(&self) -> Result<&GrothHeader<E>, StreamingError> {
+    fn header(&self, section: u32) -> Result<&GrothHeader<E>, StreamingError> {
         self.header.as_ref().ok_or_else(|| {
-            StreamingError::InvalidZkey("Groth16 header must precede section".into())
+            ZkeyError::SectionOrder {
+                section,
+                requires: 2,
+            }
+            .into()
         })
     }
 
-    fn assignment(&self) -> Result<&Arc<[E::ScalarField]>, StreamingError> {
-        self.assignment.as_ref().ok_or_else(|| {
-            StreamingError::InvalidZkey("assignment was released before dependent query".into())
-        })
+    fn assignment(&self) -> Result<&Secret<E::ScalarField>, StreamingError> {
+        self.assignment.as_ref().ok_or(StreamingError::InvalidState(
+            "assignment was released before dependent query",
+        ))
     }
 
     fn processor_for(&self, id: u32, length: u64) -> Result<SectionProcessor<E>, StreamingError> {
         match id {
-            1 => small(length, 4),
-            2 => small(length, groth_header_bytes::<E>()),
-            3 => {
-                let header = self.header()?;
-                if header.n_public > MAX_PUBLIC_INPUTS {
-                    return invalid("zkey public input count exceeds SPARROW limit");
+            1 => {
+                if length != 4 {
+                    return Err(ZkeyError::SectionSize {
+                        section: 1,
+                        expected: 4,
+                        actual: length,
+                    }
+                    .into());
                 }
-                small(length, (header.n_public + 1) * E::G1_BYTES)
+                Ok(SectionProcessor::Small(Vec::with_capacity(4)))
             }
-            4 => {
-                let header = self.header()?.clone();
-                if length < 4 || !(length - 4).is_multiple_of(COEFFICIENT_BYTES as u64) {
-                    return invalid("invalid coefficient section size");
-                }
-                Ok(SectionProcessor::Coefficients(Box::new(
-                    CoefficientAccumulator::new(
-                        header,
+            2 => {
+                check_groth_header_length::<E>(length)?;
+                Ok(SectionProcessor::Small(Vec::with_capacity(length as usize)))
+            }
+            10 => Ok(SectionProcessor::Ignore),
+            _ => {
+                let header = self.header(id)?;
+                header.check_section(id, length)?;
+                match id {
+                    3 => {
+                        if header.n_public > MAX_PUBLIC_INPUTS {
+                            return Err(ZkeyError::Limit("SPARROW public input").into());
+                        }
+                        Ok(SectionProcessor::Small(Vec::with_capacity(length as usize)))
+                    }
+                    4 => Ok(SectionProcessor::Coefficients(Box::new(
+                        CoefficientAccumulator::new(
+                            header.clone(),
+                            Arc::clone(self.assignment()?),
+                            length,
+                            self.config.msm_chunk_points,
+                        )?,
+                    ))),
+                    5 | 6 => query_g1::<E>(
+                        id,
                         Arc::clone(self.assignment()?),
-                        self.config.msm_chunk_points,
-                    )?,
-                )))
-            }
-            5 | 6 => {
-                let header = self.header()?;
-                query_g1::<E>(
-                    length,
-                    Arc::clone(self.assignment()?),
-                    0,
-                    header.n_vars,
-                    self.config,
-                )
-            }
-            7 => {
-                let header = self.header()?;
-                query_g2::<E>(
-                    length,
-                    Arc::clone(self.assignment()?),
-                    0,
-                    header.n_vars,
-                    self.config,
-                )
-            }
-            8 => {
-                let header = self.header()?;
-                let offset = header.n_public + 1;
-                let count = header.n_vars.checked_sub(offset).ok_or_else(|| {
-                    StreamingError::InvalidZkey("invalid L query dimensions".into())
-                })?;
-                query_g1::<E>(
-                    length,
-                    Arc::clone(self.assignment()?),
-                    offset,
-                    count,
-                    self.config,
-                )
-            }
-            9 => {
-                let header = self.header()?;
-                let h = self.h.as_ref().ok_or_else(|| {
-                    StreamingError::InvalidZkey("coefficient section must precede H query".into())
-                })?;
-                query_g1::<E>(length, Arc::clone(h), 0, header.domain_size, self.config)
-            }
-            10 => {
-                if length > MAX_CONTRIBUTIONS_BYTES {
-                    return invalid("contribution section exceeds SPARROW limit");
+                        0,
+                        header.n_vars,
+                        self.config,
+                    ),
+                    7 => query_g2::<E>(
+                        id,
+                        Arc::clone(self.assignment()?),
+                        0,
+                        header.n_vars,
+                        self.config,
+                    ),
+                    8 => query_g1::<E>(
+                        id,
+                        Arc::clone(self.assignment()?),
+                        header.n_public + 1,
+                        header.n_vars - header.n_public - 1,
+                        self.config,
+                    ),
+                    _ => {
+                        let h = self.h.as_ref().ok_or(ZkeyError::SectionOrder {
+                            section: 9,
+                            requires: 4,
+                        })?;
+                        query_g1::<E>(id, Arc::clone(h), 0, header.domain_size, self.config)
+                    }
                 }
-                Ok(SectionProcessor::Ignore)
             }
-            _ => invalid("unsupported zkey section"),
         }
     }
 }
@@ -822,172 +844,73 @@ impl<E: CircomCurve> SectionProcessor<E> {
     }
 }
 
-fn small<E: CircomCurve>(
-    length: u64,
-    expected: usize,
-) -> Result<SectionProcessor<E>, StreamingError> {
-    if length != expected as u64 {
-        return invalid(format!(
-            "section size mismatch: expected {expected}, got {length}"
-        ));
-    }
-    Ok(SectionProcessor::Small(Vec::with_capacity(expected)))
-}
-
 fn query_g1<E: CircomCurve>(
-    length: u64,
-    scalars: Arc<[E::ScalarField]>,
+    section: u32,
+    scalars: Secret<E::ScalarField>,
     scalar_offset: usize,
     count: usize,
     config: StreamingConfig,
 ) -> Result<SectionProcessor<E>, StreamingError> {
-    expected_query_size(length, count, E::G1_BYTES)?;
     Ok(SectionProcessor::G1(Box::new(QueryAccumulator::new(
+        section,
         scalars,
         scalar_offset,
         count,
         E::G1_BYTES,
         decode_g1::<E>,
-        valid_point,
         config,
     )?)))
 }
 
 fn query_g2<E: CircomCurve>(
-    length: u64,
-    scalars: Arc<[E::ScalarField]>,
+    section: u32,
+    scalars: Secret<E::ScalarField>,
     scalar_offset: usize,
     count: usize,
     config: StreamingConfig,
 ) -> Result<SectionProcessor<E>, StreamingError> {
-    expected_query_size(length, count, E::G2_BYTES)?;
     Ok(SectionProcessor::G2(Box::new(QueryAccumulator::new(
+        section,
         scalars,
         scalar_offset,
         count,
         E::G2_BYTES,
         decode_g2::<E>,
-        valid_point,
         config,
     )?)))
 }
 
-fn expected_query_size(length: u64, count: usize, width: usize) -> Result<(), StreamingError> {
-    let expected = count
-        .checked_mul(width)
-        .ok_or_else(|| StreamingError::InvalidZkey("query size overflow".into()))?;
-    if length != expected as u64 {
-        return invalid(format!(
-            "query size mismatch: expected {expected}, got {length}"
-        ));
-    }
-    Ok(())
-}
-
-struct GrothHeader<E: CircomCurve> {
-    n_vars: usize,
-    n_public: usize,
-    domain_size: usize,
-    alpha_g1: Affine<E::G1Config>,
-    beta_g1: Affine<E::G1Config>,
-    beta_g2: Affine<E::G2Config>,
-    gamma_g2: Affine<E::G2Config>,
-    delta_g1: Affine<E::G1Config>,
-    delta_g2: Affine<E::G2Config>,
-}
-
-impl<E: CircomCurve> Clone for GrothHeader<E> {
-    fn clone(&self) -> Self {
-        Self { ..*self }
-    }
-}
-
-impl<E: CircomCurve> GrothHeader<E> {
-    /// Parse the header, which must name `E`'s base field `q` (`n8q` bytes)
-    /// and scalar field `r` (32 bytes).
-    fn parse(bytes: &[u8]) -> Result<Self, StreamingError> {
-        let q = E::FQ_BYTES;
-        if bytes.len() != groth_header_bytes::<E>()
-            || le_u32(&bytes[..4])? as usize != q
-            || bytes[4..4 + q] != E::BaseField::MODULUS.to_bytes_le()[..]
-            || le_u32(&bytes[4 + q..8 + q])? != 32
-            || bytes[8 + q..40 + q] != E::ScalarField::MODULUS.to_bytes_le()[..]
-        {
-            return invalid("invalid Groth16 header for this curve");
-        }
-        let n_vars = le_u32(&bytes[40 + q..44 + q])? as usize;
-        let n_public = le_u32(&bytes[44 + q..48 + q])? as usize;
-        let domain_size = le_u32(&bytes[48 + q..52 + q])? as usize;
-        if n_vars <= n_public
-            || domain_size == 0
-            || domain_size > MAX_DOMAIN_SIZE
-            || !domain_size.is_power_of_two()
-        {
-            return invalid("invalid Groth16 dimensions");
-        }
-        let mut offset = 52 + q;
-        let alpha_g1 = take_g1::<E>(bytes, &mut offset)?;
-        let beta_g1 = take_g1::<E>(bytes, &mut offset)?;
-        let beta_g2 = take_g2::<E>(bytes, &mut offset)?;
-        let gamma_g2 = take_g2::<E>(bytes, &mut offset)?;
-        let delta_g1 = take_g1::<E>(bytes, &mut offset)?;
-        let delta_g2 = take_g2::<E>(bytes, &mut offset)?;
-        if offset != bytes.len()
-            || alpha_g1.is_zero()
-            || beta_g1.is_zero()
-            || beta_g2.is_zero()
-            || gamma_g2.is_zero()
-            || delta_g1.is_zero()
-            || delta_g2.is_zero()
-            || !valid_point(&alpha_g1)
-            || !valid_point(&beta_g1)
-            || !valid_point(&beta_g2)
-            || !valid_point(&gamma_g2)
-            || !valid_point(&delta_g1)
-            || !valid_point(&delta_g2)
-        {
-            return invalid("invalid Groth16 verification-key anchor");
-        }
-        Ok(Self {
-            n_vars,
-            n_public,
-            domain_size,
-            alpha_g1,
-            beta_g1,
-            beta_g2,
-            gamma_g2,
-            delta_g1,
-            delta_g2,
-        })
-    }
-}
-
 struct CoefficientAccumulator<E: CircomCurve> {
     header: GrothHeader<E>,
-    assignment: Arc<[E::ScalarField]>,
-    a: Vec<E::ScalarField>,
-    b: Vec<E::ScalarField>,
+    assignment: Secret<E::ScalarField>,
+    a: WipeOnDrop<E::ScalarField>,
+    b: WipeOnDrop<E::ScalarField>,
     carry: Vec<u8>,
     batch: Vec<u8>,
     batch_records: usize,
+    section_size: u64,
     declared: Option<usize>,
     seen: usize,
     max_constraint: Option<u32>,
+    /// One batch of decoded terms, reused between batches.
+    #[cfg(feature = "parallel")]
+    terms: WipeOnDrop<CoefficientTerm<E::ScalarField>>,
 }
 
 impl<E: CircomCurve> CoefficientAccumulator<E> {
     fn new(
         header: GrothHeader<E>,
-        assignment: Arc<[E::ScalarField]>,
+        assignment: Secret<E::ScalarField>,
+        section_size: u64,
         batch_records: usize,
     ) -> Result<Self, StreamingError> {
-        let mut a = Vec::new();
+        let mut a = WipeOnDrop(Vec::new());
         a.try_reserve_exact(header.domain_size)
-            .map_err(|_| StreamingError::InvalidZkey("cannot allocate QAP A domain".into()))?;
+            .map_err(|_| ZkeyError::Allocation)?;
         a.resize(header.domain_size, E::ScalarField::zero());
-        let mut b = Vec::new();
+        let mut b = WipeOnDrop(Vec::new());
         b.try_reserve_exact(header.domain_size)
-            .map_err(|_| StreamingError::InvalidZkey("cannot allocate QAP B domain".into()))?;
+            .map_err(|_| ZkeyError::Allocation)?;
         b.resize(header.domain_size, E::ScalarField::zero());
         Ok(Self {
             header,
@@ -997,9 +920,12 @@ impl<E: CircomCurve> CoefficientAccumulator<E> {
             carry: Vec::with_capacity(COEFFICIENT_BYTES),
             batch: Vec::with_capacity(batch_records * COEFFICIENT_BYTES),
             batch_records,
+            section_size,
             declared: None,
             seen: 0,
             max_constraint: None,
+            #[cfg(feature = "parallel")]
+            terms: WipeOnDrop(Vec::new()),
         })
     }
 
@@ -1010,7 +936,17 @@ impl<E: CircomCurve> CoefficientAccumulator<E> {
             self.carry.extend_from_slice(&bytes[..take]);
             bytes = &bytes[take..];
             if self.carry.len() == 4 {
-                self.declared = Some(le_u32(&self.carry)? as usize);
+                let count = le_u32(&self.carry)?;
+                let expected = 4 + u64::from(count) * COEFFICIENT_BYTES as u64;
+                if expected != self.section_size {
+                    return Err(ZkeyError::SectionSize {
+                        section: 4,
+                        expected,
+                        actual: self.section_size,
+                    }
+                    .into());
+                }
+                self.declared = Some(count as usize);
                 self.carry.clear();
             } else {
                 return Ok(());
@@ -1051,34 +987,42 @@ impl<E: CircomCurve> CoefficientAccumulator<E> {
         let header = &self.header;
         let assignment = &self.assignment;
         let decode = |record: &[u8]| decode_coefficient::<E>(record, header, assignment);
-        #[cfg(feature = "parallel")]
-        let terms = self
-            .batch
-            .par_chunks_exact(COEFFICIENT_BYTES)
-            .map(decode)
-            .collect::<Result<Vec<_>, _>>()?;
-        #[cfg(not(feature = "parallel"))]
-        let terms = self
-            .batch
-            .as_chunks::<COEFFICIENT_BYTES>()
-            .0
-            .iter()
-            .map(|record| decode(record))
-            .collect::<Result<Vec<_>, _>>()?;
-        for term in terms {
+        let records = self.batch.len() / COEFFICIENT_BYTES;
+        let (a, b) = (&mut self.a, &mut self.b);
+        let max_constraint = &mut self.max_constraint;
+        let mut add = |term: &CoefficientTerm<E::ScalarField>| {
             if term.matrix == 0 {
-                self.a[term.constraint] += term.value;
+                a[term.constraint] += term.value;
             } else {
-                self.b[term.constraint] += term.value;
+                b[term.constraint] += term.value;
             }
-            self.max_constraint = Some(
-                self.max_constraint
-                    .map_or(term.constraint as u32, |current| {
-                        current.max(term.constraint as u32)
-                    }),
-            );
-            self.seen += 1;
+            *max_constraint = (*max_constraint).max(Some(term.constraint as u32));
+        };
+        #[cfg(feature = "parallel")]
+        {
+            // Written in place: collecting would free unwiped buffers.
+            if self.terms.len() < records {
+                self.terms
+                    .try_reserve_exact(self.batch_records)
+                    .map_err(|_| ZkeyError::Allocation)?;
+                self.terms
+                    .resize(self.batch_records, CoefficientTerm::zero());
+            }
+            let terms = &mut self.terms[..records];
+            terms
+                .par_iter_mut()
+                .zip(self.batch.par_chunks_exact(COEFFICIENT_BYTES))
+                .try_for_each(|(term, record)| {
+                    *term = decode(record)?;
+                    Ok::<_, StreamingError>(())
+                })?;
+            terms.iter().for_each(&mut add);
         }
+        #[cfg(not(feature = "parallel"))]
+        for record in self.batch.as_chunks::<COEFFICIENT_BYTES>().0 {
+            add(&decode(record)?);
+        }
+        self.seen += records;
         self.batch.clear();
         Ok(())
     }
@@ -1086,23 +1030,14 @@ impl<E: CircomCurve> CoefficientAccumulator<E> {
     fn finish(mut self) -> Result<(Vec<E::ScalarField>, usize), StreamingError> {
         self.flush()?;
         if !self.carry.is_empty() || self.declared != Some(self.seen) {
-            return invalid("coefficient record count mismatch");
+            return Err(StreamingError::InvalidState(
+                "coefficient record count mismatch",
+            ));
         }
-        let num_constraints = self
-            .max_constraint
-            .ok_or_else(|| StreamingError::InvalidZkey("empty coefficient section".into()))?
-            .checked_sub(self.header.n_public as u32)
-            .ok_or_else(|| StreamingError::InvalidZkey("invalid constraint count".into()))?
-            as usize;
+        let num_constraints = self.header.num_constraints(self.max_constraint)?;
         let num_inputs = self.header.n_public + 1;
-        let used = num_constraints
-            .checked_add(num_inputs)
-            .ok_or_else(|| StreamingError::InvalidZkey("QAP domain overflow".into()))?;
-        let domain = E::QapDomain::new(used)
-            .ok_or_else(|| StreamingError::InvalidZkey("QAP domain is too large".into()))?;
-        if domain.size() != self.header.domain_size {
-            return invalid("zkey domain size does not match its constraints");
-        }
+        let domain =
+            E::QapDomain::new(num_constraints + num_inputs).ok_or(ZkeyError::DomainSize)?;
 
         self.a[num_constraints..].fill(E::ScalarField::zero());
         self.b[num_constraints..].fill(E::ScalarField::zero());
@@ -1113,10 +1048,29 @@ impl<E: CircomCurve> CoefficientAccumulator<E> {
     }
 }
 
+#[derive(Clone, Copy)]
 struct CoefficientTerm<F> {
     matrix: usize,
     constraint: usize,
     value: F,
+}
+
+#[cfg(feature = "parallel")]
+impl<F: PrimeField> CoefficientTerm<F> {
+    fn zero() -> Self {
+        Self {
+            matrix: 0,
+            constraint: 0,
+            value: F::zero(),
+        }
+    }
+}
+
+#[cfg(feature = "parallel")]
+impl<F: Zeroize> Zeroize for CoefficientTerm<F> {
+    fn zeroize(&mut self) {
+        self.value.zeroize();
+    }
 }
 
 fn decode_coefficient<E: CircomCurve>(
@@ -1128,10 +1082,9 @@ fn decode_coefficient<E: CircomCurve>(
     let constraint = le_u32(&record[4..8])? as usize;
     let signal = le_u32(&record[8..12])? as usize;
     if matrix > 1 || constraint >= header.domain_size || signal >= assignment.len() {
-        return invalid("coefficient record index is out of bounds");
+        return Err(ZkeyError::Coefficient.into());
     }
-    let value = crate::zkey::deserialize_scalar::<E, _>(&mut &record[12..44])
-        .map_err(|_| StreamingError::InvalidZkey("noncanonical coefficient".into()))?;
+    let value = crate::zkey::coefficient_value::<E, _>(&mut &record[12..44])?;
     Ok(CoefficientTerm {
         matrix,
         constraint,
@@ -1141,18 +1094,18 @@ fn decode_coefficient<E: CircomCurve>(
 
 fn circom_witness_map<E: CircomCurve>(
     domain: E::QapDomain,
-    mut a: Vec<E::ScalarField>,
-    mut b: Vec<E::ScalarField>,
+    mut a: WipeOnDrop<E::ScalarField>,
+    mut b: WipeOnDrop<E::ScalarField>,
     num_constraints: usize,
 ) -> Result<Vec<E::ScalarField>, StreamingError> {
-    let mut c = Vec::new();
+    let mut c = WipeOnDrop(Vec::new());
     crate::qap::finish_evaluations(domain, &mut a, &mut b, &mut c, num_constraints)
-        .map_err(|error| StreamingError::InvalidZkey(format!("invalid QAP domain: {error}")))?;
-    Ok(a)
+        .map_err(|_| ZkeyError::DomainSize)?;
+    Ok(a.into_inner())
 }
 
 /// A query point decoder (`decode_g1` or `decode_g2`).
-type DecodePoint<P> = fn(&[u8]) -> Result<Affine<P>, StreamingError>;
+type DecodePoint<P> = fn(&[u8], u32) -> Result<Affine<P>, StreamingError>;
 
 /// Bounded-memory signed-Pippenger scheduling over arkworks group types.
 ///
@@ -1165,16 +1118,36 @@ type DecodePoint<P> = fn(&[u8]) -> Result<Affine<P>, StreamingError>;
 /// applied in batch-affine form (see `crate::msm`), so every bucket is final
 /// before the next chunk starts. Bases are converted to the buckets'
 /// representation as they are decoded.
+/// `(base, scalar)` pairs awaiting accumulation. The scalars are witness values
+/// and are wiped.
+struct Pairs<B>(Vec<(B, BigInt<4>)>);
+
+impl<B> Pairs<B> {
+    /// Wipe the scalars and empty the buffer, keeping its allocation.
+    fn wipe(&mut self) {
+        for (_, scalar) in &mut self.0 {
+            scalar.zeroize();
+        }
+        self.0.clear();
+    }
+}
+
+impl<B> Drop for Pairs<B> {
+    fn drop(&mut self) {
+        self.wipe();
+    }
+}
+
 struct QueryAccumulator<W: WindowBuckets> {
-    scalars: Arc<[Scalar<W>]>,
+    section: u32,
+    scalars: Secret<Scalar<W>>,
     scalar_offset: usize,
     expected: usize,
     seen: usize,
     record_bytes: usize,
     decode: DecodePoint<W::Curve>,
-    validate: fn(&Affine<W::Curve>) -> bool,
     carry: Vec<u8>,
-    pairs: Vec<(W::Base, BigInt<4>)>,
+    pairs: Pairs<W::Base>,
     buckets: Vec<W>,
     window_bits: usize,
     chunk_points: usize,
@@ -1195,19 +1168,19 @@ const DECODE_TASK_RECORDS: usize = 256;
 
 impl<W: WindowBuckets> QueryAccumulator<W> {
     fn new(
-        scalars: Arc<[Scalar<W>]>,
+        section: u32,
+        scalars: Secret<Scalar<W>>,
         scalar_offset: usize,
         expected: usize,
         record_bytes: usize,
         decode: DecodePoint<W::Curve>,
-        validate: fn(&Affine<W::Curve>) -> bool,
         config: StreamingConfig,
     ) -> Result<Self, StreamingError> {
         let scalar_end = scalar_offset
             .checked_add(expected)
-            .ok_or_else(|| StreamingError::InvalidZkey("query scalar range overflow".into()))?;
+            .ok_or(ZkeyError::Dimensions)?;
         if scalar_end > scalars.len() {
-            return invalid("query scalar range exceeds assignment");
+            return Err(ZkeyError::Dimensions.into());
         }
         let window_bits = resolve_window_bits(config.window_bits, expected);
         // Enough windows that the top one absorbs the final carry of every
@@ -1216,22 +1189,20 @@ impl<W: WindowBuckets> QueryAccumulator<W> {
         let mut buckets = Vec::new();
         buckets
             .try_reserve_exact(windows)
-            .map_err(|_| StreamingError::InvalidZkey("cannot allocate MSM windows".into()))?;
+            .map_err(|_| ZkeyError::Allocation)?;
         for _ in 0..windows {
-            buckets.push(W::try_new(window_bits).ok_or_else(|| {
-                StreamingError::InvalidZkey("cannot allocate MSM buckets".into())
-            })?);
+            buckets.push(W::try_new(window_bits).ok_or(ZkeyError::Allocation)?);
         }
         Ok(Self {
+            section,
             scalars,
             scalar_offset,
             expected,
             seen: 0,
             record_bytes,
             decode,
-            validate,
             carry: Vec::with_capacity(record_bytes),
-            pairs: Vec::with_capacity(config.msm_chunk_points),
+            pairs: Pairs(Vec::with_capacity(config.msm_chunk_points)),
             buckets,
             window_bits,
             chunk_points: config.msm_chunk_points,
@@ -1269,7 +1240,7 @@ impl<W: WindowBuckets> QueryAccumulator<W> {
         while !bytes.is_empty() {
             let records = bytes.len() / self.record_bytes;
             #[cfg(feature = "parallel")]
-            let run = records.min(self.chunk_points - self.pairs.len());
+            let run = records.min(self.chunk_points - self.pairs.0.len());
             #[cfg(not(feature = "parallel"))]
             let run = records;
             let (head, tail) = bytes.split_at(run * self.record_bytes);
@@ -1293,24 +1264,29 @@ impl<W: WindowBuckets> QueryAccumulator<W> {
     fn process_run(&mut self, bytes: &[u8]) -> Result<(), StreamingError> {
         let count = bytes.len() / self.record_bytes;
         if count > self.expected - self.seen {
-            return invalid("query contains too many points");
+            return Err(StreamingError::InvalidState(
+                "query contains too many points",
+            ));
         }
         if self.first.is_none() {
-            self.first = Some((self.decode)(&bytes[..self.record_bytes])?);
+            self.first = Some((self.decode)(&bytes[..self.record_bytes], self.section)?);
         }
-        self.last = Some((self.decode)(&bytes[bytes.len() - self.record_bytes..])?);
+        self.last = Some((self.decode)(
+            &bytes[bytes.len() - self.record_bytes..],
+            self.section,
+        )?);
         let start = self.scalar_offset + self.seen;
         let scalars = &self.scalars[start..start + count];
-        let (decode, record_bytes) = (self.decode, self.record_bytes);
+        let (decode, record_bytes, section) = (self.decode, self.record_bytes, self.section);
         let parts = bytes
             .par_chunks(DECODE_TASK_RECORDS * record_bytes)
             .zip(scalars.par_chunks(DECODE_TASK_RECORDS))
             .map(|(records, scalars)| {
-                let mut pairs = Vec::with_capacity(scalars.len());
+                let mut pairs = Pairs(Vec::with_capacity(scalars.len()));
                 for (record, scalar) in records.chunks_exact(record_bytes).zip(scalars) {
-                    let point = decode(record)?;
+                    let point = decode(record, section)?;
                     if !point.is_zero() && !scalar.is_zero() {
-                        pairs.push((W::base(&point), scalar.into_bigint()));
+                        pairs.0.push((W::base(&point), scalar.into_bigint()));
                     }
                 }
                 Ok(pairs)
@@ -1318,9 +1294,9 @@ impl<W: WindowBuckets> QueryAccumulator<W> {
             .collect::<Result<Vec<_>, StreamingError>>()?;
         self.seen += count;
         for pairs in parts {
-            self.pairs.extend(pairs);
+            self.pairs.0.extend_from_slice(&pairs.0);
         }
-        if self.pairs.len() == self.chunk_points {
+        if self.pairs.0.len() == self.chunk_points {
             self.flush();
         }
         Ok(())
@@ -1328,9 +1304,11 @@ impl<W: WindowBuckets> QueryAccumulator<W> {
 
     fn process_record(&mut self, record: &[u8]) -> Result<(), StreamingError> {
         if self.seen >= self.expected {
-            return invalid("query contains too many points");
+            return Err(StreamingError::InvalidState(
+                "query contains too many points",
+            ));
         }
-        let point = (self.decode)(record)?;
+        let point = (self.decode)(record, self.section)?;
         if self.first.is_none() {
             self.first = Some(point);
         }
@@ -1338,8 +1316,8 @@ impl<W: WindowBuckets> QueryAccumulator<W> {
         let scalar = self.scalars[self.scalar_offset + self.seen];
         self.seen += 1;
         if !point.is_zero() && !scalar.is_zero() {
-            self.pairs.push((W::base(&point), scalar.into_bigint()));
-            if self.pairs.len() == self.chunk_points {
+            self.pairs.0.push((W::base(&point), scalar.into_bigint()));
+            if self.pairs.0.len() == self.chunk_points {
                 self.flush();
             }
         }
@@ -1347,27 +1325,24 @@ impl<W: WindowBuckets> QueryAccumulator<W> {
     }
 
     fn flush(&mut self) {
-        if self.pairs.is_empty() {
+        if self.pairs.0.is_empty() {
             return;
         }
-        accumulate_affine_windows(&mut self.buckets, &self.pairs, self.window_bits);
-        self.pairs.clear();
+        accumulate_affine_windows(&mut self.buckets, &self.pairs.0, self.window_bits);
+        self.pairs.wipe();
     }
 
     fn finish(mut self) -> Result<Projective<W::Curve>, StreamingError> {
         if !self.carry.is_empty() || self.seen != self.expected {
-            return invalid("query point count mismatch");
+            return Err(StreamingError::InvalidState("query point count mismatch"));
         }
-        if self
-            .first
-            .as_ref()
-            .is_some_and(|point| !(self.validate)(point))
-            || self
-                .last
-                .as_ref()
-                .is_some_and(|point| !(self.validate)(point))
+        if self.first.as_ref().is_some_and(|point| !valid_point(point))
+            || self.last.as_ref().is_some_and(|point| !valid_point(point))
         {
-            return invalid("invalid query endpoint");
+            return Err(ZkeyError::InvalidPoint {
+                section: self.section,
+            }
+            .into());
         }
         self.flush();
         Ok(crate::msm::reduce_affine_windows(
@@ -1380,7 +1355,7 @@ impl<W: WindowBuckets> QueryAccumulator<W> {
 /// Stream a zkey-encoded G1 query section through SPARROW's bucket
 /// accumulator, `push_bytes` at a time, exactly as `StreamingProofBuilder`
 /// does. Benchmark support only.
-#[cfg(feature = "bench")]
+#[cfg(all(feature = "bn254", feature = "bench"))]
 #[doc(hidden)]
 #[deprecated(note = "BN254 is removed in a future release")]
 pub fn bench_query_msm_g1(
@@ -1391,19 +1366,19 @@ pub fn bench_query_msm_g1(
 ) -> Result<ark_bn254::G1Projective, StreamingError> {
     let count = section.len() / G1_BYTES;
     let query = QueryAccumulator::<G1Windows>::new(
-        scalars,
+        5,
+        Arc::new(WipeOnDrop(scalars.to_vec())),
         0,
         count,
         G1_BYTES,
         decode_g1::<Bn254>,
-        valid_point,
         config.validate()?,
     )?;
     bench_stream_query(query, section, push_bytes)
 }
 
 /// G2 counterpart of [`bench_query_msm_g1`].
-#[cfg(feature = "bench")]
+#[cfg(all(feature = "bn254", feature = "bench"))]
 #[doc(hidden)]
 #[deprecated(note = "BN254 is removed in a future release")]
 pub fn bench_query_msm_g2(
@@ -1414,18 +1389,18 @@ pub fn bench_query_msm_g2(
 ) -> Result<ark_bn254::G2Projective, StreamingError> {
     let count = section.len() / G2_BYTES;
     let query = QueryAccumulator::<G2Windows>::new(
-        scalars,
+        7,
+        Arc::new(WipeOnDrop(scalars.to_vec())),
         0,
         count,
         G2_BYTES,
         decode_g2::<Bn254>,
-        valid_point,
         config.validate()?,
     )?;
     bench_stream_query(query, section, push_bytes)
 }
 
-#[cfg(feature = "bench")]
+#[cfg(all(feature = "bn254", feature = "bench"))]
 fn bench_stream_query<W: WindowBuckets>(
     mut query: QueryAccumulator<W>,
     section: &[u8],
@@ -1474,6 +1449,9 @@ fn accumulate_affine_windows<W: WindowBuckets>(
             buckets.finish();
             buckets.release_scratch();
         }
+        for digits in &mut signed_digits {
+            digits.zeroize();
+        }
     }
 }
 
@@ -1500,75 +1478,38 @@ fn signed_window_digit(scalar: &BigInt<4>, width: usize, window: usize) -> i16 {
     crate::msm::signed_window_digit(scalar, width, window)
 }
 
-fn valid_point<P: SWCurveConfig>(point: &Affine<P>) -> bool {
-    point.is_zero() || (point.is_on_curve() && point.is_in_correct_subgroup_assuming_on_curve())
-}
-
-fn take_g1<E: CircomCurve>(
-    bytes: &[u8],
-    offset: &mut usize,
-) -> Result<Affine<E::G1Config>, StreamingError> {
-    let end = offset
-        .checked_add(E::G1_BYTES)
-        .ok_or_else(|| StreamingError::InvalidZkey("point offset overflow".into()))?;
-    let point = decode_g1::<E>(
-        bytes
-            .get(*offset..end)
-            .ok_or_else(|| StreamingError::InvalidZkey("truncated G1 point".into()))?,
-    )?;
-    *offset = end;
-    Ok(point)
-}
-
-fn take_g2<E: CircomCurve>(
-    bytes: &[u8],
-    offset: &mut usize,
-) -> Result<Affine<E::G2Config>, StreamingError> {
-    let end = offset
-        .checked_add(E::G2_BYTES)
-        .ok_or_else(|| StreamingError::InvalidZkey("point offset overflow".into()))?;
-    let point = decode_g2::<E>(
-        bytes
-            .get(*offset..end)
-            .ok_or_else(|| StreamingError::InvalidZkey("truncated G2 point".into()))?,
-    )?;
-    *offset = end;
-    Ok(point)
-}
-
 // These decoders deliberately avoid a subgroup check for every bulk query
 // point. They must only be reached after the caller has established the pinned
 // zkey/manifest trust boundary documented on `StreamingProofBuilder`; query
 // endpoints and the verification key still receive explicit curve/subgroup
 // checks, and no proof is returned without arkworks Groth16 verification.
-fn decode_g1<E: CircomCurve>(bytes: &[u8]) -> Result<Affine<E::G1Config>, StreamingError> {
+fn decode_g1<E: CircomCurve>(
+    bytes: &[u8],
+    section: u32,
+) -> Result<Affine<E::G1Config>, StreamingError> {
     if bytes.len() != E::G1_BYTES {
-        return invalid("invalid G1 point width");
+        return Err(StreamingError::InvalidState("invalid G1 point width"));
     }
     crate::zkey::deserialize_g1_for::<E, _>(&mut &bytes[..])
-        .map_err(|_| StreamingError::InvalidZkey("noncanonical G1 coordinate".into()))
+        .map_err(|_| ZkeyError::NonCanonical { section }.into())
 }
 
-fn decode_g2<E: CircomCurve>(bytes: &[u8]) -> Result<Affine<E::G2Config>, StreamingError> {
+fn decode_g2<E: CircomCurve>(
+    bytes: &[u8],
+    section: u32,
+) -> Result<Affine<E::G2Config>, StreamingError> {
     if bytes.len() != E::G2_BYTES {
-        return invalid("invalid G2 point width");
+        return Err(StreamingError::InvalidState("invalid G2 point width"));
     }
     crate::zkey::deserialize_g2_for::<E, _>(&mut &bytes[..])
-        .map_err(|_| StreamingError::InvalidZkey("noncanonical G2 coordinate".into()))
+        .map_err(|_| ZkeyError::NonCanonical { section }.into())
 }
 
 fn le_u32(bytes: &[u8]) -> Result<u32, StreamingError> {
     bytes
         .try_into()
         .map(u32::from_le_bytes)
-        .map_err(|_| StreamingError::InvalidZkey("invalid u32 width".into()))
-}
-
-fn le_u64(bytes: &[u8]) -> Result<u64, StreamingError> {
-    bytes
-        .try_into()
-        .map(u64::from_le_bytes)
-        .map_err(|_| StreamingError::InvalidZkey("invalid u64 width".into()))
+        .map_err(|_| StreamingError::InvalidState("invalid u32 width"))
 }
 
 fn normalize_hash(value: &str) -> Result<String, StreamingError> {
@@ -1586,10 +1527,7 @@ fn hex_digest(value: impl AsRef<[u8]>) -> String {
         .collect()
 }
 
-fn invalid<T>(message: impl Into<String>) -> Result<T, StreamingError> {
-    Err(StreamingError::InvalidZkey(message.into()))
-}
-
+#[cfg(feature = "bn254")]
 /// Authenticate the whole BN254 zkey and each subsequently exposed chunk before
 /// parsing. Non-seekable sources must use the independently pinned manifest
 /// adapter.
@@ -1603,6 +1541,7 @@ pub fn prove_reader<R: Read + Seek>(
     prove_reader_owned_for::<Bn254, R>(reader, assignment.to_vec(), expected_sha256, config)
 }
 
+#[cfg(feature = "bn254")]
 /// Owned-assignment variant that avoids retaining and copying a large witness.
 #[deprecated(note = "BN254 is removed in a future release")]
 pub fn prove_reader_owned<R: Read + Seek>(
@@ -1621,6 +1560,7 @@ pub(crate) fn prove_reader_owned_for<E: CircomCurve, R: Read + Seek>(
     expected_sha256: &str,
     config: StreamingConfig,
 ) -> Result<ProofBundle, StreamingError> {
+    let mut assignment = WipeOnDrop(assignment);
     let config = config.validate()?;
     let mut authenticated =
         crate::authenticated_reader::AuthenticatedReader::new(reader, expected_sha256)
@@ -1629,33 +1569,36 @@ pub(crate) fn prove_reader_owned_for<E: CircomCurve, R: Read + Seek>(
     authenticated.seek(SeekFrom::Start(0))?;
     let reader = &mut authenticated;
     let mut builder = StreamingGroth16ProofBuilder::<E>::new_manifest_authenticated(
-        assignment,
+        std::mem::take(&mut assignment.0),
         expected_sha256,
         config,
     )?
     .with_authenticated_length(length);
     let mut file_header = [0_u8; FILE_HEADER_BYTES];
-    read_exact_stream(reader, &mut file_header)?;
+    let available = length.min(FILE_HEADER_BYTES as u64) as usize;
+    read_exact_stream(reader, &mut file_header[..available])?;
+    if available < FILE_HEADER_BYTES {
+        if file_header.starts_with(b"zkey") {
+            builder.walk.expect_header(FILE_HEADER_BYTES)?;
+        }
+        builder.walk.file_header(&file_header[..available])?;
+    }
     builder.begin_zkey(&file_header)?;
 
     let mut buffer = vec![0_u8; config.io_chunk_bytes];
-    for _ in 0..ZKEY_SECTIONS {
+    for _ in 0..SECTIONS {
+        builder.walk.expect_header(SECTION_HEADER_BYTES)?;
         let mut section_header = [0_u8; SECTION_HEADER_BYTES];
         read_exact_stream(reader, &mut section_header)?;
-        let mut remaining = le_u64(&section_header[4..])?;
+        let mut remaining = u64_at(&section_header, 4);
         builder.begin_section(&section_header)?;
         while remaining != 0 {
-            let wanted = usize::try_from(remaining.min(buffer.len() as u64))
-                .map_err(|_| StreamingError::InvalidZkey("section size overflow".into()))?;
+            let wanted = remaining.min(buffer.len() as u64) as usize;
             read_exact_stream(reader, &mut buffer[..wanted])?;
             builder.push_section_chunk(&buffer[..wanted])?;
             remaining -= wanted as u64;
         }
         builder.end_section()?;
-    }
-    let mut trailing = [0_u8; 1];
-    if reader.read(&mut trailing)? != 0 {
-        return invalid("trailing bytes after zkey sections");
     }
     builder.finish()
 }
@@ -1680,25 +1623,30 @@ fn authentication_error(error: crate::ProverError) -> StreamingError {
             StreamingError::ZkeyHashMismatch { expected, actual }
         }
         P::ZkeyIo(error) => StreamingError::Io(error),
-        error => StreamingError::InvalidZkey(format!("zkey authentication failed: {error}")),
+        P::InvalidZkey(error) => error.into(),
+        // The authenticated reader fails only as matched above.
+        error => StreamingError::Io(std::io::Error::other(error)),
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use ark_bn254::Fr;
-    use ark_ff::{PrimeField, UniformRand};
+    use crate::test_curves::{TestCurve, domain_size_offset, header_points};
+    use ark_ff::{BigInteger, Field, PrimeField, UniformRand};
     use num_bigint::{BigInt as NumBigInt, Sign};
 
     use super::{
         StreamingConfig, for_each_signed_window, resolve_window_bits, signed_window_digit,
     };
 
-    #[test]
-    fn rejects_non_one_assignments_before_streaming() {
-        for assignment in [vec![], vec![Fr::from(0_u64)], vec![Fr::from(2_u64)]] {
+    fn rejects_non_one_assignments_before_streaming<E: TestCurve>() {
+        for assignment in [
+            vec![],
+            vec![E::ScalarField::from(0_u64)],
+            vec![E::ScalarField::from(2_u64)],
+        ] {
             assert!(
-                super::StreamingProofBuilder::new(
+                super::StreamingGroth16ProofBuilder::<E>::new(
                     assignment,
                     &"00".repeat(32),
                     StreamingConfig::default()
@@ -1710,16 +1658,15 @@ mod tests {
 
     /// The whole-file pass must surface the same typed pin and I/O errors that
     /// callers matched before it moved into the shared authenticated reader.
-    #[test]
-    fn whole_file_authentication_keeps_typed_errors() {
+    fn whole_file_authentication_keeps_typed_errors<E: TestCurve>() {
         use std::io::{Cursor, Read, Seek, SeekFrom};
 
-        use super::{StreamingError, prove_reader_owned};
+        use super::{StreamingError, prove_reader_owned_for};
 
-        let key = include_bytes!("../testdata/multiplier.zkey");
-        let assignment = || vec![Fr::from(1), Fr::from(33), Fr::from(3), Fr::from(11)];
+        let key = E::ZKEY;
+        let assignment = E::assignment;
         let prove = |pin: &str| {
-            prove_reader_owned(
+            prove_reader_owned_for::<E, _>(
                 &mut Cursor::new(key),
                 assignment(),
                 pin,
@@ -1747,7 +1694,7 @@ mod tests {
             }
         }
         assert!(matches!(
-            prove_reader_owned(
+            prove_reader_owned_for::<E, _>(
                 &mut Failing,
                 assignment(),
                 &"00".repeat(32),
@@ -1757,9 +1704,8 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn untrusted_domain_is_rejected_before_allocation() {
-        let key = include_bytes!("../testdata/multiplier.zkey");
+    fn untrusted_domain_is_rejected_before_allocation<E: TestCurve>() {
+        let key = E::ZKEY;
         let mut cursor = 12;
         while cursor < key.len() {
             let id = u32::from_le_bytes(key[cursor..cursor + 4].try_into().unwrap());
@@ -1767,38 +1713,36 @@ mod tests {
                 u64::from_le_bytes(key[cursor + 4..cursor + 12].try_into().unwrap()) as usize;
             if id == 2 {
                 let original = &key[cursor + 12..cursor + 12 + size];
-                for (offset, count) in [
-                    (84, 64),
-                    (148, 64),
-                    (212, 128),
-                    (340, 128),
-                    (468, 64),
-                    (532, 128),
-                ] {
+                let (g1, g2) = (E::G1_BYTES, E::G2_BYTES);
+                let mut offset = header_points::<E>();
+                for count in [g1, g1, g2, g2, g1, g2] {
                     let mut identity = original.to_vec();
                     identity[offset..offset + count].fill(0);
-                    assert!(super::GrothHeader::<ark_bn254::Bn254>::parse(&identity).is_err());
+                    assert!(super::GrothHeader::<E>::parse(&identity).is_err());
+                    offset += count;
                 }
-                let mut builder = super::StreamingProofBuilder::new(
-                    vec![Fr::from(1_u64); 4],
-                    &"00".repeat(32),
-                    StreamingConfig::default(),
-                )
-                .unwrap()
-                .with_authenticated_length(1);
-                builder.begin_zkey(&key[..12]).unwrap();
-                builder.begin_section(&key[cursor..cursor + 12]).unwrap();
-                builder.push_section_chunk(original).unwrap();
-                assert!(
-                    builder
-                        .end_section()
-                        .unwrap_err()
-                        .to_string()
-                        .contains("authenticated zkey length")
-                );
-                let mut header = original.to_vec();
-                header[80..84].copy_from_slice(&(1u32 << 31).to_le_bytes());
-                assert!(super::GrothHeader::<ark_bn254::Bn254>::parse(&header).is_err());
+                // A domain that the file cannot hold, and one over the
+                // ceiling, are refused when the header section ends.
+                for (domain, expected) in [(1_u32 << 20, "Dimensions"), (1 << 31, "Dimensions")] {
+                    let mut header = original.to_vec();
+                    let at = domain_size_offset::<E>();
+                    header[at..at + 4].copy_from_slice(&domain.to_le_bytes());
+                    let mut builder = super::StreamingGroth16ProofBuilder::<E>::new(
+                        vec![E::ScalarField::from(1_u64); 4],
+                        &"00".repeat(32),
+                        StreamingConfig::default(),
+                    )
+                    .unwrap()
+                    .with_authenticated_length(key.len() as u64);
+                    builder.begin_zkey(&key[..12]).unwrap();
+                    builder.begin_section(&key[12..24]).unwrap();
+                    builder.push_section_chunk(&key[24..28]).unwrap();
+                    builder.end_section().unwrap();
+                    builder.begin_section(&key[cursor..cursor + 12]).unwrap();
+                    builder.push_section_chunk(&header).unwrap();
+                    let error = builder.end_section().unwrap_err();
+                    assert!(format!("{error:?}").contains(expected), "{error:?}");
+                }
                 return;
             }
             cursor += 12 + size;
@@ -1809,22 +1753,19 @@ mod tests {
     /// Streamed affine buckets equal arkworks' MSM across chunk boundaries,
     /// with record-splitting push sizes, a scalar offset, repeated bases,
     /// P and -P, identity bases, zero scalars, and repeated scalars.
-    #[test]
-    fn streamed_query_msm_matches_arkworks_for_g1_and_g2() {
+    fn streamed_query_msm_matches_arkworks_for_g1_and_g2<E: TestCurve>() {
+        use ark_ff::Zero;
         use std::sync::Arc;
 
-        use ark_bn254::{G1Projective, G2Projective};
         use ark_ec::{
             CurveGroup, VariableBaseMSM,
             short_weierstrass::{Affine, SWCurveConfig},
         };
 
-        use super::{
-            G1_BYTES, G1Windows, G2_BYTES, G2Windows, QueryAccumulator, decode_g1, decode_g2,
-            valid_point,
-        };
+        use super::{QueryAccumulator, decode_g1, decode_g2};
+        use ark_ec::short_weierstrass::Projective;
 
-        fn adversarial_bases<P: SWCurveConfig<ScalarField = Fr>>(
+        fn adversarial_bases<P: SWCurveConfig>(
             size: usize,
             rng: &mut impl ark_std::rand::Rng,
         ) -> Vec<Affine<P>> {
@@ -1844,12 +1785,12 @@ mod tests {
         let mut rng = ark_std::test_rng();
         let (offset, size) = (3, 240);
         let mut scalars = (0..offset + size)
-            .map(|_| Fr::rand(&mut rng))
+            .map(|_| E::ScalarField::rand(&mut rng))
             .collect::<Vec<_>>();
         for index in offset..offset + size {
             match index % 5 {
-                0 => scalars[index] = Fr::from(0_u64),
-                1 => scalars[index] = Fr::from(1_u64),
+                0 => scalars[index] = E::ScalarField::from(0_u64),
+                1 => scalars[index] = E::ScalarField::from(1_u64),
                 2 => scalars[index] = scalars[index - 1],
                 _ => {}
             }
@@ -1858,24 +1799,31 @@ mod tests {
             .iter()
             .map(|scalar| scalar.into_bigint())
             .collect::<Vec<_>>();
-        let scalars: Arc<[Fr]> = scalars.into();
+        let scalars = Arc::new(crate::qap::WipeOnDrop(scalars));
 
-        let g1 = adversarial_bases::<ark_bn254::g1::Config>(size, &mut rng);
-        let g2 = adversarial_bases::<ark_bn254::g2::Config>(size, &mut rng);
+        let g1 = adversarial_bases::<E::G1Config>(size, &mut rng);
+        let g2 = adversarial_bases::<E::G2Config>(size, &mut rng);
+        // zkey points are Montgomery limbs: `value * 2^(8 * width)`.
+        let montgomery = |value: E::BaseField| {
+            let two = E::BaseField::from(2_u64);
+            (value * two.pow([8 * E::FQ_BYTES as u64]))
+                .into_bigint()
+                .to_bytes_le()
+        };
         let g1_bytes = g1
             .iter()
-            .flat_map(|point| point.x.0.0.into_iter().chain(point.y.0.0))
-            .flat_map(u64::to_le_bytes)
+            .flat_map(|point| [point.x, point.y])
+            .flat_map(&montgomery)
             .collect::<Vec<_>>();
         let g2_bytes = g2
             .iter()
-            .flat_map(|point| [point.x.c0, point.x.c1, point.y.c0, point.y.c1])
-            .flat_map(|coordinate| coordinate.0.0)
-            .flat_map(u64::to_le_bytes)
+            .flat_map(|point| [E::g2_components(&point.x), E::g2_components(&point.y)])
+            .flatten()
+            .flat_map(&montgomery)
             .collect::<Vec<_>>();
-        let expected_g1 = G1Projective::msm_bigint(&g1, &bigints);
-        let expected_g2 = G2Projective::msm_bigint(&g2, &bigints);
-        assert!(expected_g1 != G1Projective::default() && expected_g2 != G2Projective::default());
+        let expected_g1 = Projective::<E::G1Config>::msm_bigint(&g1, &bigints);
+        let expected_g2 = Projective::<E::G2Config>::msm_bigint(&g2, &bigints);
+        assert!(!expected_g1.is_zero() && !expected_g2.is_zero());
 
         let adaptive = StreamingConfig::ADAPTIVE_WINDOW_BITS;
         // Pushes that split records, that carry runs of whole records (with
@@ -1894,13 +1842,13 @@ mod tests {
                     let label = format!(
                         "{config:?}, {pushed_records} records + {extra_bytes} bytes per push, runs from {parallel_min_records}"
                     );
-                    let mut query = QueryAccumulator::<G1Windows>::new(
+                    let mut query = QueryAccumulator::<E::SparrowG1>::new(
+                        5,
                         Arc::clone(&scalars),
                         offset,
                         size,
-                        G1_BYTES,
-                        decode_g1::<ark_bn254::Bn254>,
-                        valid_point,
+                        E::G1_BYTES,
+                        decode_g1::<E>,
                         config,
                     )
                     .unwrap();
@@ -1908,18 +1856,18 @@ mod tests {
                     {
                         query.parallel_min_records = parallel_min_records;
                     }
-                    for chunk in g1_bytes.chunks(pushed_records * G1_BYTES + extra_bytes) {
+                    for chunk in g1_bytes.chunks(pushed_records * E::G1_BYTES + extra_bytes) {
                         query.push(chunk).unwrap();
                     }
                     assert_eq!(query.finish().unwrap(), expected_g1, "G1 {label}");
 
-                    let mut query = QueryAccumulator::<G2Windows>::new(
+                    let mut query = QueryAccumulator::<E::SparrowG2>::new(
+                        7,
                         Arc::clone(&scalars),
                         offset,
                         size,
-                        G2_BYTES,
-                        decode_g2::<ark_bn254::Bn254>,
-                        valid_point,
+                        E::G2_BYTES,
+                        decode_g2::<E>,
                         config,
                     )
                     .unwrap();
@@ -1927,7 +1875,7 @@ mod tests {
                     {
                         query.parallel_min_records = parallel_min_records;
                     }
-                    for chunk in g2_bytes.chunks(pushed_records * G2_BYTES + extra_bytes) {
+                    for chunk in g2_bytes.chunks(pushed_records * E::G2_BYTES + extra_bytes) {
                         query.push(chunk).unwrap();
                     }
                     assert_eq!(query.finish().unwrap(), expected_g2, "G2 {label}");
@@ -1938,17 +1886,17 @@ mod tests {
         // A noncanonical coordinate and an excess record are rejected on
         // either decode path.
         let mut bad = g1_bytes.clone();
-        bad[G1_BYTES * 100..G1_BYTES * 100 + 32].fill(0xff);
+        bad[E::G1_BYTES * 100..E::G1_BYTES * 100 + E::FQ_BYTES].fill(0xff);
         for parallel_min_records in [1, usize::MAX] {
             let config = StreamingConfig::default();
             let new_query = |count| {
-                QueryAccumulator::<G1Windows>::new(
+                QueryAccumulator::<E::SparrowG1>::new(
+                    5,
                     Arc::clone(&scalars),
                     offset,
                     count,
-                    G1_BYTES,
-                    decode_g1::<ark_bn254::Bn254>,
-                    valid_point,
+                    E::G1_BYTES,
+                    decode_g1::<E>,
                     config,
                 )
                 .unwrap()
@@ -1992,21 +1940,20 @@ mod tests {
         assert_eq!(native.msm_chunk_points, 524_288);
     }
 
-    #[test]
-    fn signed_window_recoding_reconstructs_bn254_scalars() {
+    fn signed_window_recoding_reconstructs_scalars<E: TestCurve>() {
         let mut rng = ark_std::rand::rngs::OsRng;
         let mut scalars = vec![
-            Fr::from(0_u64),
-            Fr::from(1_u64),
-            Fr::from(4_095_u64),
-            Fr::from(4_096_u64),
-            -Fr::from(1_u64),
+            E::ScalarField::from(0_u64),
+            E::ScalarField::from(1_u64),
+            E::ScalarField::from(4_095_u64),
+            E::ScalarField::from(4_096_u64),
+            -E::ScalarField::from(1_u64),
         ];
-        scalars.extend((0..128).map(|_| Fr::rand(&mut rng)));
+        scalars.extend((0..128).map(|_| E::ScalarField::rand(&mut rng)));
 
         // Width 3 is reachable through the adaptive policy for tiny queries.
         for width in 3..=16 {
-            let windows = (Fr::MODULUS_BIT_SIZE as usize).div_ceil(width);
+            let windows = crate::msm::signed_windows::<E::ScalarField>(width);
             for scalar in &scalars {
                 let mut reconstructed = NumBigInt::from(0);
                 let mut sequential = Vec::with_capacity(windows);
@@ -2028,4 +1975,12 @@ mod tests {
             }
         }
     }
+
+    for_each_curve!(
+        rejects_non_one_assignments_before_streaming,
+        whole_file_authentication_keeps_typed_errors,
+        untrusted_domain_is_rejected_before_allocation,
+        streamed_query_msm_matches_arkworks_for_g1_and_g2,
+        signed_window_recoding_reconstructs_scalars,
+    );
 }

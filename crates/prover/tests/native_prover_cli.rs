@@ -1,5 +1,6 @@
 //! `curvy-native-prover` proves a BN254 circuit and prints one deprecation
 //! warning on stderr.
+#![cfg(feature = "bn254")]
 #![cfg(feature = "std")]
 
 mod common;

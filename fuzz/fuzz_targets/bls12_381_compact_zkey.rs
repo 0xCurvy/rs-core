@@ -8,9 +8,8 @@
 //! file; or a zkey for the encoder. The header carries the BLS12-381 magic in
 //! every mode, and its zkey digest is replaced by the one the decoded bytes have,
 //! so a mutated body that decodes is accepted. Whatever the decoder accepts must
-//! describe as BLS12-381, re-encode to a file that decodes to the same zkey, and
-//! decode every query point onto the curve; whatever the encoder accepts must
-//! decode back to its input.
+//! describe as BLS12-381 and re-encode to a file that decodes to the same zkey;
+//! whatever the encoder accepts must decode back to its input.
 use curvy_prover::compact_zkey;
 use libfuzzer_sys::fuzz_target;
 use ruzstd::encoding::{CompressionLevel, compress_to_vec};

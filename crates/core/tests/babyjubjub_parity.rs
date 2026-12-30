@@ -2,6 +2,7 @@
 //!
 //! Run `cargo run -p curvy-core --example babyjubjub_vectors` to regenerate
 //! outputs from the Rust implementation.
+#![cfg(feature = "bn254")]
 #![allow(deprecated)]
 
 use std::str::FromStr;

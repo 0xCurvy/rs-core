@@ -422,7 +422,7 @@ fn cmd_scan(session: &Session, args: &[&str]) -> Result<(), String> {
     for candidate in &matches {
         println!("candidate index={}", candidate.index);
         println!("  spendingPubKey={}", candidate.spending_pub_key);
-        println!("  spendingPrivKey={}", candidate.spending_priv_key);
+        println!("  spendingPrivKey={}", *candidate.spending_priv_key);
     }
     print_scan_summary(matches.len(), rs.len());
     Ok(())
@@ -493,7 +493,7 @@ fn cmd_stealth_demo(session: &mut Session) -> Result<(), String> {
     let recovered = matches
         .first()
         .ok_or("scan did not match its own announcement - this is a bug")?;
-    println!("spendingPrivKey={}", recovered.spending_priv_key);
+    println!("spendingPrivKey={}", *recovered.spending_priv_key);
     println!("spendingPubKey={}", recovered.spending_pub_key);
     if recovered.spending_pub_key != output.spending_pub_key {
         return Err(

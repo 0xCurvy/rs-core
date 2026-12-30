@@ -23,16 +23,16 @@ For native Rust:
 
 ```toml
 [dependencies]
-curvy-prover = { version = "=0.1.5", features = ["sparrow"] }
-curvy-witness = { version = "=0.1.5", features = ["sage", "signet-v2"] }
+curvy-prover = { version = "0.1.5", features = ["sparrow"] }
+curvy-witness = { version = "0.1.5", features = ["sage", "signet-v2"] }
 ```
 
 Add `parallel` when the application has a host-initialized Rayon pool:
 
 ```toml
 [dependencies]
-curvy-prover = { version = "=0.1.5", features = ["parallel", "sparrow"] }
-curvy-witness = { version = "=0.1.5", features = ["sage", "signet-v2"] }
+curvy-prover = { version = "0.1.5", features = ["parallel", "sparrow"] }
+curvy-witness = { version = "0.1.5", features = ["sage", "signet-v2"] }
 ```
 
 For direct WASM builds:
@@ -82,6 +82,21 @@ cargo run --release -p curvy-prover \
 
 The graph, zkey, manifest, and verification key must come from the same circuit
 build. Do not select artifacts by filename alone.
+
+## Accepted zkeys
+
+SPARROW reads a key in file order. Besides the
+[layout every loader needs](README.md#accepted-zkeys):
+
+| Rule | Limit |
+|---|---|
+| Sections | 1 to 10, each once, nothing after the last |
+| Order | 2 before 3 to 9; 4 before 9 |
+| Public inputs | at most 65,536 |
+| Contributions (section 10) | at most 16 MiB |
+| Domain | at most 2^22, and at most the authenticated zkey length divided by the G1 point width: 64 bytes for BN254, 96 for BLS12-381 |
+
+A key that the resident loaders take can be refused for its section order.
 
 ## Native API
 
@@ -243,15 +258,13 @@ Artifact publication must call `ZkeyChunkManifest::verify_reader`, the only
 check that recomputes it, so the manifest's chunk table, length, and whole-file
 digest are known to describe the same zkey.
 
-Input checks:
+Before streaming begins, assignment element zero must equal one, and
+verification-key anchors must be non-identity points. `prove_reader` and
+`prove_reader_owned` need `Read + Seek`; use a pinned manifest for
+non-seekable input.
 
-- all streaming headers reject domains above 2^22 before QAP allocation;
-- native, manifest, and WASM loads also cap the domain at the authenticated
-  zkey length divided by 64 (one 64-byte H-query point per domain element);
-- `prove_reader` and `prove_reader_owned` require `Read + Seek`; use a pinned
-  manifest for non-seekable input;
-- assignment element zero must equal one before streaming begins; and
-- verification-key anchors must be non-identity points.
+Proving time depends on the witness: zero and one values are cheaper than
+others. Do not let an untrusted party time proofs over a secret witness.
 
 ## Verification
 

@@ -32,62 +32,28 @@ const resolvePackage = (specifier) => pathToFileURL(require.resolve(specifier));
 const readJson = async (file) => JSON.parse(await readFile(join(repoRoot, file), "utf8"));
 
 // scripts/build.sh npm builds both core modules with --bls12-381 (npm_wasm_options):
-// each core entry exports every name of crates/wasm/bls12-381-exports.json.
-const blsExports = await readJson("crates/wasm/bls12-381-exports.json");
-const blsNames = [...Object.values(blsExports.counterparts), ...blsExports.onlyBls12381];
+// each core entry exports every name of crates/wasm/v4-exports.json.
+const v4Names = await readJson("crates/wasm/v4-exports.json");
 
-// The portable core runs the BLS12-381 exports on committed vectors: Poseidon and
-// the note hashes, both signature profiles, the note cipher, stealth scanning,
-// a tree, and the calldata binding.
+// The portable core runs the BLS12-381 exports on committed vectors: Poseidon,
+// the calldata binding and hash note ownership.
 async function checkBls12381Core(entry) {
-  for (const name of blsNames) assert.equal(typeof entry[name], "function", `core is missing ${name}`);
+  for (const name of v4Names) assert.equal(typeof entry[name], "function", `core is missing ${name}`);
   const testdata = "crates/core/testdata";
   const poseidon = await readJson(`${testdata}/poseidon_bls12_381_vectors.json`);
   for (const vector of poseidon) assert.equal(entry.bls12381Poseidon(vector.inputs), vector.output);
-  const protocol = await readJson(`${testdata}/bls12_381_protocol_vectors.json`);
-  for (const note of protocol.notes) {
-    const [x, y] = note.publicKey;
-    const ownerHash = entry.bls12381OwnerHash(x, y, note.sharedSecret);
-    assert.equal(ownerHash, note.ownerHash);
-    assert.equal(entry.bls12381NoteId(ownerHash, note.amount, note.token), note.id);
-    assert.equal(entry.bls12381Nullifier(note.sharedSecret, x, y), note.nullifier);
-  }
-  const eddsa = await readJson(`${testdata}/eddsa_jubjub_vectors.json`);
-  for (const v of eddsa.seedSignatures) {
-    assert.deepEqual(entry.bls12381Sign(v.message, v.seed), [v.R8.x, v.R8.y, v.S]);
-    assert.ok(entry.bls12381VerifySignature(v.message, v.publicKey.x, v.publicKey.y, v.R8.x, v.R8.y, v.S));
-  }
-  for (const v of eddsa.scalarSignatures) {
-    assert.deepEqual(entry.bls12381SignWithScalar(v.message, v.secret), [v.R8.x, v.R8.y, v.S]);
-    assert.ok(entry.bls12381VerifySignature(v.message, v.publicKey.x, v.publicKey.y, v.R8.x, v.R8.y, v.S));
-  }
-  const cipher = await readJson(`${testdata}/cipher_bls12_381_vectors.json`);
-  for (const row of cipher.cipher) {
-    const encrypted = entry.bls12381EncryptAmountToken(row.amount, row.token, row.sharedSecret, ...row.ephemeralKey);
-    assert.deepEqual(encrypted, [row.encryptedAmount, row.encryptedToken]);
-    assert.deepEqual(entry.bls12381DecryptAmountToken(...encrypted, row.sharedSecret, ...row.ephemeralKey), [row.amount, row.token]);
-    if (row.spendingPubKey) assert.equal(entry.bls12381SharedSecret(row.spendingPubKey), row.sharedSecret);
-  }
-  const stealth = await readJson(`${testdata}/stealth_bls12_381_vectors.json`);
-  for (const vector of stealth.scan) {
-    const found = entry.bls12381Scan(vector.k, vector.v, vector.Rs, vector.viewTags);
-    for (const match of found) {
-      assert.equal(match.spendingPubKey, vector.spendingPubKeys[match.index]);
-      assert.equal(match.spendingPrivKey, vector.spendingPrivKeys[match.index]);
-      match.free();
-    }
-    assert.equal(found.length, vector.spendingPubKeys.filter(Boolean).length);
-  }
-  for (const vector of protocol.calldata) {
+  const { calldata } = await readJson(`${testdata}/bls12_381_calldata_vectors.json`);
+  for (const vector of calldata) {
     const binding = entry.bls12381BindCalldata(vector.words);
     assert.deepEqual([binding.commitment, binding.y, binding.x], [vector.commitment, vector.y, vector.x]);
     binding.free();
   }
-  const bytes = (values) => Uint8Array.from(values.flatMap((value) => [...Buffer.from(BigInt(value).toString(16).padStart(64, "0"), "hex")]));
-  const tree = protocol.trees.find((candidate) => candidate.depth === 8 && candidate.leaves.length > 0);
-  const built = entry.Bls12381MerkleTree.fromLeaves(tree.depth, bytes(tree.leaves));
-  assert.equal(BigInt(`0x${Buffer.from(built.root()).toString("hex")}`).toString(), tree.root);
-  built.free();
+  const ownership = await readJson(`${testdata}/v4_ownership.json`);
+  for (const note of ownership.notes) {
+    const sharedSecret = Uint8Array.from(Buffer.from(BigInt(note.sharedSecret).toString(16).padStart(64, "0"), "hex"));
+    const delivered = entry.bls12381HashOwnershipDeliveredNote(note.pkHash, sharedSecret, note.amount, Number(note.token));
+    assert.deepEqual([delivered.ownerHash, delivered.noteId], [note.ownerHash, note.noteId]);
+  }
   return poseidon.length;
 }
 
@@ -106,7 +72,7 @@ for (const [subpath, binary] of [
     const expected = "7853200120776062878684798364095072458815029376092732009249414926327459813530";
     if (digest !== expected) throw new Error(`core poseidon returned ${digest}, expected ${expected}`);
     const poseidonVectors = await checkBls12381Core(entry);
-    console.log(`${subpath.padEnd(14)} instantiated, ${blsNames.length} BLS12-381 exports ran on the committed vectors (${poseidonVectors} Poseidon)`);
+    console.log(`${subpath.padEnd(14)} instantiated, ${v4Names.length} v4 exports, run on the committed vectors (${poseidonVectors} Poseidon)`);
   } else {
     // scripts/build.sh npm builds both prover modules with --sparrow,
     // --compact-zkey and --bls12-381 (npm_wasm_options); change this together
@@ -128,8 +94,8 @@ for (const [subpath, binary] of [
     throw new Error(`${subpath} is missing initThreadPool`);
   }
   if (subpath === "core-threads") {
-    for (const name of blsNames) {
-      const declaration = name.startsWith("Bls12381") ? `export class ${name} ` : `export function ${name}(`;
+    for (const name of v4Names) {
+      const declaration = /^[A-Z]/.test(name) ? `export class ${name} ` : `export function ${name}(`;
       if (!glue.includes(declaration)) throw new Error(`${subpath} is missing ${name}`);
     }
   }

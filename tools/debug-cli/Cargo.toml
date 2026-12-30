@@ -11,6 +11,9 @@ rust-version.workspace = true
 name = "curvy-debug"
 path = "src/main.rs"
 
+[lints]
+workspace = true
+
 [dependencies]
 curvy-core = { path = "../../crates/core" }
 curvy-prover = { path = "../../crates/prover" }

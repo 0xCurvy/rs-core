@@ -146,8 +146,8 @@ report.account_secret_from_phrase_outcomes = JSON.stringify([
 report.account_secret_english_words_by_prefix_ab = JSON.stringify(core.englishWordsByPrefix("ab"));
 report.account_secret_english_wordlist = JSON.stringify(core.englishWordlist());
 
-// ML-KEM-1024 delivery: view keys and scans of the committed vectors. The C ABI
-// returns scans as flat string arrays: [paymentSecret, amount, tokenId,
+// ML-KEM-1024 delivery: view keys and scans of the committed vectors. The scans of
+// both APIs are compared as flat string arrays: [paymentSecret, amount, tokenId,
 // noteSecret] for one announcement, the same after its index for each match of a
 // page, and [index, portalOwnerBlinding, …] for portal records.
 const delivery = JSON.parse(
@@ -188,7 +188,13 @@ report.mlkem1024_scan_portal_records_vector_page_key_0 = JSON.stringify(
 report.mlkem1024_answer_account_challenge_vector_portal_record_0_key_0 = hex(
   viewKey.answerAccountChallenge(
     unhex(delivery.portalRecords[0].portalRecord).slice(0, 1568),
-    new TextEncoder().encode("service|login|record|id|expiry"),
+    {
+      service: "curvy.example",
+      action: "login",
+      id: "7c1f",
+      expiresAt: 1_900_000_000,
+      parameters: [new TextEncoder().encode("rec"), new TextEncoder().encode("ord")],
+    },
   ),
 );
 viewKey.setScanMode("fast");
@@ -224,108 +230,14 @@ for (const [kind, records] of Object.entries({
 viewKey.free();
 
 // BLS12-381
-const G1_X =
-  "3685416753713387016781088315183077757961620795782546409894578378688607592378376318836054947676345821548104185464507";
-const G1_Y =
-  "1339506544944476473020471379941921221584933875938349620426543736416511423956333506472724655353366534992391756441569";
-const stealthVectors = JSON.parse(
-  readFileSync(resolve(repository, "crates/core/testdata/stealth_bls12_381_vectors.json"), "utf8"),
-);
-
 report.bls12_381_poseidon_1_2_3 = core.bls12381Poseidon(["1", "2", "3"]);
 report.bls12_381_poseidon_42 = core.bls12381Poseidon(["42"]);
-report.bls12_381_owner_hash = core.bls12381OwnerHash("1", "2", "3");
-report.bls12_381_note_id = core.bls12381NoteId("7", "1000000", "5");
-report.bls12_381_nullifier = core.bls12381Nullifier("3", "1", "2");
 const blsBinding = core.bls12381BindCalldata(["1", "2", "3"]);
 report.bls12_381_bind_calldata_1_2_3 = JSON.stringify([
   blsBinding.commitment,
   blsBinding.y,
   blsBinding.x,
 ]);
-
-const blsPublic = core.bls12381PubFromScalar(scalar);
-report.bls12_381_pub_from_private_key = JSON.stringify(core.bls12381PubFromPrivateKey(privateKey));
-report.bls12_381_pub_from_scalar = JSON.stringify(blsPublic);
-report.bls12_381_sign = JSON.stringify(core.bls12381Sign("1234567890", privateKey));
-const blsSignature = core.bls12381SignWithScalar("1234567890", scalar);
-report.bls12_381_sign_with_scalar = JSON.stringify(blsSignature);
-const verifyBls = (message) =>
-  core.bls12381VerifySignature(
-    message,
-    blsPublic[0],
-    blsPublic[1],
-    blsSignature[0],
-    blsSignature[1],
-    blsSignature[2],
-  );
-report.bls12_381_verify_signature = verifyBls("1234567890");
-report.bls12_381_verify_signature_wrong_message = verifyBls("1234567891");
-
-const blsEncrypted = core.bls12381EncryptAmountToken("1000000", "5", "999", G1_X, G1_Y);
-report.bls12_381_encrypt_amount_token = JSON.stringify(blsEncrypted);
-report.bls12_381_decrypt_amount_token = JSON.stringify(
-  core.bls12381DecryptAmountToken(blsEncrypted[0], blsEncrypted[1], "999", G1_X, G1_Y),
-);
-
-const blsMeta = core.bls12381GetMeta(
-  "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-  "0edcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
-);
-report.bls12_381_get_meta = JSON.stringify(blsMeta);
-report.bls12_381_shared_secret = core.bls12381SharedSecret(blsMeta[2]);
-report.bls12_381_is_valid_g1_point_generator = core.bls12381IsValidG1Point(`${G1_X}.${G1_Y}`);
-report.bls12_381_is_valid_g1_point_order_3 = core.bls12381IsValidG1Point("0.2");
-const blsLimbs = core.bls12381EncodeEphemeralKey(G1_X, G1_Y);
-report.bls12_381_encode_ephemeral_key = JSON.stringify(blsLimbs);
-report.bls12_381_decode_ephemeral_key = JSON.stringify(
-  core.bls12381DecodeEphemeralKey(blsLimbs[0], blsLimbs[1]),
-);
-
-const scanCase = stealthVectors.scan[0];
-const scanMeta = core.bls12381GetMeta(scanCase.k, scanCase.v);
-report.bls12_381_scan = JSON.stringify(
-  core
-    .bls12381Scan(scanCase.k, scanCase.v, scanCase.Rs, scanCase.viewTags)
-    .flatMap((match) => [String(match.index), match.spendingPubKey, match.spendingPrivKey]),
-);
-report.bls12_381_viewer_scan = JSON.stringify(
-  core
-    .bls12381ViewerScan(scanCase.v, scanMeta[2], scanCase.Rs, scanCase.viewTags)
-    .flatMap((match) => [String(match.index), match.spendingPubKey]),
-);
-
-const blsTree = new core.Bls12381MerkleTree(8);
-for (let leaf = 1; leaf <= 5; leaf++) blsTree.insert(fieldBytes(leaf));
-report.bls12_381_merkle_root_depth8_leaves1to5 = hex(blsTree.root());
-const blsProof = blsTree.proof(fieldBytes(3));
-report.bls12_381_merkle_proof_leaf3_siblings = hex(blsProof.siblings);
-report.bls12_381_merkle_proof_verifies = core.bls12381VerifyMerkleProof(
-  8,
-  fieldBytes(3),
-  2,
-  blsProof.siblings,
-  blsTree.root(),
-);
-report.bls12_381_merkle_next_leaf_frontier_depth8_leaves1to5 = hex(blsTree.nextLeafFrontier());
-report.bls12_381_merkle_bound_pending_commitment_batch4_ids6to7 = boundCommitment(
-  blsTree.buildBoundPendingCommitment(4, packFields([6, 7])),
-);
-
-const blsSharded = new core.Bls12381ShardedNotesTree(10, 2);
-blsSharded.appendMany(packed);
-report.bls12_381_sharded_root_depth10_shard2_9notes = hex(blsSharded.root());
-report.bls12_381_sharded_completed_shard_count = blsSharded.completedShardCount;
-
-const blsFrontier = new core.Bls12381NotesFrontier(10, 2);
-blsFrontier.appendMany(packed);
-report.bls12_381_frontier_root_depth10_shard2_9notes = hex(blsFrontier.root());
-report.bls12_381_frontier_next_leaf_frontier_depth10_shard2_9notes = hex(
-  blsFrontier.nextLeafFrontier(),
-);
-report.bls12_381_frontier_bound_pending_commitment_batch4_ids10to12 = boundCommitment(
-  blsFrontier.buildBoundPendingCommitment(4, packFields([10, 11, 12])),
-);
 
 // The delivery word and the published address record of the payee. The C ABI
 // returns [features, keyVersion, pkHash, viewPublicKey, code].
@@ -388,7 +300,7 @@ report.bls12_381_notes_mmr_roots_and_paths_1500 = JSON.stringify(
   const described = (spend) =>
     [spend.nullifiers(), spend.effects(), spend.spendId(), spend.publicSignals(), spend.proofBytes(proof, 1, 77)]
       .map(hex)
-      .concat(spend.circuitInput());
+      .concat(new TextDecoder().decode(spend.circuitInput()));
   const payment = build(5);
   payment.setOutput(0, "42", bytes(32, 3), "500");
   payment.setOutput(2, own, bytes(32, 4), "499");
@@ -396,11 +308,46 @@ report.bls12_381_notes_mmr_roots_and_paths_1500 = JSON.stringify(
   [[0, 24], [2, 1592], [3, 1592]].forEach(([slot, length]) => payment.setRecord(slot, bytes(length, slot)));
   report.bls12_381_spend_payment = JSON.stringify([payment.protocolFee(2), ...described(payment.aggregation(2, "43"))]);
   report.bls12_381_spend_withdrawal = JSON.stringify(described(build(2).withdrawal(bytes(20, 0xc0), "5", 50000)));
+
+  // Change kept in slot 2, what was posted read back, and a note received once.
+  const ownViewKey = core.MlKem1024ViewKey.fromAccountSecret(account, 0);
+  const change = build(2);
+  const changeId = change.keep(2, ownViewKey, "1000");
+  const kept = change.aggregation(2, "43");
+  const decoded = core.bls12381DecodeEffects(kept.effects());
+  const fields = (list) => list.map((value) => core.bls12381FieldFromBytes(value));
+  // The keys in alphabetical order, as the C ABI writes them.
+  const effects = JSON.stringify({
+    deliveryWords: fields(decoded.deliveryWords),
+    feePkHash: core.bls12381FieldFromBytes(decoded.feePkHash),
+    feeRate: decoded.feeRate,
+    kind: decoded.kind,
+    noteIds: fields(decoded.noteIds),
+    notesRoot: core.bls12381FieldFromBytes(decoded.notesRoot),
+    size: decoded.size,
+    version: decoded.version,
+  });
+  const records = core.bls12381DecodeRecords(kept.proofBytes(proof, 0, 0).slice(549));
+  report.bls12_381_spend_keep = JSON.stringify([
+    hex(changeId),
+    ...described(kept),
+    effects,
+    `[${records.map((record) => record.length).join(", ")}]:${records.map(hex).join("")}`,
+  ]);
+
+  const posted = core.bls12381FieldToBytes(core.bls12381HashOwnershipDeliveredNote(own, bytes(32, 1), "400", 7).noteId);
+  const received = new core.Bls12381ReceivedNotes(own);
+  const receivedNote = received.receive(bytes(32, 1), "400", 7, posted);
+  report.bls12_381_received_note = JSON.stringify([
+    hex(core.bls12381FieldToBytes(receivedNote.ownerHash)),
+    hex(received.noteIds()),
+  ]);
+  report.bls12_381_account_address_record_version_3 = hex(core.bls12381AccountAddressRecord(account, 3));
   const recovery = new core.Bls12381PortalRecovery(
     key, bytes(32, 3), 42161, bytes(20, 0x12), bytes(20, 0xee), bytes(20, 0xbe),
   );
   report.bls12_381_portal_recovery = JSON.stringify([
-    recovery.ownerHash(), hex(recovery.publicSignals()), recovery.circuitInput(),
+    recovery.ownerHash(), hex(recovery.publicSignals()), new TextDecoder().decode(recovery.circuitInput()),
   ]);
 }
 notes.free();

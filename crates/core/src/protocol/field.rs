@@ -2,7 +2,7 @@
 //! field elements and their decimal and byte encodings.
 //!
 //! [`ProtocolField`] is implemented for the BN254 scalar field and, with the
-//! `poseidon-bls12-381` feature, for the BLS12-381 scalar field. It fixes the
+//! `bls12-381` feature, for the BLS12-381 scalar field. It fixes the
 //! field's Poseidon, its modulus and its canonical encodings. Every generic
 //! item in [`crate::protocol`] takes a [`ProtocolField`].
 //!
@@ -28,7 +28,7 @@ mod sealed {
 
 /// A scalar field the protocol layer is defined over.
 ///
-/// Implemented for [`ark_bn254::Fr`] and, with the `poseidon-bls12-381`
+/// Implemented for [`ark_bn254::Fr`] and, with the `bls12-381`
 /// feature, for the BLS12-381 scalar field. Both are canonical integers of at
 /// most 255 bits in four 64-bit limbs, encoded as 32 bytes. The trait is
 /// sealed.
@@ -37,9 +37,6 @@ pub trait ProtocolField: PrimeField<BigInt = BigInt<4>> + sealed::Sealed {
     const NAME: &'static str;
     /// The modulus as a decimal string.
     const MODULUS_DEC: &'static str;
-    /// The byte that marks a persisted snapshot as this field's. A reader of
-    /// another field refuses it.
-    const SNAPSHOT_FIELD_ID: u8;
 
     /// Poseidon of `1..=16` field elements, the field's tree and note hash.
     ///
@@ -56,15 +53,11 @@ pub trait ProtocolField: PrimeField<BigInt = BigInt<4>> + sealed::Sealed {
     /// Parse ASCII decimal digits with an optional leading `-`, reducing modulo
     /// the field. Fixed-width: the work depends on the digit count only.
     fn from_decimal_bytes(digits: &[u8]) -> Result<Self, CanonicalFieldError>;
-
-    /// The roots of the all-empty subtrees `Z[0..=64]` of a tree whose empty
-    /// leaf is zero.
-    #[doc(hidden)]
-    fn zero_root_table() -> &'static [Self];
 }
 
 /// Failure to parse a decimal field element.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum CanonicalFieldError {
     /// Not an unsigned decimal integer (or, for the reducing parsers, a signed
     /// one).
@@ -101,16 +94,14 @@ impl<F: ProtocolField> CanonicalFr<F> {
     /// Parse a canonical unsigned decimal integer in `[0, p)`: digits only, no
     /// leading zeros except `"0"` itself.
     pub fn try_from_dec(s: &str) -> Result<Self, CanonicalFieldError> {
-        if s.len() > F::MODULUS_DEC.len() {
-            return Err(CanonicalFieldError::OutOfRange);
+        let bytes = try_dec_to_le_32(s);
+        if matches!(bytes, Err(DecimalU256Error::InvalidDecimal)) {
+            return Err(CanonicalFieldError::InvalidDecimal);
         }
-        let bytes = try_dec_to_le_32(s).map_err(|error| match error {
-            DecimalU256Error::InvalidDecimal => CanonicalFieldError::InvalidDecimal,
-            DecimalU256Error::OutOfRange => CanonicalFieldError::OutOfRange,
-        })?;
         if s.len() > 1 && s.starts_with('0') {
             return Err(CanonicalFieldError::NonCanonicalDecimal);
         }
+        let bytes = bytes.map_err(|_| CanonicalFieldError::OutOfRange)?;
         F::from_le_bytes_canonical(&bytes)
             .map(Self)
             .ok_or(CanonicalFieldError::OutOfRange)
@@ -123,11 +114,13 @@ impl<F: ProtocolField> CanonicalFr<F> {
     }
 
     #[inline]
+    /// The field element.
     pub fn as_fr(&self) -> &F {
         &self.0
     }
 
     #[inline]
+    /// The field element, out of its wrapper.
     pub fn into_inner(self) -> F {
         self.0
     }
@@ -256,6 +249,7 @@ pub fn to_be_32_packed<F: ProtocolField>(fields: &[F]) -> Vec<u8> {
 }
 
 /// Fixed-width Montgomery arithmetic behind the secret-handling parsers.
+#[cfg(any(feature = "bn254", feature = "bls12-381"))]
 mod fixed {
     use crypto_bigint::{
         U256,
@@ -322,75 +316,74 @@ mod fixed {
     }
 }
 
+#[cfg(any(feature = "bn254", feature = "bls12-381"))]
 use fixed::Fixed;
 
 // ── BN254 ───────────────────────────────────────────────────────────────────────
 
-impl sealed::Sealed for ark_bn254::Fr {}
-
-impl Fixed for ark_bn254::Fr {
-    type Params = crate::secret_field::BaseModulus;
-
-    fn from_residue(value: fixed::Residue<Self::Params>) -> Self {
-        crate::secret_field::into_ark(value)
-    }
-
-    fn add_residues(
-        left: fixed::Residue<Self::Params>,
-        right: fixed::Residue<Self::Params>,
-    ) -> fixed::Residue<Self::Params> {
-        crate::secret_field::add(left, right)
-    }
-
-    fn negate_residue(value: fixed::Residue<Self::Params>) -> fixed::Residue<Self::Params> {
-        crate::secret_field::negate(value)
-    }
-}
-
-static BN254_ZERO_ROOTS: std::sync::LazyLock<Vec<ark_bn254::Fr>> = std::sync::LazyLock::new(|| {
-    super::tree::zero_roots_from(super::tree::MAX_CACHED_ZERO_DEPTH, ark_ff::Zero::zero())
-});
-
+#[cfg(feature = "bn254")]
 #[allow(deprecated)]
-impl ProtocolField for ark_bn254::Fr {
-    const NAME: &'static str = "BN254";
-    const MODULUS_DEC: &'static str =
-        "21888242871839275222246405745257275088548364400416034343698204186575808495617";
-    const SNAPSHOT_FIELD_ID: u8 = 0;
+mod bn254 {
+    use ark_bn254::Fr;
 
-    fn poseidon(inputs: &[Self]) -> Self {
-        crate::poseidon::poseidon(inputs)
+    use super::{CanonicalFieldError, Fixed, ProtocolField, fixed, sealed};
+
+    impl sealed::Sealed for Fr {}
+
+    impl Fixed for Fr {
+        type Params = crate::secret_field::bn254::BaseModulus;
+
+        fn from_residue(value: fixed::Residue<Self::Params>) -> Self {
+            crate::secret_field::bn254::into_ark(value)
+        }
+
+        fn add_residues(
+            left: fixed::Residue<Self::Params>,
+            right: fixed::Residue<Self::Params>,
+        ) -> fixed::Residue<Self::Params> {
+            crate::secret_field::bn254::add(left, right)
+        }
+
+        fn negate_residue(value: fixed::Residue<Self::Params>) -> fixed::Residue<Self::Params> {
+            crate::secret_field::bn254::negate(value)
+        }
     }
 
-    fn from_le_bytes_canonical(bytes: &[u8; 32]) -> Option<Self> {
-        crate::secret_field::from_le_bytes(bytes)
-    }
+    impl ProtocolField for Fr {
+        const NAME: &'static str = "BN254";
+        const MODULUS_DEC: &'static str =
+            "21888242871839275222246405745257275088548364400416034343698204186575808495617";
 
-    fn to_le_bytes_canonical(self) -> [u8; 32] {
-        crate::secret_field::to_le_bytes(self)
-    }
+        fn poseidon(inputs: &[Self]) -> Self {
+            crate::poseidon::poseidon(inputs)
+        }
 
-    fn from_decimal_bytes(digits: &[u8]) -> Result<Self, CanonicalFieldError> {
-        fixed::from_decimal_bytes(digits)
-    }
+        fn from_le_bytes_canonical(bytes: &[u8; 32]) -> Option<Self> {
+            crate::secret_field::bn254::from_le_bytes(bytes)
+        }
 
-    fn zero_root_table() -> &'static [Self] {
-        &BN254_ZERO_ROOTS
+        fn to_le_bytes_canonical(self) -> [u8; 32] {
+            crate::secret_field::bn254::to_le_bytes(self)
+        }
+
+        fn from_decimal_bytes(digits: &[u8]) -> Result<Self, CanonicalFieldError> {
+            fixed::from_decimal_bytes(digits)
+        }
     }
 }
 
 // ── BLS12-381 ───────────────────────────────────────────────────────────────────
 
-#[cfg(feature = "poseidon-bls12-381")]
+#[cfg(feature = "bls12-381")]
 mod bls12_381 {
-    use ark_ed_on_bls12_381::Fq;
+    use ark_bls12_381::Fr;
 
     use super::{CanonicalFieldError, Fixed, ProtocolField, fixed, sealed};
-    use crate::secret_field_bls12_381 as secret;
+    use crate::secret_field::bls12_381 as secret;
 
-    impl sealed::Sealed for Fq {}
+    impl sealed::Sealed for Fr {}
 
-    impl Fixed for Fq {
+    impl Fixed for Fr {
         type Params = secret::BaseModulus;
 
         fn from_residue(value: fixed::Residue<Self::Params>) -> Self {
@@ -409,18 +402,10 @@ mod bls12_381 {
         }
     }
 
-    static ZERO_ROOTS: std::sync::LazyLock<Vec<Fq>> = std::sync::LazyLock::new(|| {
-        crate::protocol::tree::zero_roots_from(
-            crate::protocol::tree::MAX_CACHED_ZERO_DEPTH,
-            ark_ff::Zero::zero(),
-        )
-    });
-
-    impl ProtocolField for Fq {
+    impl ProtocolField for Fr {
         const NAME: &'static str = "BLS12-381";
         const MODULUS_DEC: &'static str =
             "52435875175126190479447740508185965837690552500527637822603658699938581184513";
-        const SNAPSHOT_FIELD_ID: u8 = 1;
 
         fn poseidon(inputs: &[Self]) -> Self {
             crate::poseidon_bls12_381::poseidon(inputs)
@@ -437,14 +422,10 @@ mod bls12_381 {
         fn from_decimal_bytes(digits: &[u8]) -> Result<Self, CanonicalFieldError> {
             fixed::from_decimal_bytes(digits)
         }
-
-        fn zero_root_table() -> &'static [Self] {
-            &ZERO_ROOTS
-        }
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(feature = "bn254", feature = "bls12-381")))]
 mod tests {
 
     use super::*;
@@ -522,6 +503,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "bn254")]
     #[test]
     fn bn254_field() {
         modulus_matches::<ark_bn254::Fr>();
@@ -530,21 +512,21 @@ mod tests {
         canonical_parser_rejects_reduction::<ark_bn254::Fr>();
     }
 
-    #[cfg(feature = "poseidon-bls12-381")]
+    #[cfg(feature = "bls12-381")]
     #[test]
     fn bls12_381_field() {
-        type F = ark_ed_on_bls12_381::Fq;
+        type F = ark_bls12_381::Fr;
         modulus_matches::<F>();
         decimal_reduction_matches_integer_oracle::<F>();
         byte_encodings_round_trip::<F>();
         canonical_parser_rejects_reduction::<F>();
     }
 
-    #[cfg(feature = "poseidon-bls12-381")]
+    #[cfg(feature = "bls12-381")]
     #[test]
     fn fixed_width_decimal_agrees_with_arkworks_for_bls12_381() {
         use std::str::FromStr;
-        type B = ark_ed_on_bls12_381::Fq;
+        type B = ark_bls12_381::Fr;
         for decimal in [
             "0",
             "1",

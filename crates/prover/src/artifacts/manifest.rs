@@ -19,8 +19,10 @@ pub enum ArtifactError {
         expected: String,
         actual: String,
     },
-    #[error("invalid zkey artifact: {0}")]
-    InvalidZkey(String),
+    #[error("invalid zkey: {0}")]
+    InvalidZkey(#[from] crate::ZkeyError),
+    #[error("invalid zkey chunk manifest: {0}")]
+    InvalidManifest(&'static str),
     #[error("zkey stream ended early")]
     UnexpectedEof,
     #[error("zkey I/O failed: {0}")]
@@ -86,7 +88,7 @@ impl ZkeyChunkManifest {
         let zkey_bytes = le_u64(&bytes[16..24])?;
         let encoded_zkey_hash: [u8; HASH_BYTES] = bytes[24..56]
             .try_into()
-            .map_err(|_| ArtifactError::InvalidZkey("truncated manifest zkey hash".into()))?;
+            .map_err(|_| ArtifactError::InvalidManifest("truncated manifest zkey hash"))?;
         let zkey_sha256 = hex_digest(encoded_zkey_hash);
         let expected_zkey = normalize_hash(expected_zkey_sha256)?;
         if zkey_sha256 != expected_zkey {
@@ -100,14 +102,14 @@ impl ZkeyChunkManifest {
             0
         } else {
             usize::try_from(zkey_bytes.div_ceil(chunk_bytes as u64))
-                .map_err(|_| ArtifactError::InvalidZkey("manifest chunk count overflow".into()))?
+                .map_err(|_| ArtifactError::InvalidManifest("manifest chunk count overflow"))?
         };
         let expected_bytes =
             HEADER_BYTES
-                .checked_add(count.checked_mul(HASH_BYTES).ok_or_else(|| {
-                    ArtifactError::InvalidZkey("manifest hash table overflow".into())
-                })?)
-                .ok_or_else(|| ArtifactError::InvalidZkey("manifest size overflow".into()))?;
+                .checked_add(count.checked_mul(HASH_BYTES).ok_or(
+                    ArtifactError::InvalidManifest("manifest hash table overflow"),
+                )?)
+                .ok_or(ArtifactError::InvalidManifest("manifest size overflow"))?;
         if zkey_bytes == 0 || count != expected_count || bytes.len() != expected_bytes {
             return invalid("zkey manifest size or chunk count mismatch");
         }
@@ -150,7 +152,7 @@ impl ZkeyChunkManifest {
             chunk_hashes.push(Sha256::digest(bytes).into());
             zkey_bytes = zkey_bytes
                 .checked_add(filled as u64)
-                .ok_or_else(|| ArtifactError::InvalidZkey("zkey size overflow".into()))?;
+                .ok_or(ArtifactError::InvalidManifest("zkey size overflow"))?;
             if filled != chunk.len() {
                 break;
             }
@@ -160,7 +162,7 @@ impl ZkeyChunkManifest {
         }
         let zkey_digest: [u8; HASH_BYTES] = zkey_hasher.finalize().into();
         let count = u32::try_from(chunk_hashes.len())
-            .map_err(|_| ArtifactError::InvalidZkey("too many manifest chunks".into()))?;
+            .map_err(|_| ArtifactError::InvalidManifest("too many manifest chunks"))?;
         let mut encoded = Vec::with_capacity(HEADER_BYTES + chunk_hashes.len() * HASH_BYTES);
         encoded.extend_from_slice(MAGIC);
         encoded.extend_from_slice(&VERSION.to_le_bytes());
@@ -201,11 +203,11 @@ impl ZkeyChunkManifest {
         let mut whole = Sha256::new();
         let mut received = 0_u64;
         for (index, expected) in self.chunk_hashes.iter().enumerate() {
-            let remaining = self.zkey_bytes.checked_sub(received).ok_or_else(|| {
-                ArtifactError::InvalidZkey("manifest chunk table exceeds zkey size".into())
+            let remaining = self.zkey_bytes.checked_sub(received).ok_or({
+                ArtifactError::InvalidManifest("manifest chunk table exceeds zkey size")
             })?;
             let count = usize::try_from(remaining.min(self.chunk_bytes as u64))
-                .map_err(|_| ArtifactError::InvalidZkey("zkey chunk size overflow".into()))?;
+                .map_err(|_| ArtifactError::InvalidManifest("zkey chunk size overflow"))?;
             reader
                 .read_exact(&mut chunk[..count])
                 .map_err(|error| match error.kind() {
@@ -325,18 +327,18 @@ fn hex_digest(value: impl AsRef<[u8]>) -> String {
         .map(|byte| format!("{byte:02x}"))
         .collect()
 }
-fn invalid<T>(message: impl Into<String>) -> Result<T, ArtifactError> {
-    Err(ArtifactError::InvalidZkey(message.into()))
+fn invalid<T>(message: &'static str) -> Result<T, ArtifactError> {
+    Err(ArtifactError::InvalidManifest(message))
 }
 fn le_u32(bytes: &[u8]) -> Result<u32, ArtifactError> {
     bytes
         .try_into()
         .map(u32::from_le_bytes)
-        .map_err(|_| ArtifactError::InvalidZkey("invalid u32 width".into()))
+        .map_err(|_| ArtifactError::InvalidManifest("invalid u32 width"))
 }
 fn le_u64(bytes: &[u8]) -> Result<u64, ArtifactError> {
     bytes
         .try_into()
         .map(u64::from_le_bytes)
-        .map_err(|_| ArtifactError::InvalidZkey("invalid u64 width".into()))
+        .map_err(|_| ArtifactError::InvalidManifest("invalid u64 width"))
 }

@@ -873,6 +873,12 @@ async function checkArgumentTypes(run, c) {
   const strings = (where, parameter, invoke) => {
     for (const [label, value] of wrongStrings()) refuse(where, parameter, label, () => invoke(value));
   };
+  // A circuit input is a string or its UTF-8 bytes.
+  const inputs = (where, invoke) => {
+    for (const [label, value] of wrongStrings()) {
+      if (!(value instanceof Uint8Array)) refuse(where, 'input_json', label, () => invoke(value));
+    }
+  };
   const integers = (where, parameter, valid, invoke) => {
     for (const [label, value] of wrongIntegers(valid)) refuse(where, parameter, label, () => invoke(value));
   };
@@ -884,8 +890,8 @@ async function checkArgumentTypes(run, c) {
     strings(where, 'expected_graph_sha256', (value) => new Graph(c.graph, value, false));
     const witnessGraph = new Graph(c.graph, c.graphSha256, false);
     try {
-      strings(where, 'input_json', (value) => witnessGraph.calculate(value));
-      strings(where, 'input_json', (value) => witnessGraph.calculatePacked(value));
+      inputs(where, (value) => witnessGraph.calculate(value));
+      inputs(where, (value) => witnessGraph.calculatePacked(value));
       t.same(JSON.parse(witnessGraph.calculate(c.input)), c.assignmentStrings, `${where}: assignment after refusals`);
     } finally { witnessGraph.free(); }
 
@@ -901,7 +907,7 @@ async function checkArgumentTypes(run, c) {
     strings(where, 'expected_graph_sha256', (value) => new wasm[resident](c.zkey, c.zkeySha256, c.graph, value));
     const loaded = new wasm[resident](c.zkey, c.zkeySha256, c.graph, c.graphSha256);
     try {
-      strings(where, 'input_json', (value) => loaded.prove(value));
+      inputs(where, (value) => loaded.prove(value));
       record(run, c, 'resident prover after refused arguments', loaded.prove(c.input));
     } finally { loaded.free(); }
   }
@@ -928,9 +934,9 @@ async function checkArgumentTypes(run, c) {
     strings(where, 'expected_program_sha256', (value) => Streaming.fromCompiledSageWithConfig(program, value, c.graphSha256, c.zkeySha256, false, window, chunk));
     integers(where, 'window_bits', window, (value) => compiledWith(value, chunk));
     integers(where, 'msm_chunk_points', chunk, (value) => compiledWith(window, value));
-    strings(where, 'input_json', (value) => prover.beginProof(value));
-    strings(where, 'input_json', (value) => prover.beginOneShotProof(value));
-    strings(where, 'input_json', (value) => prover.beginOneShotManifestProof(value, c.manifest, c.manifestSha256));
+    inputs(where, (value) => prover.beginProof(value));
+    inputs(where, (value) => prover.beginOneShotProof(value));
+    inputs(where, (value) => prover.beginOneShotManifestProof(value, c.manifest, c.manifestSha256));
     strings(where, 'expected_manifest_sha256', (value) => prover.beginOneShotManifestProof(c.input, c.manifest, value));
     t.ok(!prover.proofActive && !prover.graphReleased, `${where}: a refused begin changes nothing`);
     for (let at = 0; at < c.zkey.length; at += 4096) prover.authenticateZkeyChunk(c.zkey.subarray(at, at + 4096));

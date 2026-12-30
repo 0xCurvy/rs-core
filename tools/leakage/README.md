@@ -26,4 +26,7 @@ node tools/leakage/wasm.mjs /tmp/curvy-wasm-timing 100000 chromium firefox
 operations. The browser runner uses the Playwright installation in
 `tools/browser`.
 
+A timing difference is a failure only when a second run of the same case finds it again. The
+first run is kept in the output directory.
+
 Do not run these alongside builds or benchmarks.

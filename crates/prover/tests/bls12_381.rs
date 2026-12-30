@@ -7,7 +7,9 @@ use std::io::Cursor;
 
 use ark_bls12_381::{Bls12_381, Fr};
 use ark_groth16::{Groth16, VerifyingKey, prepare_verifying_key};
-use curvy_prover::{ProverError, bls12_381, wtns::WtnsError};
+#[cfg(feature = "bn254")]
+use curvy_prover::wtns::WtnsError;
+use curvy_prover::{ProverError, bls12_381};
 
 mod common;
 use common::snarkjs_bls12_381::{json, proof, publics, verifying_key};
@@ -19,6 +21,7 @@ const VK_JSON: &str = include_str!("../testdata/bls12-381/fixture.vk.json");
 const SNARKJS_PROOF: &str = include_str!("../testdata/bls12-381/snarkjs-proof.json");
 const SNARKJS_PUBLIC: &str = include_str!("../testdata/bls12-381/snarkjs-public.json");
 
+#[cfg_attr(not(feature = "bn254"), allow(dead_code))]
 const BN254_ZKEY: &[u8] = include_bytes!("../testdata/multiplier.zkey");
 const BN254_ZKEY_SHA256: &str = "320819c1761ecd5edc2d0f6978889457ea402e28d984c42b29153d0f7e81b21f";
 
@@ -142,6 +145,7 @@ fn a_wrong_pin_is_refused_before_parsing() {
 
 /// Each curve's prover refuses the other curve's artifacts, even under their
 /// correct pins.
+#[cfg(feature = "bn254")]
 #[test]
 fn artifacts_for_the_other_curve_are_refused() {
     assert!(matches!(
@@ -242,6 +246,7 @@ fn the_resident_prover_proves_from_input_json() {
 }
 
 /// Each curve's resident prover refuses a graph over the other field.
+#[cfg(feature = "bn254")]
 #[test]
 fn resident_provers_refuse_the_other_fields_graph() {
     use curvy_witness::{WitnessError, wire};
@@ -409,18 +414,21 @@ fn compact_bls12_381_zkeys_round_trip_and_prove() {
         .prove_json(r#"{"x":"3","y":"11"}"#)
         .expect("resident proof");
 
-    assert!(matches!(
-        curvy_prover::Prover::from_compact_zkey_bytes(&compact, &pin),
-        Err(ProverError::InvalidZkey(_))
-    ));
-    let bn254 = compact_zkey::encode(BN254_ZKEY, fast).unwrap();
-    assert_eq!(&bn254[..8], compact_zkey::MAGIC);
-    assert_eq!(
-        compact_zkey::describe(bn254.as_slice()).unwrap().curve,
-        "bn254"
-    );
-    assert!(matches!(
-        bls12_381::Prover::from_compact_zkey_bytes(&bn254, &common::digest(&bn254)),
-        Err(ProverError::InvalidZkey(_))
-    ));
+    #[cfg(feature = "bn254")]
+    {
+        assert!(matches!(
+            curvy_prover::Prover::from_compact_zkey_bytes(&compact, &pin),
+            Err(ProverError::InvalidZkey(_))
+        ));
+        let bn254 = compact_zkey::encode(BN254_ZKEY, fast).unwrap();
+        assert_eq!(&bn254[..8], compact_zkey::MAGIC);
+        assert_eq!(
+            compact_zkey::describe(bn254.as_slice()).unwrap().curve,
+            "bn254"
+        );
+        assert!(matches!(
+            bls12_381::Prover::from_compact_zkey_bytes(&bn254, &common::digest(&bn254)),
+            Err(ProverError::InvalidZkey(_))
+        ));
+    }
 }

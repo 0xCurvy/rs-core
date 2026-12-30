@@ -5,8 +5,7 @@
 //! 52435875175126190479447740508185965837690552500527637822603658699938581184513
 //! ```
 //!
-//! `Fr` is the field Curvy's BLS12-381 circuits compile over and the base field
-//! of Jubjub. The functions are the BLS12-381 instances of
+//! `Fr` is the field Curvy's BLS12-381 circuits compile over. The functions are the BLS12-381 instances of
 //! [`crate::protocol::field`].
 //!
 //! | Boundary | Function | Out-of-range input |
@@ -24,7 +23,7 @@ use crate::protocol::field::ProtocolField;
 pub use generic::PackedFieldsError;
 
 /// A BLS12-381 scalar field element.
-pub type Fr = ark_ed_on_bls12_381::Fq;
+pub type Fr = ark_bls12_381::Fr;
 
 /// Decimal string of the field modulus.
 pub const FIELD_MODULUS_DEC: &str =

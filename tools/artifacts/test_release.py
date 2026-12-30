@@ -7,9 +7,9 @@ import subprocess
 import tempfile
 import time
 import unittest
-from fixtures import write, graph
+from fixtures import EXAMPLES, write, graph
 
-VALIDATOR = os.environ.get('CURVY_ARTIFACT_VALIDATOR', 'target/debug/examples/artifact_manifest_check')
+VALIDATOR = os.environ.get('CURVY_ARTIFACT_VALIDATOR', str(EXAMPLES / 'artifact_manifest_check'))
 
 class ReleaseTests(unittest.TestCase):
     def command(self, root):

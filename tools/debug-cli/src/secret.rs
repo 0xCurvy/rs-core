@@ -38,13 +38,7 @@ fn bytes32(label: &str, value: &str) -> Result<[u8; 32], String> {
 }
 
 fn phrase_error(error: PhraseError) -> String {
-    let code = match error {
-        PhraseError::WordCount(_) => "word-count",
-        PhraseError::UnknownWord { .. } => "unknown-word",
-        PhraseError::Checksum => "checksum",
-        PhraseError::ZeroSecret => "zero-secret",
-    };
-    format!("{error} [{code}]")
+    format!("{error} [{}]", error.code())
 }
 
 fn origin_text(origin: &SecretOrigin) -> String {
@@ -116,7 +110,7 @@ pub fn cmd_secret(session: &mut Option<SessionSecret>, rest: &[&str]) -> Result<
             let prf = bytes32("prf", prf)?;
             store(
                 session,
-                AccountSecret::from_passkey_prf(&prf).map_err(|e| e.to_string())?,
+                AccountSecret::from_passkey_prf(&prf, None).map_err(|e| e.to_string())?,
                 origin_text(&SecretOrigin::PasskeyPrf),
             );
             Ok(())

@@ -162,13 +162,14 @@ impl BabyJubSecretScalar {
 
     pub fn try_from_dec(s: &str) -> Result<Self, BabyJubError> {
         use crate::encoding::{DecimalU256Error, try_dec_to_le_32};
-        let bytes = try_dec_to_le_32(s).map_err(|error| match error {
-            DecimalU256Error::InvalidDecimal => BabyJubError::InvalidScalarDecimal,
-            DecimalU256Error::OutOfRange => BabyJubError::ScalarOutOfRange,
-        })?;
+        let bytes = try_dec_to_le_32(s);
+        if matches!(bytes, Err(DecimalU256Error::InvalidDecimal)) {
+            return Err(BabyJubError::InvalidScalarDecimal);
+        }
         if s.len() > 1 && s.starts_with('0') {
             return Err(BabyJubError::NonCanonicalScalarDecimal);
         }
+        let bytes = bytes.map_err(|_| BabyJubError::ScalarOutOfRange)?;
         if !crate::secret_arithmetic::valid_secret(&bytes) {
             return Err(if *bytes == [0; 32] {
                 BabyJubError::ZeroSecretScalar

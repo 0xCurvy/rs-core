@@ -1,14 +1,20 @@
 //! Spends and portal recoveries: the published encodings, and what the builder
 //! accepts and refuses.
-#![cfg(feature = "poseidon-bls12-381")]
+#![cfg(feature = "bls12-381")]
+
+use std::num::{NonZeroU16, NonZeroU64};
 
 use curvy_core::account_secret::AccountSecret;
-use curvy_core::bls12_381::delivery::delivery_word;
+use curvy_core::bls12_381::delivery::{AddressRecord, delivery_word};
 use curvy_core::bls12_381::field::{Fr, fr_from_dec, fr_to_be_32, fr_to_dec};
 use curvy_core::bls12_381::hash_ownership::{InvalidNote, SpendKey, delivered_note, note_id};
 use curvy_core::bls12_381::notes_mmr::{NotePath, NotesMmr};
+use curvy_core::bls12_381::received::{ReceiveError, ReceivedNotes};
 use curvy_core::bls12_381::spend::*;
-use curvy_core::mlkem_delivery::{ANNOUNCEMENT_LEN, MAX_AMOUNT, NoteSlot, SHORT_RECORD_LEN};
+use curvy_core::mlkem_delivery::{
+    ANNOUNCEMENT_LEN, MAX_AMOUNT, MlKem1024ViewKey, NoteSlot, PaymentOutput, ReceivedOutput,
+    SHORT_RECORD_LEN, SpendContext, send_payment,
+};
 use serde_json::Value;
 
 fn text(value: &Value) -> &str {
@@ -72,7 +78,7 @@ fn published_spends_match() {
                 );
             }
             SpendEffects::Aggregation(AggregationEffects {
-                version: 1,
+                version: VERSION,
                 notes_root,
                 fee_rate: number(&spend["feeRate"]),
                 fee_pk_hash: fr(&spend["feePkHash"]),
@@ -81,7 +87,7 @@ fn published_spends_match() {
             })
         } else {
             SpendEffects::Withdrawal(WithdrawalEffects {
-                version: 1,
+                version: VERSION,
                 notes_root,
                 amount: number(&spend["amount"]),
                 token: number(&spend["token"]),
@@ -118,8 +124,9 @@ struct Wallet {
 }
 
 const TOKEN: u32 = 7;
+const VERSION: NonZeroU16 = NonZeroU16::MIN;
 const TARGET: SpendTarget = SpendTarget {
-    chain_id: 11_155_111,
+    chain_id: NonZeroU64::new(11_155_111).unwrap(),
     pool: [0x44; 20],
 };
 
@@ -144,7 +151,7 @@ impl Wallet {
     fn terms(&self, size: SpendSize) -> SpendTerms {
         SpendTerms {
             target: TARGET,
-            version: 1,
+            version: VERSION,
             size,
             token: TOKEN,
             notes_root: self.tree.root_at(self.tree.note_count()).unwrap(),
@@ -224,7 +231,7 @@ fn a_payment_states_its_notes_and_records() {
 
     let zero = Fr::from(0_u8);
     let effects = SpendEffects::Aggregation(AggregationEffects {
-        version: 1,
+        version: VERSION,
         notes_root: wallet.terms(SpendSize::Five).notes_root,
         fee_rate: 2,
         fee_pk_hash: fee_owner,
@@ -279,7 +286,7 @@ fn a_withdrawal_takes_whole_notes_and_carries_no_records() {
         .withdrawal([0xc0; 20], 5, 50_000)
         .unwrap();
     let effects = SpendEffects::Withdrawal(WithdrawalEffects {
-        version: 1,
+        version: VERSION,
         notes_root: wallet.terms(SpendSize::Two).notes_root,
         amount: 600,
         token: TOKEN,
@@ -392,6 +399,17 @@ fn inputs_are_checked_against_the_root() {
         builder.withdrawal([1; 20], 0, 0).unwrap_err(),
         SpendError::NoInputs
     );
+    let one = wallet.builder(SpendSize::Two, &[0]);
+    for (destination, fee, what) in [
+        ([0; 20], 0, "destination"),
+        (TARGET.pool, 0, "destination"),
+        ([1; 20], 401, "network fee"),
+    ] {
+        match one.withdrawal(destination, fee, 0).unwrap_err() {
+            SpendError::Effects(error) => assert_eq!(error.what(), what),
+            other => panic!("{other:?}"),
+        }
+    }
 
     let not_under_root = Err(SpendError::NoteNotUnderRoot);
     assert_eq!(
@@ -421,7 +439,7 @@ fn inputs_are_checked_against_the_root() {
     );
     assert_eq!(
         builder.add_input(&[0xff; 32], 400, wallet.path(first.2)),
-        invalid(InvalidNote::SharedSecret)
+        invalid(InvalidNote::NoteSecret)
     );
 
     builder
@@ -540,12 +558,13 @@ fn a_replaced_note_needs_a_new_record() {
     assert_eq!(builder.aggregation(2, owner).unwrap_err(), missing(0));
     builder.set_record(slot(0), &long(9)).unwrap();
     builder.set_fee_note(&secret(23), 1).unwrap();
+    builder.set_record(slot(2), &short(7)).unwrap();
     assert_eq!(builder.aggregation(2, owner).unwrap_err(), missing(3));
     builder.set_record(slot(3), &long(8)).unwrap();
     builder.aggregation(2, owner).unwrap();
 
     // Refused calls keep what was set.
-    let invalid = Err(SpendError::Note(InvalidNote::SharedSecret));
+    let invalid = Err(SpendError::Note(InvalidNote::NoteSecret));
     assert_eq!(builder.set_fee_note(&[0x40; 32], 1), invalid);
     for (index, length) in [(0, 0), (0, 23), (0, 1576), (0, 1593), (3, 24), (3, 0)] {
         let set = builder.set_record(slot(index), &vec![1; length]);
@@ -602,7 +621,7 @@ fn the_protocol_fee_rounds_down() {
 #[test]
 fn effects_out_of_range_are_refused() {
     let withdrawal = WithdrawalEffects {
-        version: 1,
+        version: VERSION,
         notes_root: Fr::from(1_u8),
         amount: 2 * MAX_AMOUNT,
         token: u32::MAX,
@@ -619,7 +638,7 @@ fn effects_out_of_range_are_refused() {
         (&|e| e.amount += 1, "amount"),
         (&|e| e.amount = 0, "amount"),
         (&|e| e.network_fee += 1, "network fee"),
-        (&|e| e.version = 0, "version"),
+        (&|e| e.destination = [0; 20], "destination"),
     ];
     for (change, what) in changes {
         let mut effects = withdrawal.clone();
@@ -629,6 +648,17 @@ fn effects_out_of_range_are_refused() {
             format!("{what} is out of range")
         );
     }
+    let whole = WithdrawalEffects {
+        amount: 500,
+        network_fee: 500,
+        ..withdrawal.clone()
+    };
+    assert!(encode(&whole).is_ok());
+    let more = WithdrawalEffects {
+        network_fee: 501,
+        ..whole
+    };
+    assert_eq!(encode(&more).unwrap_err().what(), "network fee");
     let effects = SpendEffects::Withdrawal(withdrawal);
     for nullifiers in [0, 1, 3, 11] {
         assert!(bind_spend(&TARGET, &vec![Fr::from(1_u8); nullifiers], &effects).is_err());
@@ -674,6 +704,7 @@ fn proof_points_are_64_byte_coordinates() {
         ("/pi_c/0", "0x7"),
         ("/pi_c/0", "07"),
         ("/pi_c/0", modulus),
+        ("/pi_c/0", &"9".repeat(200_000)),
     ] {
         let mut changed = proof.clone();
         *changed.pointer_mut(pointer).unwrap() = value.into();
@@ -682,6 +713,12 @@ fn proof_points_are_64_byte_coordinates() {
             None,
             "{pointer} {value}"
         );
+    }
+    for pointer in ["/pi_a", "/pi_b", "/pi_b/1", "/pi_c"] {
+        let mut longer = proof.clone();
+        let array = longer.pointer_mut(pointer).unwrap().as_array_mut().unwrap();
+        array.push(array[0].clone());
+        assert_eq!(proof_points(&longer.to_string()), None, "{pointer}");
     }
     assert_eq!(proof_points("{}"), None);
     assert_eq!(proof_points("not json"), None);
@@ -695,7 +732,7 @@ fn a_recovery_is_bound_to_its_portal_token_and_recipient() {
     let mut to = [0; 20];
     to[18..].copy_from_slice(&[0xbe, 0xef]);
     let call = PortalRecoveryCall {
-        chain_id: 31337,
+        chain_id: NonZeroU64::new(31337).unwrap(),
         portal,
         token: [0xee; 20],
         to,
@@ -753,4 +790,287 @@ fn a_recovery_is_bound_to_its_portal_token_and_recipient() {
     );
     assert_eq!(fr(&input["token"]), words[3]);
     assert!(prepare_portal_recovery(&key, &[0x40; 32], &call).is_err());
+}
+
+struct Party {
+    account: AccountSecret,
+    view_key: MlKem1024ViewKey,
+    record: AddressRecord,
+}
+
+fn party(value: u8) -> Party {
+    let account = AccountSecret::from_device_copy(&[value; 32]).unwrap();
+    let view_key = MlKem1024ViewKey::from_account_secret(&account, 0);
+    let record = AddressRecord::of_account(&account, 0);
+    Party {
+        account,
+        view_key,
+        record,
+    }
+}
+
+/// The note id of an opened output of `party`.
+fn note_of(party: &Party, output: &ReceivedOutput) -> Fr {
+    let pk_hash = SpendKey::from_account_secret(&party.account).pk_hash();
+    delivered_note(pk_hash, &output.note_secret, output.amount, output.token_id)
+        .unwrap()
+        .note_id
+}
+
+/// Payee, spender and fee owner each find their note in the posted bytes alone.
+#[test]
+fn every_party_finds_its_note_in_the_posted_spend() {
+    let wallet = wallet();
+    let (payee, spender, fee_owner) = (party(8), party(9), party(7));
+    let mut builder = wallet.builder(SpendSize::Two, &[0, 1]);
+    let paid = builder.pay(slot(0), &payee.record, 500).unwrap();
+    let kept = builder.keep(slot(2), &spender.view_key, 499).unwrap();
+    assert_eq!(builder.pay_fee(2, &fee_owner.record), Ok(1));
+    let spend = builder.aggregation(2, fee_owner.record.pk_hash()).unwrap();
+
+    let (size, effects) = SpendEffects::from_bytes(&spend.bound().effects).unwrap();
+    assert_eq!(size, SpendSize::Two);
+    let SpendEffects::Aggregation(effects) = effects else {
+        panic!("an aggregation");
+    };
+    let proof = spend.proof_bytes(&[0; 512], NotesRootName::Current);
+    let records = decode_records(&proof[549..]).unwrap();
+    assert!(records[1].is_empty());
+
+    let received = payee.view_key.scan_announcement(records[0]).unwrap();
+    assert_eq!(note_of(&payee, &received.output), effects.note_ids[0]);
+    assert_eq!(paid.note_id, effects.note_ids[0]);
+    assert_eq!(paid.payment_secret, received.payment_secret);
+
+    let own = spender.view_key.self_records(&SpendContext {
+        chain_id: TARGET.chain_id,
+        pool: TARGET.pool,
+        first_nullifier: fr_to_be_32(&spend.nullifiers()[0]),
+    });
+    let change = own
+        .open(
+            slot(2),
+            records[2].try_into().unwrap(),
+            &fr_to_be_32(&effects.note_ids[2]),
+        )
+        .unwrap();
+    assert_eq!((change.amount, change.token_id), (499, TOKEN));
+    assert_eq!(note_of(&spender, &change), kept);
+    assert_eq!(kept, effects.note_ids[2]);
+
+    let fee = fee_owner.view_key.scan_announcement(records[3]).unwrap();
+    assert_eq!(fee.output.amount, 1);
+    assert_eq!(note_of(&fee_owner, &fee.output), effects.note_ids[3]);
+}
+
+#[test]
+fn paid_and_kept_notes_are_replaced_whole() {
+    let wallet = wallet();
+    let (payee, spender, fee_owner) = (party(8), party(9), party(7));
+    let fee_key = fee_owner.record.pk_hash();
+    let mut builder = wallet.builder(SpendSize::Two, &[]);
+    assert_eq!(
+        builder.keep(slot(1), &spender.view_key, 1),
+        Err(SpendError::NoInputs)
+    );
+    let mut builder = wallet.builder(SpendSize::Two, &[0, 1]);
+    for refused in [
+        builder.pay(slot(3), &payee.record, 1).map(|_| ()),
+        builder.keep(slot(3), &spender.view_key, 1).map(|_| ()),
+        builder.clear_output(slot(3)),
+    ] {
+        assert_eq!(refused, Err(SpendError::FeeSlot));
+    }
+    let amount = Err(SpendError::Note(InvalidNote::Amount));
+    for value in [0, MAX_AMOUNT + 1] {
+        let paid = builder.pay(slot(0), &payee.record, value).map(|_| ());
+        assert_eq!(paid, amount);
+        let kept = builder.keep(slot(0), &spender.view_key, value).map(|_| ());
+        assert_eq!(kept, amount);
+    }
+
+    // A first try at 2 in a thousand, then the same payment at 100.
+    let first = builder.pay(slot(0), &payee.record, 500).unwrap();
+    builder.keep(slot(1), &spender.view_key, 499).unwrap();
+    assert_eq!(builder.pay_fee(2, &fee_owner.record), Ok(1));
+    builder.aggregation(2, fee_key).unwrap();
+    let second = builder.pay(slot(0), &payee.record, 500).unwrap();
+    assert_ne!(first.note_id, second.note_id);
+    builder.keep(slot(1), &spender.view_key, 450).unwrap();
+    assert_eq!(builder.pay_fee(100, &fee_owner.record), Ok(50));
+    builder.aggregation(100, fee_key).unwrap();
+
+    // Nothing leaves the account, so there is no fee note.
+    builder.clear_output(slot(0)).unwrap();
+    builder.keep(slot(1), &spender.view_key, 1000).unwrap();
+    assert_eq!(builder.pay_fee(100, &fee_owner.record), Ok(0));
+    let spend = builder.aggregation(100, fee_key).unwrap();
+    let proof = spend.proof_bytes(&[0; 512], NotesRootName::Current);
+    let lengths = decode_records(&proof[549..]).unwrap().map(<[u8]>::len);
+    assert_eq!(lengths, [0, SHORT_RECORD_LEN, 0, 0]);
+}
+
+/// A linked record opens only beside the announcement it was made for.
+#[test]
+fn a_new_fee_announcement_drops_linked_records_and_keeps_change() {
+    let wallet = wallet();
+    let (spender, fee_owner) = (party(9), party(7));
+    let fee_key = fee_owner.record.pk_hash();
+    let with_linked = || {
+        let mut builder = wallet.builder(SpendSize::Two, &[0, 1]);
+        builder.keep(slot(1), &spender.view_key, 499).unwrap();
+        builder
+            .set_output(slot(2), fee_key, &secret(12), 500)
+            .unwrap();
+        builder.set_fee_note(&secret(13), 1).unwrap();
+        builder.set_record(slot(3), &long(3)).unwrap();
+        builder.set_record(slot(2), &short(2)).unwrap();
+        builder.aggregation(2, fee_key).unwrap();
+        builder
+    };
+    let missing = SpendError::Record { slot: 2 };
+    let mut builder = with_linked();
+    builder.set_record(slot(3), &long(3)).unwrap();
+    builder.aggregation(2, fee_key).unwrap();
+    builder.set_record(slot(3), &long(4)).unwrap();
+    assert_eq!(builder.aggregation(2, fee_key).unwrap_err(), missing);
+
+    let mut builder = with_linked();
+    builder.set_fee_note(&secret(14), 1).unwrap();
+    builder.set_record(slot(3), &long(4)).unwrap();
+    assert_eq!(builder.aggregation(2, fee_key).unwrap_err(), missing);
+    builder.set_record(slot(2), &short(5)).unwrap();
+    builder.aggregation(2, fee_key).unwrap();
+
+    let mut builder = with_linked();
+    assert_eq!(builder.pay_fee(2, &fee_owner.record), Ok(1));
+    assert_eq!(builder.aggregation(2, fee_key).unwrap_err(), missing);
+
+    // A refused fee note changes nothing.
+    let mut builder = with_linked();
+    let amount = Err(SpendError::Note(InvalidNote::Amount));
+    for value in [0, MAX_AMOUNT + 1] {
+        assert_eq!(builder.set_fee_note(&secret(14), value), amount);
+    }
+    builder.aggregation(2, fee_key).unwrap();
+    builder.clear_fee_note();
+    let error = builder.aggregation(2, fee_key).unwrap_err();
+    assert_eq!(error, SpendError::FeeNote);
+}
+
+#[test]
+fn effects_read_back_and_nothing_else_does() {
+    let wallet = wallet();
+    let owner = key(7).pk_hash();
+    let aggregation = payment(&wallet, SpendSize::Five)
+        .aggregation(2, owner)
+        .unwrap();
+    let withdrawal = wallet
+        .builder(SpendSize::Ten, &[0, 1])
+        .withdrawal([0xc0; 20], 5, 50_000)
+        .unwrap();
+    for (spend, size) in [
+        (&aggregation, SpendSize::Five),
+        (&withdrawal, SpendSize::Ten),
+    ] {
+        let bytes = &spend.bound().effects;
+        let (read_size, effects) = SpendEffects::from_bytes(bytes).unwrap();
+        assert_eq!(read_size, size);
+        assert_eq!(effects.to_bytes(size).as_ref(), Ok(bytes));
+        assert_eq!(
+            bind_spend(&TARGET, spend.nullifiers(), &effects).unwrap(),
+            *spend.bound()
+        );
+        let refusal = |bytes: &[u8]| SpendEffects::from_bytes(bytes).unwrap_err().what();
+        for length in 0..bytes.len() {
+            assert_eq!(refusal(&bytes[..length]), "length", "{length} bytes");
+        }
+        assert_eq!(refusal(&[&bytes[..], &[0]].concat()), "length");
+        let changed = |at: std::ops::Range<usize>, value: u8| {
+            let mut bytes = bytes.clone();
+            bytes[at].fill(value);
+            refusal(&bytes)
+        };
+        assert_eq!(changed(0..1, 3), "family");
+        assert_eq!(changed(1..2, 3), "size");
+        assert_eq!(changed(2..4, 0), "version");
+        assert_eq!(changed(4..36, 0xff), "notes root");
+        if size == SpendSize::Five {
+            assert_eq!(changed(36..38, 0xff), "fee rate");
+            assert_eq!(changed(38..70, 0xff), "fee owner");
+            assert_eq!(changed(294..326, 0xff), "note id or delivery word");
+        } else {
+            assert_eq!(changed(36..37, 1), "amount");
+            assert_eq!(changed(36..68, 0), "amount");
+            assert_eq!(changed(72..92, 0), "destination");
+            assert_eq!(changed(92..104, 1), "network fee");
+        }
+    }
+}
+
+#[test]
+fn records_read_back_and_nothing_else_does() {
+    let (announcement, short) = (long(1), short(2));
+    let records: [&[u8]; 4] = [&announcement, b"", &short, &announcement];
+    let bytes = encode_records(&records).unwrap();
+    assert_eq!(decode_records(&bytes), Some(records));
+    for length in 0..bytes.len() {
+        assert_eq!(decode_records(&bytes[..length]), None, "{length} bytes");
+    }
+    assert_eq!(decode_records(&[&bytes[..], &[0]].concat()), None);
+    let odd = encode_records(&[&[7; 25], b"", b"", b""]).unwrap();
+    assert_eq!(decode_records(&odd), None);
+}
+
+/// A payer that posts one announcement for two notes with one id is paid for once.
+#[test]
+fn a_note_id_is_counted_once() {
+    let payee = party(8);
+    let output = PaymentOutput {
+        amount: 100,
+        token_id: TOKEN,
+    };
+    let sent = send_payment(payee.record.view_public_key(), &output).unwrap();
+    let opened = payee
+        .view_key
+        .scan_announcement(&sent.announcement)
+        .unwrap()
+        .output;
+    let posted = fr_to_be_32(&note_of(&payee, &opened));
+    let mut notes = ReceivedNotes::new(payee.record.pk_hash());
+
+    let mut other = posted;
+    other[31] ^= 1;
+    assert_eq!(notes.receive(&opened, &other), Err(ReceiveError::NotPosted));
+    let mut altered = opened.clone();
+    altered.amount += 1;
+    assert_eq!(
+        notes.receive(&altered, &posted),
+        Err(ReceiveError::NotPosted)
+    );
+    altered.amount = 0;
+    assert_eq!(
+        notes.receive(&altered, &posted),
+        Err(ReceiveError::Note(InvalidNote::Amount))
+    );
+    assert_eq!(notes.note_ids().len(), 0);
+
+    let note = notes.receive(&opened, &posted).unwrap();
+    assert_eq!(fr_to_be_32(&note.note_id), posted);
+    assert_eq!(notes.receive(&opened, &posted), Err(ReceiveError::Repeated));
+
+    let stored: Vec<[u8; 32]> = notes.note_ids().copied().collect();
+    let mut restored = ReceivedNotes::restore(payee.record.pk_hash(), stored);
+    assert_eq!(
+        restored.receive(&opened, &posted),
+        Err(ReceiveError::Repeated)
+    );
+    assert!(restored.forget(&posted) && !restored.forget(&posted));
+    restored.receive(&opened, &posted).unwrap();
+
+    let mut stranger = ReceivedNotes::new(party(6).record.pk_hash());
+    assert_eq!(
+        stranger.receive(&opened, &posted),
+        Err(ReceiveError::NotPosted)
+    );
 }

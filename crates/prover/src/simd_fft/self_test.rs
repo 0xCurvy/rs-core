@@ -14,11 +14,14 @@
 //! `wasm-simd-selftest` only.
 
 use ark_ff::{One, PrimeField, UniformRand, Zero};
-use ark_poly::{EvaluationDomain, GeneralEvaluationDomain};
+use ark_poly::EvaluationDomain;
+#[cfg(feature = "bn254")]
+use ark_poly::GeneralEvaluationDomain;
 use ark_std::rand::{Rng, SeedableRng, rngs::StdRng};
 use core::arch::wasm32::{u32x4, u32x4_extract_lane};
 use wasm_bindgen::prelude::{JsError, wasm_bindgen};
 
+#[cfg(feature = "bn254")]
 use super::bn254::Bn254Fr;
 use super::fr29::Fr29;
 use super::ntt;
@@ -27,6 +30,7 @@ use super::ntt;
 use super::bls12_381::Bls12381Fr;
 
 /// BN254's domain, arkworks' (its roots are snarkjs's).
+#[cfg(feature = "bn254")]
 type Bn254Domain = GeneralEvaluationDomain<ark_bn254::Fr>;
 /// BLS12-381's domain, on snarkjs's roots of unity.
 #[cfg(feature = "bls12-381")]
@@ -41,7 +45,9 @@ trait Kit {
     const OWN_ROOTS: bool;
 }
 
+#[cfg(feature = "bn254")]
 struct Bn254;
+#[cfg(feature = "bn254")]
 impl Kit for Bn254 {
     type P = Bn254Fr;
     type D = Bn254Domain;
@@ -67,9 +73,15 @@ type Fr<K> = <<K as Kit>::P as Fr29>::Fr;
 #[wasm_bindgen(js_name = simdFftSelfTest)]
 pub fn simd_fft_self_test(min_log: u32, max_log: u32, seed: u32) -> u32 {
     assert!((3..=24).contains(&min_log) && min_log <= max_log && max_log <= 24);
-    let checks = self_test::<Bn254>(min_log, max_log, seed);
+    let mut checks = 0;
+    #[cfg(feature = "bn254")]
+    {
+        checks += self_test::<Bn254>(min_log, max_log, seed);
+    }
     #[cfg(feature = "bls12-381")]
-    let checks = checks + self_test::<Bls12381>(min_log, max_log, seed);
+    {
+        checks += self_test::<Bls12381>(min_log, max_log, seed);
+    }
     checks
 }
 
@@ -223,9 +235,15 @@ pub fn simd_fft_stress(seed: u32, max_log: u32) -> Result<u32, JsError> {
     if !(3..=20).contains(&max_log) {
         return Err(JsError::new("max_log must be in 3..=20"));
     }
-    let checks = stress::<Bn254>(seed, max_log)?;
+    let mut checks = 0;
+    #[cfg(feature = "bn254")]
+    {
+        checks += stress::<Bn254>(seed, max_log)?;
+    }
     #[cfg(feature = "bls12-381")]
-    let checks = checks + stress::<Bls12381>(seed, max_log)?;
+    {
+        checks += stress::<Bls12381>(seed, max_log)?;
+    }
     Ok(checks)
 }
 
@@ -353,6 +371,7 @@ impl<K: Kit> FftBench<K> {
 }
 
 enum Bench {
+    #[cfg(feature = "bn254")]
     Bn254(FftBench<Bn254>),
     #[cfg(feature = "bls12-381")]
     Bls12381(FftBench<Bls12381>),
@@ -381,6 +400,7 @@ impl SimdFftBench {
         }
         let seed = u64::from(seed);
         match curve {
+            #[cfg(feature = "bn254")]
             1 => Ok(SimdFftBench(Bench::Bn254(FftBench::new(log_size, seed)))),
             #[cfg(feature = "bls12-381")]
             2 => Ok(SimdFftBench(Bench::Bls12381(FftBench::new(log_size, seed)))),
@@ -390,6 +410,7 @@ impl SimdFftBench {
 
     pub fn simd(&self) -> u32 {
         match &self.0 {
+            #[cfg(feature = "bn254")]
             Bench::Bn254(bench) => checksum(&bench.simd()),
             #[cfg(feature = "bls12-381")]
             Bench::Bls12381(bench) => checksum(&bench.simd()),
@@ -398,6 +419,7 @@ impl SimdFftBench {
 
     pub fn ark(&self) -> u32 {
         match &self.0 {
+            #[cfg(feature = "bn254")]
             Bench::Bn254(bench) => checksum(&bench.ark()),
             #[cfg(feature = "bls12-381")]
             Bench::Bls12381(bench) => checksum(&bench.ark()),
@@ -407,6 +429,7 @@ impl SimdFftBench {
     /// Both paths against each other; throws on a mismatch.
     pub fn check(&self) -> Result<(), JsError> {
         let same = match &self.0 {
+            #[cfg(feature = "bn254")]
             Bench::Bn254(bench) => bench.simd() == bench.ark(),
             #[cfg(feature = "bls12-381")]
             Bench::Bls12381(bench) => bench.simd() == bench.ark(),

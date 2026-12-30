@@ -1,23 +1,22 @@
-//! The BLS12-381 exports: the resident prover, the two notes-tree forms and the
-//! calldata binding. Field elements are elements of the BLS12-381 scalar field
-//! and cross the boundary canonical: a decimal has no sign or leading zero and
-//! is below the modulus, a packed element is below it too, and nothing is
-//! reduced.
+//! The BLS12-381 exports: the resident prover and the calldata binding. Field
+//! elements cross the boundary canonical: a decimal has no sign or leading zero
+//! and is below the scalar-field modulus, a packed element is below it too, and
+//! nothing is reduced.
 
 use curvy_core::bls12_381::Fr;
 use curvy_prover::bls12_381::Bls12_381;
 use napi::Result;
 use napi::{
     Env,
-    bindgen_prelude::{AsyncTask, Buffer, Object, ObjectFinalize},
+    bindgen_prelude::{AsyncTask, Either, Object, ObjectFinalize},
 };
 use napi_derive::napi;
 
 use crate::{
-    PendingCommitmentInput, ResidentProverOptions,
-    bound::{BoundPendingCommitmentInput, CalldataBinding, calldata_json, calldata_packed},
-    resident::{InitializeTask, Resident, ResidentClass},
-    trees::{Frontier, IndexedTree, u32_from_js},
+    ResidentProverOptions,
+    calldata::{CalldataBinding, calldata_json, calldata_packed},
+    input::Packed,
+    resident::{InitializeTask, Resident, ResidentClass, circuit_input},
 };
 
 /// HAWK resident prover over BLS12-381. Circuit identity and dimensions come
@@ -106,9 +105,20 @@ impl Bls12381ResidentProver {
         self.resident.closed()
     }
 
-    #[napi(ts_return_type = "Promise<ProofResult>", catch_unwind)]
-    pub fn prove<'env>(&self, env: &'env Env, input_json: String) -> Result<Object<'env>> {
-        self.resident.prove(env, input_json)
+    /// Prove one circuit input, JSON as a string or as UTF-8 bytes. An input that
+    /// holds a secret belongs in a `Buffer`, which the caller erases with
+    /// `fill(0)` once this returns; a string cannot be erased.
+    #[napi(
+        ts_args_type = "inputJson: string | Buffer",
+        ts_return_type = "Promise<ProofResult>",
+        catch_unwind
+    )]
+    pub fn prove<'env>(
+        &self,
+        env: &'env Env,
+        input_json: Either<String, Packed>,
+    ) -> Result<Object<'env>> {
+        self.resident.prove(env, circuit_input(input_json))
     }
 
     /// Stop accepting proofs and release the native key and worker pool.
@@ -144,277 +154,7 @@ impl ResidentClass for Bls12381ResidentProver {
     }
 }
 
-/// Native indexed Poseidon tree over the BLS12-381 scalar field, used by
-/// backend services. `buildBoundPendingCommitment` is the adapter for the
-/// calldata-bound pending-notes circuit, `buildPendingCommitment` for the
-/// SHA-256 one.
-#[napi]
-pub struct Bls12381IndexedMerkleTree {
-    tree: IndexedTree<Fr>,
-}
-
-#[napi]
-impl Bls12381IndexedMerkleTree {
-    /// `depth` is an integer from 0 to 4294967295 and `leavesJson` a JSON array
-    /// of at most `2 ** depth` canonical decimal strings; anything else throws
-    /// `InvalidArg` or, for more leaves than the tree holds, `GenericFailure`.
-    #[napi(constructor, catch_unwind)]
-    pub fn new(depth: f64, leaves_json: String) -> Result<Self> {
-        Ok(Self {
-            tree: IndexedTree::new(u32_from_js(depth, "depth")?, &leaves_json)?,
-        })
-    }
-
-    /// Construct directly from concatenated canonical 32-byte big-endian
-    /// BLS12-381 scalar-field elements, avoiding decimal strings and a JSON
-    /// array. `depth` is an integer from 0 to 4294967295.
-    #[napi(factory, js_name = "fromPackedLeaves", catch_unwind)]
-    pub fn from_packed_leaves(depth: f64, packed_leaves: Buffer) -> Result<Self> {
-        Ok(Self {
-            tree: IndexedTree::from_packed_leaves(u32_from_js(depth, "depth")?, &packed_leaves)?,
-        })
-    }
-
-    #[napi(catch_unwind)]
-    pub fn root(&self) -> String {
-        self.tree.root()
-    }
-
-    /// Return the root as one canonical 32-byte big-endian field element.
-    #[napi(js_name = "rootPacked", catch_unwind)]
-    pub fn root_packed(&self) -> Buffer {
-        self.tree.root_packed().into()
-    }
-
-    #[napi(getter, catch_unwind)]
-    pub fn leaf_count(&self) -> u32 {
-        self.tree.leaf_count()
-    }
-
-    /// Advance the tree transactionally: the live tree changes only after all
-    /// insertions, sibling proofs, and the circuit input hash succeed.
-    ///
-    /// The input of the SHA-256 pending-notes circuit. The calldata-bound
-    /// circuit takes `buildBoundPendingCommitment`'s.
-    #[napi(catch_unwind)]
-    pub fn build_pending_commitment(
-        &mut self,
-        batch_size: f64,
-        pending_note_ids_json: String,
-    ) -> Result<PendingCommitmentInput> {
-        self.tree
-            .build_pending_commitment(batch_size, &pending_note_ids_json)
-    }
-
-    /// Packed counterpart to `buildPendingCommitment`. Each pending note id is
-    /// a canonical 32-byte big-endian BLS12-381 scalar-field element.
-    #[napi(js_name = "buildPendingCommitmentPacked", catch_unwind)]
-    pub fn build_pending_commitment_packed(
-        &mut self,
-        batch_size: f64,
-        pending_note_ids: Buffer,
-    ) -> Result<PendingCommitmentInput> {
-        self.tree
-            .build_pending_commitment_packed(batch_size, &pending_note_ids)
-    }
-
-    /// Append the batch and return the calldata-bound pending-notes circuit's
-    /// input for it. Nothing changes unless every id is accepted: `batchSize` an
-    /// integer from 1 to 4096, at least one id, at most `batchSize`, none zero,
-    /// none repeated, none already in the tree.
-    #[napi(js_name = "buildBoundPendingCommitment", catch_unwind)]
-    pub fn build_bound_pending_commitment(
-        &mut self,
-        batch_size: f64,
-        pending_note_ids_json: String,
-    ) -> Result<BoundPendingCommitmentInput> {
-        self.tree
-            .build_bound_pending_commitment(batch_size, &pending_note_ids_json)
-    }
-
-    /// Packed counterpart to `buildBoundPendingCommitment`. Each pending note id
-    /// is a canonical 32-byte big-endian BLS12-381 scalar-field element.
-    #[napi(js_name = "buildBoundPendingCommitmentPacked", catch_unwind)]
-    pub fn build_bound_pending_commitment_packed(
-        &mut self,
-        batch_size: f64,
-        pending_note_ids: Buffer,
-    ) -> Result<BoundPendingCommitmentInput> {
-        self.tree
-            .build_bound_pending_commitment_packed(batch_size, &pending_note_ids)
-    }
-
-    /// The calldata-bound circuit's `frontier` input for the next batch: the
-    /// left-hand node at each level where the next free leaf's path turns right,
-    /// and zero where it turns left. Decimal strings, bottom to top.
-    #[napi(js_name = "nextLeafFrontier", catch_unwind)]
-    pub fn next_leaf_frontier(&self) -> Result<Vec<String>> {
-        self.tree.next_leaf_frontier()
-    }
-}
-
-/// Constant-space frontier of the notes tree over the BLS12-381 scalar field:
-/// the completed subtrees along its right-hand edge, at most one per level, and
-/// the leaf count.
-///
-/// It appends leaves and builds the pending-notes-commitment circuit input
-/// exactly as `Bls12381IndexedMerkleTree` does, but holds no leaf, so its size
-/// does not depend on how many notes the tree contains (a depth-30 snapshot is
-/// at most 1,015 bytes). A prover that only ever appends needs nothing more.
-///
-/// Two things it cannot do, because it has forgotten the leaves: prove that an
-/// earlier leaf is in the tree, and notice that a note id is already in it.
-/// Only a repeat inside one batch is rejected here.
-///
-/// A snapshot carries the field it was taken over: a BN254 snapshot is refused.
-#[napi]
-pub struct Bls12381NotesFrontier {
-    frontier: Frontier<Fr>,
-}
-
-#[napi]
-impl Bls12381NotesFrontier {
-    /// An empty frontier. `depth` and `shardHeight` are integers from 0 to
-    /// 4294967295, and `depth` at most 31. `shardHeight` must match whoever
-    /// else reads the snapshot; it does not affect roots or commitment inputs.
-    #[napi(constructor, catch_unwind)]
-    pub fn new(depth: f64, shard_height: f64) -> Result<Self> {
-        Ok(Self {
-            frontier: Frontier::new(
-                u32_from_js(depth, "depth")?,
-                u32_from_js(shard_height, "shardHeight")?,
-            )?,
-        })
-    }
-
-    /// An empty frontier with the production notes-tree geometry.
-    #[napi(factory, catch_unwind)]
-    pub fn production() -> Self {
-        Self {
-            frontier: Frontier::production(),
-        }
-    }
-
-    /// Restore a frontier from `snapshot()` bytes. The indexer stores the same
-    /// format with each block, so a prover can start from the block whose root
-    /// the chain has instead of replaying every leaf.
-    #[napi(factory, js_name = "fromSnapshot", catch_unwind)]
-    pub fn from_snapshot(snapshot: Buffer) -> Result<Self> {
-        Ok(Self {
-            frontier: Frontier::from_snapshot(&snapshot)?,
-        })
-    }
-
-    /// The canonical versioned snapshot of this frontier.
-    #[napi(catch_unwind)]
-    pub fn snapshot(&self) -> Buffer {
-        self.frontier.snapshot().into()
-    }
-
-    #[napi(catch_unwind)]
-    pub fn root(&self) -> String {
-        self.frontier.root()
-    }
-
-    /// Return the root as one canonical 32-byte big-endian field element.
-    #[napi(js_name = "rootPacked", catch_unwind)]
-    pub fn root_packed(&self) -> Buffer {
-        self.frontier.root_packed().into()
-    }
-
-    #[napi(getter, catch_unwind)]
-    pub fn leaf_count(&self) -> u32 {
-        self.frontier.leaf_count()
-    }
-
-    /// Depth of the tree this frontier belongs to. A restored snapshot carries
-    /// its own, so check it against the depth the caller expects.
-    #[napi(getter, catch_unwind)]
-    pub fn depth(&self) -> u32 {
-        self.frontier.depth()
-    }
-
-    /// Append leaves in order, all or none. This is how a frontier is rebuilt
-    /// from the committed notes, a page at a time, when no snapshot is at hand.
-    #[napi(catch_unwind)]
-    pub fn append(&mut self, leaves_json: String) -> Result<()> {
-        self.frontier.append(&leaves_json)
-    }
-
-    /// Packed counterpart to `append`. Each leaf is a canonical 32-byte
-    /// big-endian BLS12-381 scalar-field element.
-    #[napi(js_name = "appendPacked", catch_unwind)]
-    pub fn append_packed(&mut self, leaves: Buffer) -> Result<()> {
-        self.frontier.append_packed(&leaves)
-    }
-
-    /// Advance the frontier transactionally and return the same circuit input
-    /// `Bls12381IndexedMerkleTree.buildPendingCommitment` returns for the same
-    /// tree and notes. Take `snapshot()` first to be able to go back if the
-    /// commit built from this input does not land.
-    ///
-    /// The input of the SHA-256 pending-notes circuit. The calldata-bound
-    /// circuit takes `buildBoundPendingCommitment`'s.
-    #[napi(catch_unwind)]
-    pub fn build_pending_commitment(
-        &mut self,
-        batch_size: f64,
-        pending_note_ids_json: String,
-    ) -> Result<PendingCommitmentInput> {
-        self.frontier
-            .build_pending_commitment(batch_size, &pending_note_ids_json)
-    }
-
-    /// Packed counterpart to `buildPendingCommitment`. Each pending note id is
-    /// a canonical 32-byte big-endian BLS12-381 scalar-field element.
-    #[napi(js_name = "buildPendingCommitmentPacked", catch_unwind)]
-    pub fn build_pending_commitment_packed(
-        &mut self,
-        batch_size: f64,
-        pending_note_ids: Buffer,
-    ) -> Result<PendingCommitmentInput> {
-        self.frontier
-            .build_pending_commitment_packed(batch_size, &pending_note_ids)
-    }
-
-    /// Append the batch and return the calldata-bound pending-notes circuit's
-    /// input for it. Nothing changes unless every id is accepted: `batchSize` an
-    /// integer from 1 to 4096, at least one id, at most `batchSize`, none zero,
-    /// none repeated. A frontier holds no leaves, so an id already in the tree
-    /// goes unnoticed.
-    #[napi(js_name = "buildBoundPendingCommitment", catch_unwind)]
-    pub fn build_bound_pending_commitment(
-        &mut self,
-        batch_size: f64,
-        pending_note_ids_json: String,
-    ) -> Result<BoundPendingCommitmentInput> {
-        self.frontier
-            .build_bound_pending_commitment(batch_size, &pending_note_ids_json)
-    }
-
-    /// Packed counterpart to `buildBoundPendingCommitment`. Each pending note id
-    /// is a canonical 32-byte big-endian BLS12-381 scalar-field element.
-    #[napi(js_name = "buildBoundPendingCommitmentPacked", catch_unwind)]
-    pub fn build_bound_pending_commitment_packed(
-        &mut self,
-        batch_size: f64,
-        pending_note_ids: Buffer,
-    ) -> Result<BoundPendingCommitmentInput> {
-        self.frontier
-            .build_bound_pending_commitment_packed(batch_size, &pending_note_ids)
-    }
-
-    /// The calldata-bound circuit's `frontier` input for the next batch: the
-    /// left-hand node at each level where the next free leaf's path turns right,
-    /// and zero where it turns left. Decimal strings, bottom to top.
-    #[napi(js_name = "nextLeafFrontier", catch_unwind)]
-    pub fn next_leaf_frontier(&self) -> Result<Vec<String>> {
-        self.frontier.next_leaf_frontier()
-    }
-}
-
-/// Bind calldata words the way the aggregator's BLS12-381 bound circuits and
-/// contract do: `commitment` is the Poseidon chain over the words, `x` is
+/// Bind calldata words the way the pool's circuits and contract do: `commitment` is the Poseidon chain over the words, `x` is
 /// `keccak256(words ‖ commitment) mod r` and `y` the words evaluated at `x`,
 /// with `r` the BLS12-381 scalar modulus. `wordsJson` is a JSON array of at
 /// most 8,192 canonical decimal strings, each below `r`.
@@ -426,6 +166,8 @@ pub fn bls12_381_bind_calldata(words_json: String) -> Result<CalldataBinding> {
 /// Packed counterpart to `bls12381BindCalldata`. Each word is a canonical
 /// 32-byte big-endian BLS12-381 scalar-field element.
 #[napi(js_name = "bls12381BindCalldataPacked", catch_unwind)]
-pub fn bls12_381_bind_calldata_packed(words: Buffer) -> Result<CalldataBinding> {
+pub fn bls12_381_bind_calldata_packed(
+    #[napi(ts_arg_type = "Buffer")] words: Packed,
+) -> Result<CalldataBinding> {
     calldata_packed::<Fr>(&words)
 }

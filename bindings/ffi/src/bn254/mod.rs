@@ -1,14 +1,9 @@
-//! The BN254 exports: the deprecated `curvy_*` functions that have a
-//! `curvy_bls12_381_*` counterpart. Each is a thin wrapper over the bodies in
-//! [`crate::ops`]; deleting this module removes the BN254 surface.
+//! The BN254 exports, `curvy_*` without `bls12_381` in the name. All are deprecated.
 #![allow(deprecated)]
 
 mod crypto;
-
-mod signers;
-
 mod prover;
-
+mod signers;
 mod trees;
 
 pub use crypto::*;
@@ -16,19 +11,15 @@ pub use prover::*;
 pub use signers::*;
 pub use trees::*;
 
-use curvy_core::bls12_381::stealth::{ScanMatch, SendOutput, StealthError, ViewerMatch};
 use curvy_core::field::{Fr, try_fr_from_dec};
-use curvy_core::stealth;
 
-use crate::curve::{Curve, Stealth};
+use crate::curve::Curve;
 use crate::ops::prover::ProverRegistries;
-use crate::ops::trees::TreeRegistries;
 
 /// The BN254 curve: the scalar field of the BN254 circuits, whose pairing
 /// proves them.
 pub(crate) struct Bn254;
 
-static TREES: TreeRegistries<Fr> = TreeRegistries::new();
 static PROVERS: ProverRegistries<ark_bn254::Bn254> = ProverRegistries::new();
 
 /// Longest decimal accepted for a field-element argument.
@@ -46,47 +37,7 @@ impl Curve for Bn254 {
         try_fr_from_dec(s).map_err(|_| "invalid decimal field element".to_string())
     }
 
-    fn trees() -> &'static TreeRegistries<Fr> {
-        &TREES
-    }
-
     fn provers() -> &'static ProverRegistries<ark_bn254::Bn254> {
         &PROVERS
-    }
-}
-
-impl Stealth for Bn254 {
-    fn new_meta() -> Result<(String, String, String, String), StealthError> {
-        stealth::new_meta()
-    }
-
-    fn get_meta(k: &str, v: &str) -> Result<(String, String), StealthError> {
-        stealth::get_meta(k, v)
-    }
-
-    fn send(big_k: &str, big_v: &str) -> Result<(String, SendOutput), StealthError> {
-        stealth::send(big_k, big_v)
-    }
-
-    fn scan(
-        k: &str,
-        v: &str,
-        rs: &[String],
-        view_tags: &[String],
-    ) -> Result<Vec<ScanMatch>, StealthError> {
-        stealth::scan(k, v, rs, view_tags)
-    }
-
-    fn viewer_scan(
-        v: &str,
-        big_k: &str,
-        rs: &[String],
-        view_tags: &[String],
-    ) -> Result<Vec<ViewerMatch>, StealthError> {
-        stealth::viewer_scan(v, big_k, rs, view_tags)
-    }
-
-    fn is_valid_view_key(point: &str) -> bool {
-        stealth::is_valid_bn254_point(point)
     }
 }

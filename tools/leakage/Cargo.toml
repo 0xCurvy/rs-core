@@ -9,6 +9,9 @@ rust-version.workspace = true
 [lib]
 crate-type = ["staticlib", "rlib", "cdylib"]
 
+[lints]
+workspace = true
+
 [features]
 wasm = ["dep:wasm-bindgen"]
 

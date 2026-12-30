@@ -1,9 +1,6 @@
-//! The BLS12-381 boundary type and parsers, the calldata binding's limits and
-//! the pending-notes builders' refusals (feature `poseidon-bls12-381`).
-//!
-//! `bls12_381_vectors.rs` holds the values checked against the reference; this
-//! file holds the contracts around them.
-#![cfg(feature = "poseidon-bls12-381")]
+//! The BLS12-381 boundary type and parsers, and the calldata binding with its
+//! reference vectors and limits (feature `bls12-381`).
+#![cfg(feature = "bls12-381")]
 
 use ark_ff::{AdditiveGroup, BigInteger, PrimeField};
 use curvy_core::bls12_381::calldata::{
@@ -16,16 +13,9 @@ use curvy_core::bls12_381::field::{
     fr_from_be_32_packed, fr_from_be_bytes_mod, fr_from_biguint, fr_from_dec, fr_to_be_32,
     fr_to_be_32_packed, fr_to_biguint, fr_to_dec, try_fr_from_dec,
 };
-use curvy_core::bls12_381::imt::{
-    AppendableNotesTree, Imt, IndexedMerkleTree, NOTES_TREE_DEPTH, NotesFrontier, TreeError,
-};
-use curvy_core::bls12_381::witness::{
-    BoundPendingCommitment, MAX_PENDING_BATCH_SIZE, Note, PendingCommitmentError, Proof,
-    build_bound_pending_commitment, build_bound_pending_commitment_packed,
-    build_pending_commitment,
-};
 use curvy_core::poseidon_bls12_381::poseidon;
 use num_bigint::BigUint;
+use serde::Deserialize;
 
 const BN254_MODULUS_DEC: &str =
     "21888242871839275222246405745257275088548364400416034343698204186575808495617";
@@ -289,6 +279,7 @@ fn the_commitment_absorbs_fifteen_words_per_call_from_the_domain_plus_the_count(
     assert_ne!(calldata_commitment(&fourteen), calldata_commitment(&padded));
 }
 
+#[cfg(feature = "bn254")]
 #[test]
 #[allow(deprecated)]
 fn the_binding_differs_between_the_fields() {
@@ -303,263 +294,63 @@ fn the_binding_differs_between_the_fields() {
     assert_ne!(fr_to_dec(&bls.x), curvy_core::field::fr_to_dec(&bn254.x));
 }
 
-// ── Pending-notes builders ──────────────────────────────────────────────────────
+// ── Calldata binding: reference vectors ─────────────────────────────────────────
 
-fn ids(range: std::ops::Range<u64>) -> Vec<Fr> {
-    range.map(|i| Fr::from(1_000 + i)).collect()
+#[derive(Deserialize)]
+struct Vectors {
+    calldata: Vec<CalldataVector>,
 }
 
-fn assert_refused<T: AppendableNotesTree<Field = Fr>>(
-    tree: &mut T,
-    batch_size: usize,
-    note_ids: &[Fr],
-    expected: PendingCommitmentError,
-) {
-    let (root, leaf_count) = (tree.root(), tree.leaf_count());
+#[derive(Deserialize)]
+struct CalldataVector {
+    name: String,
+    words: Vec<String>,
+    commitment: String,
+    x: String,
+    y: String,
+}
+
+fn vectors() -> Vectors {
+    serde_json::from_str(include_str!("../testdata/bls12_381_calldata_vectors.json"))
+        .expect("parse vectors")
+}
+
+fn frs(values: &[String]) -> Vec<Fr> {
+    values.iter().map(|value| fr_from_dec(value)).collect()
+}
+
+/// `KNOWN.bls12381` of `calldataBinding.test.ts`.
+#[test]
+fn calldata_binding_of_the_words_1_2_3_matches_the_circuit_tests() {
+    let binding = bind_calldata(&[Fr::from(1u64), Fr::from(2u64), Fr::from(3u64)])
+        .expect("words are not empty");
     assert_eq!(
-        build_bound_pending_commitment(tree, batch_size, note_ids),
-        Err(expected)
+        fr_to_dec(&binding.commitment),
+        "10855474731355853343805641235361809991112699948243199371777541276611060055944"
     );
-    assert_eq!((tree.root(), tree.leaf_count()), (root, leaf_count));
-}
-
-fn assert_refused_packed<T: AppendableNotesTree<Field = Fr>>(
-    tree: &mut T,
-    batch_size: usize,
-    packed: &[u8],
-    expected: PendingCommitmentError,
-) {
-    let (root, leaf_count) = (tree.root(), tree.leaf_count());
     assert_eq!(
-        build_bound_pending_commitment_packed(tree, batch_size, packed),
-        Err(expected)
+        fr_to_dec(&binding.x),
+        "11803849896597247254042521430127988868207229689344086513497377315353929143347"
     );
-    assert_eq!((tree.root(), tree.leaf_count()), (root, leaf_count));
-}
-
-fn both_forms(depth: usize, existing: &[Fr]) -> (IndexedMerkleTree, NotesFrontier) {
-    let indexed = IndexedMerkleTree::from_leaves(depth, existing).expect("leaves fit");
-    let shard_height = if depth > 3 { 3 } else { 1 };
-    let mut frontier = NotesFrontier::new(depth, shard_height).expect("geometry is valid");
-    frontier.append_many(existing).expect("leaves fit");
-    (indexed, frontier)
+    assert_eq!(
+        fr_to_dec(&binding.y),
+        "1508746167632794316697443433512729192768801869667142933033099093731592640806"
+    );
 }
 
 #[test]
-fn a_bound_commitment_refuses_before_changing_the_tree() {
-    let existing = ids(0..5);
-    let (mut indexed, mut frontier) = both_forms(6, &existing);
-    let cases = [
-        (vec![], PendingCommitmentError::NoNotes),
-        (
-            ids(10..14),
-            PendingCommitmentError::BatchTooLarge {
-                count: 4,
-                batch_size: 3,
-            },
-        ),
-        (
-            vec![Fr::from(10u64), Fr::ZERO],
-            PendingCommitmentError::ZeroNoteId,
-        ),
-        (
-            vec![Fr::from(10u64), Fr::from(10u64)],
-            PendingCommitmentError::DuplicateNoteId,
-        ),
-    ];
-    for (note_ids, expected) in cases {
-        assert!(expected.is_caller_error(), "{expected}");
-        assert_refused(&mut indexed, 3, &note_ids, expected.clone());
-        assert_refused(&mut frontier, 3, &note_ids, expected);
+fn calldata_binding_matches_the_definitions() {
+    for vector in vectors().calldata {
+        let words = frs(&vector.words);
+        let binding = bind_calldata(&words).expect("words are not empty");
+        let name = &vector.name;
+        assert_eq!(fr_to_dec(&binding.commitment), vector.commitment, "{name}");
+        assert_eq!(fr_to_dec(&binding.x), vector.x, "{name}");
+        assert_eq!(fr_to_dec(&binding.y), vector.y, "{name}");
+        assert_eq!(
+            bind_calldata_packed(&fr_to_be_32_packed(&words)),
+            Ok(binding),
+            "{name}"
+        );
     }
-
-    // Only the indexed tree knows its leaves, so only it refuses one again.
-    let present = PendingCommitmentError::Tree(TreeError::DuplicateLeaf);
-    assert!(present.is_caller_error());
-    assert_refused(&mut indexed, 3, &[Fr::from(10u64), existing[0]], present);
-}
-
-#[test]
-fn a_batch_size_out_of_range_is_refused_before_anything_is_allocated() {
-    let existing = ids(0..5);
-    let (mut indexed, mut frontier) = both_forms(6, &existing);
-    let batch = ids(10..12);
-    let packed = fr_to_be_32_packed(&batch);
-    for batch_size in [0, MAX_PENDING_BATCH_SIZE + 1, usize::MAX / 32, usize::MAX] {
-        let expected = PendingCommitmentError::InvalidBatchSize { batch_size };
-        assert!(expected.is_caller_error());
-        assert_refused(&mut indexed, batch_size, &batch, expected.clone());
-        assert_refused(&mut frontier, batch_size, &batch, expected.clone());
-        assert_refused_packed(&mut indexed, batch_size, &packed, expected.clone());
-        assert_refused_packed(&mut frontier, batch_size, &packed, expected);
-    }
-
-    let commitment = build_bound_pending_commitment(&mut frontier, MAX_PENDING_BATCH_SIZE, &batch)
-        .expect("commit builds");
-    assert_eq!(commitment.pending_note_ids.len(), MAX_PENDING_BATCH_SIZE);
-    assert_eq!(commitment.words().len(), MAX_PENDING_BATCH_SIZE + 4);
-    assert!(commitment.words().len() <= MAX_CALLDATA_WORDS);
-}
-
-#[test]
-fn packed_ids_build_like_field_ids_and_are_checked_before_decoding() {
-    let existing = ids(0..5);
-    let (mut indexed, mut frontier) = both_forms(6, &existing);
-    let batch = ids(10..12);
-    let packed = fr_to_be_32_packed(&batch);
-    let cases = [
-        (
-            fr_to_be_32_packed(&ids(10..14)),
-            PendingCommitmentError::BatchTooLarge {
-                count: 4,
-                batch_size: 3,
-            },
-        ),
-        (
-            vec![0xff; 3 * 32 + 1],
-            PendingCommitmentError::BatchTooLarge {
-                count: 4,
-                batch_size: 3,
-            },
-        ),
-        (
-            packed[..40].to_vec(),
-            PendingCommitmentError::PackedNoteIds(PackedFieldsError::Length(40)),
-        ),
-        (
-            [packed.as_slice(), &[0xff; 32]].concat(),
-            PendingCommitmentError::PackedNoteIds(PackedFieldsError::NonCanonical(2)),
-        ),
-        (Vec::new(), PendingCommitmentError::NoNotes),
-    ];
-    for (bytes, expected) in cases {
-        assert!(expected.is_caller_error(), "{expected}");
-        assert_refused_packed(&mut indexed, 3, &bytes, expected.clone());
-        assert_refused_packed(&mut frontier, 3, &bytes, expected);
-    }
-
-    let mut reference = indexed.clone();
-    assert_eq!(
-        build_bound_pending_commitment_packed(&mut indexed, 3, &packed),
-        build_bound_pending_commitment(&mut reference, 3, &batch)
-    );
-    assert_eq!(indexed.root(), reference.root());
-}
-
-#[test]
-fn a_full_tree_is_a_failure_of_the_call_not_of_the_request() {
-    let depth = 3;
-    assert!(!PendingCommitmentError::Tree(TreeError::TreeFull { depth }).is_caller_error());
-    assert!(
-        !PendingCommitmentError::Tree(TreeError::InvalidSnapshot("corrupt".to_owned()))
-            .is_caller_error()
-    );
-
-    let (mut indexed, mut frontier) = both_forms(depth, &ids(0..7));
-    let full = PendingCommitmentError::Tree(TreeError::TreeFull { depth });
-    assert_refused(&mut indexed, 4, &ids(10..12), full.clone());
-    assert_refused(&mut frontier, 4, &ids(10..12), full);
-}
-
-#[test]
-fn a_bound_commitment_appends_like_the_tree_from_every_start() {
-    let depth = 6;
-    for existing in 0..20u64 {
-        for count in 1..=5u64 {
-            let mut tree =
-                IndexedMerkleTree::from_leaves(depth, &ids(0..existing)).expect("leaves fit");
-            let commitment: BoundPendingCommitment =
-                build_bound_pending_commitment(&mut tree, 8, &ids(existing..existing + count))
-                    .expect("commit builds");
-            let reference = Imt::from_leaves(depth, &ids(0..existing + count));
-            assert_eq!(commitment.new_notes_root, reference.root());
-            assert_eq!(commitment.current_note_index, existing);
-            assert_eq!(commitment.new_note_index, existing + count);
-            assert_eq!(
-                &commitment.pending_note_ids[count as usize..],
-                &[Fr::ZERO; 8][count as usize..]
-            );
-            assert_eq!(
-                bind_calldata(&commitment.words()).expect("words are not empty"),
-                commitment.binding
-            );
-        }
-    }
-}
-
-#[test]
-fn the_circuit_input_names_the_circuit_signals() {
-    let mut tree = NotesFrontier::new(4, 2).expect("geometry is valid");
-    let commitment =
-        build_bound_pending_commitment(&mut tree, 3, &ids(0..2)).expect("commit builds");
-    let input = serde_json::to_value(commitment.circuit_input()).expect("serializes");
-    assert_eq!(input["currentNoteIndex"], "0");
-    assert_eq!(input["pendingNoteIds"].as_array().map(Vec::len), Some(3));
-    assert_eq!(input["pendingNoteIds"][2], "0");
-    assert_eq!(input["frontier"].as_array().map(Vec::len), Some(4));
-    assert_eq!(input["x"], fr_to_dec(&commitment.binding.x));
-    assert_eq!(input.as_object().map(|object| object.len()), Some(5));
-    assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&commitment.circuit_input_json()).unwrap(),
-        input
-    );
-    assert_eq!(NOTES_TREE_DEPTH, 30);
-}
-
-#[test]
-#[should_panic(expected = "batch size exceeds 4096")]
-fn the_sha256_builder_refuses_a_batch_size_past_the_ceiling() {
-    build_pending_commitment(&Imt::new(2), 2, usize::MAX, &[]);
-}
-
-#[test]
-#[should_panic(expected = "tree_depth is not the tree's depth")]
-fn the_sha256_builder_refuses_a_depth_other_than_the_trees() {
-    build_pending_commitment(&Imt::new(2), 3, 1, &[Fr::from(5u64)]);
-}
-
-#[test]
-#[should_panic(expected = "imt: tree is full")]
-fn the_sha256_builder_refuses_ids_that_do_not_fit() {
-    let tree = Imt::from_leaves(1, &[Fr::from(5u64)]);
-    build_pending_commitment(&tree, 1, 2, &[Fr::from(6u64), Fr::from(7u64)]);
-}
-
-#[test]
-fn the_sha256_builder_skips_zero_ids_and_counts_only_the_others() {
-    let tree = Imt::from_leaves(1, &[Fr::from(5u64)]);
-    let witness = build_pending_commitment(&tree, 1, 2, &[Fr::from(6u64), Fr::ZERO]);
-    assert_eq!(witness.pending_note_ids, ["6", "0"]);
-    assert_eq!(witness.siblings[1], ["0"]);
-    assert_eq!(witness.current_note_index, "1");
-}
-
-#[test]
-fn note_and_proof_shapes_flatten_in_circuit_order() {
-    let note = Note {
-        amount: Fr::from(4u64),
-        token: Fr::from(5u64),
-        owner_pub: (Fr::from(1u64), Fr::from(2u64)),
-        shared_secret: Fr::from(3u64),
-        ephemeral_key: (Fr::from(6u64), Fr::from(7u64)),
-        view_tag: Fr::ZERO,
-    };
-    assert_eq!(note.flat(), ["1", "2", "3", "4", "5"]);
-    assert_eq!(
-        note.owner_hash(),
-        poseidon(&[Fr::from(1u64), Fr::from(2u64), Fr::from(3u64)])
-    );
-    assert_eq!(
-        note.id(),
-        poseidon(&[note.owner_hash(), Fr::from(4u64), Fr::from(5u64)])
-    );
-    assert_eq!(
-        note.nullifier(),
-        poseidon(&[Fr::from(3u64), Fr::from(1u64), Fr::from(2u64)])
-    );
-    let proof = Proof {
-        leaf_index: 6,
-        siblings: vec![Fr::from(8u64), Fr::from(9u64)],
-    };
-    assert_eq!(proof.flat(), ["6", "8", "9"]);
 }

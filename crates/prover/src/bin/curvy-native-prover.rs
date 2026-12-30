@@ -5,6 +5,7 @@ use std::fs::{self, File};
 use std::io::{BufReader, Read, Take, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+use zeroize::Zeroizing;
 
 use ark_bn254::Bn254;
 use curvy_prover::ResidentGroth16Prover;
@@ -43,12 +44,14 @@ fn main() -> Result<(), Box<dyn Error>> {
         limits.graph_bytes as u64,
         "witness graph",
     )?;
-    let input_json = String::from_utf8(read_limited(
-        &arguments.input_path,
-        limits.input_json_bytes as u64,
-        "input JSON",
-    )?)
-    .map_err(|_| "input JSON must be valid UTF-8")?;
+    let input_json = Zeroizing::new(
+        String::from_utf8(read_limited(
+            &arguments.input_path,
+            limits.input_json_bytes as u64,
+            "input JSON",
+        )?)
+        .map_err(|_| "input JSON must be valid UTF-8")?,
+    );
     let artifact_load = load_started.elapsed();
 
     let initialization_started = Instant::now();
@@ -64,7 +67,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     drop(graph);
 
     let witness_started = Instant::now();
-    let assignment = prover.calculate_witness_json(&input_json)?;
+    let assignment = Zeroizing::new(prover.calculate_witness_json(&input_json)?);
     let witness_calculation = witness_started.elapsed();
     drop(input_json);
 

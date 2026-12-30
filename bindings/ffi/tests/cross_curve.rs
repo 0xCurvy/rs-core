@@ -1,6 +1,7 @@
 //! The BN254 and BLS12-381 exports side by side: handles, snapshots and
 //! artifacts of one curve are refused by the other, and only the BN254 inputs are
 //! reduced.
+#![cfg(feature = "bn254")]
 #![allow(deprecated)]
 
 mod common;
@@ -22,7 +23,6 @@ const BN254_ZKEY_SHA256: &str = "320819c1761ecd5edc2d0f6978889457ea402e28d984c42
 const ZKEY_SHA256: &str = "d68b16b09429c080600b98c00227476021b6fc1f6fa33d0c16baa1709dd51503";
 
 type Free = extern "C" fn(u64) -> CurvyStatus;
-type Count = extern "C" fn(u64, *mut u32) -> CurvyStatus;
 
 /// A BN254 handle of each type, a BLS12-381 handle of each, and the functions of
 /// the two curves that release and read them.
@@ -32,10 +32,6 @@ struct Pair {
     bls12_381: u64,
     free_bn254: Free,
     free_bls12_381: Free,
-}
-
-fn count(call: Count, handle: u64) -> Result<u32, Refusal> {
-    u32_call(|out| call(handle, out))
 }
 
 fn prover_new(bls: bool) -> u64 {
@@ -57,87 +53,7 @@ fn prover_new(bls: bool) -> u64 {
 
 fn pairs() -> Vec<Pair> {
     let graph_pin = sha256_hex(GRAPH);
-    let seed = [4_u8; 32];
     vec![
-        Pair {
-            name: "merkle",
-            bn254: handle_call(|out| curvy_merkle_new(8, out)).unwrap(),
-            bls12_381: handle_call(|out| curvy_bls12_381_merkle_new(8, out)).unwrap(),
-            free_bn254: curvy_merkle_free,
-            free_bls12_381: curvy_bls12_381_merkle_free,
-        },
-        Pair {
-            name: "ordered",
-            bn254: handle_call(|out| curvy_ordered_new(8, out)).unwrap(),
-            bls12_381: handle_call(|out| curvy_bls12_381_ordered_new(8, out)).unwrap(),
-            free_bn254: curvy_ordered_free,
-            free_bls12_381: curvy_bls12_381_ordered_free,
-        },
-        Pair {
-            name: "sharded",
-            bn254: handle_call(|out| curvy_sharded_new(8, 2, out)).unwrap(),
-            bls12_381: handle_call(|out| curvy_bls12_381_sharded_new(8, 2, out)).unwrap(),
-            free_bn254: curvy_sharded_free,
-            free_bls12_381: curvy_bls12_381_sharded_free,
-        },
-        Pair {
-            name: "frontier",
-            bn254: handle_call(|out| curvy_frontier_new(8, 2, out)).unwrap(),
-            bls12_381: handle_call(|out| curvy_bls12_381_frontier_new(8, 2, out)).unwrap(),
-            free_bn254: curvy_frontier_free,
-            free_bls12_381: curvy_bls12_381_frontier_free,
-        },
-        Pair {
-            name: "proof",
-            bn254: {
-                let tree = handle_call(|out| curvy_merkle_new(8, out)).unwrap();
-                let leaf = packed_u64([1]);
-                assert_eq!(
-                    u32_call(|out| unsafe { curvy_merkle_insert(tree, leaf.as_ptr(), 32, out) })
-                        .unwrap(),
-                    0
-                );
-                handle_call(|out| curvy_merkle_proof_at(tree, 0, out)).unwrap()
-            },
-            bls12_381: {
-                let tree = handle_call(|out| curvy_bls12_381_merkle_new(8, out)).unwrap();
-                let leaf = packed_u64([1]);
-                assert_eq!(
-                    u32_call(|out| unsafe {
-                        curvy_bls12_381_merkle_insert(tree, leaf.as_ptr(), 32, out)
-                    })
-                    .unwrap(),
-                    0
-                );
-                handle_call(|out| curvy_bls12_381_merkle_proof_at(tree, 0, out)).unwrap()
-            },
-            free_bn254: curvy_proof_free,
-            free_bls12_381: curvy_bls12_381_proof_free,
-        },
-        Pair {
-            name: "seed signer",
-            bn254: handle_call(|out| unsafe { curvy_seed_signer_new(seed.as_ptr(), 32, out) })
-                .unwrap(),
-            bls12_381: handle_call(|out| unsafe {
-                curvy_bls12_381_seed_signer_new(seed.as_ptr(), 32, out)
-            })
-            .unwrap(),
-            free_bn254: curvy_seed_signer_free,
-            free_bls12_381: curvy_bls12_381_seed_signer_free,
-        },
-        Pair {
-            name: "scalar signer",
-            bn254: handle_call(|out| unsafe {
-                curvy_scalar_signer_new(decimal_le("7").as_ptr(), 32, out)
-            })
-            .unwrap(),
-            bls12_381: handle_call(|out| unsafe {
-                curvy_bls12_381_scalar_signer_new(decimal_le("7").as_ptr(), 32, out)
-            })
-            .unwrap(),
-            free_bn254: curvy_scalar_signer_free,
-            free_bls12_381: curvy_bls12_381_scalar_signer_free,
-        },
         Pair {
             name: "prover",
             bn254: prover_new(false),
@@ -229,127 +145,6 @@ fn a_handle_of_one_curve_is_unknown_to_the_other() {
         assert_eq!((pair.free_bn254)(pair.bn254), OK, "{}", pair.name);
         assert_eq!((pair.free_bls12_381)(pair.bls12_381), OK, "{}", pair.name);
     }
-}
-
-#[test]
-fn reads_and_writes_through_a_handle_of_the_other_curve_are_refused() {
-    let bn254_merkle = handle_call(|out| curvy_merkle_new(8, out)).unwrap();
-    let bls_merkle = handle_call(|out| curvy_bls12_381_merkle_new(8, out)).unwrap();
-    let leaf = packed_u64([1]);
-    assert_refused(
-        count(curvy_bls12_381_merkle_depth, bn254_merkle),
-        BAD_HANDLE,
-    );
-    assert_refused(count(curvy_merkle_depth, bls_merkle), BAD_HANDLE);
-    assert_refused(
-        u32_call(|out| unsafe {
-            curvy_bls12_381_merkle_insert(bn254_merkle, leaf.as_ptr(), 32, out)
-        }),
-        BAD_HANDLE,
-    );
-    assert_refused(
-        u32_call(|out| unsafe { curvy_merkle_insert(bls_merkle, leaf.as_ptr(), 32, out) }),
-        BAD_HANDLE,
-    );
-    assert_refused(
-        bytes_call(|out| curvy_bls12_381_merkle_root(bn254_merkle, out)),
-        BAD_HANDLE,
-    );
-    assert_refused(
-        bytes_call(|out| curvy_merkle_root(bls_merkle, out)),
-        BAD_HANDLE,
-    );
-    // Neither tree changed.
-    assert_eq!(count(curvy_merkle_leaf_count, bn254_merkle).unwrap(), 0);
-    assert_eq!(
-        count(curvy_bls12_381_merkle_leaf_count, bls_merkle).unwrap(),
-        0
-    );
-
-    let bn254_signer =
-        handle_call(|out| unsafe { curvy_seed_signer_new([4_u8; 32].as_ptr(), 32, out) }).unwrap();
-    let bls_signer =
-        handle_call(|out| unsafe { curvy_bls12_381_seed_signer_new([4_u8; 32].as_ptr(), 32, out) })
-            .unwrap();
-    assert_refused(
-        strings_call(|out| unsafe { curvy_bls12_381_seed_signer_public_key(bn254_signer, out) }),
-        BAD_HANDLE,
-    );
-    assert_refused(
-        strings_call(|out| unsafe { curvy_seed_signer_public_key(bls_signer, out) }),
-        BAD_HANDLE,
-    );
-
-    assert_eq!(curvy_merkle_free(bn254_merkle), OK);
-    assert_eq!(curvy_bls12_381_merkle_free(bls_merkle), OK);
-    assert_eq!(curvy_seed_signer_free(bn254_signer), OK);
-    assert_eq!(curvy_bls12_381_seed_signer_free(bls_signer), OK);
-}
-
-/// A persisted snapshot carries its field: the other curve's restore refuses it.
-#[test]
-fn snapshots_of_the_other_field_are_refused() {
-    let leaves = packed_u64(1..=5);
-    let bn254 = handle_call(|out| curvy_sharded_new(8, 2, out)).unwrap();
-    let bls = handle_call(|out| curvy_bls12_381_sharded_new(8, 2, out)).unwrap();
-    assert_eq!(
-        unsafe { curvy_sharded_append_many(bn254, leaves.as_ptr(), leaves.len()) },
-        OK
-    );
-    assert_eq!(
-        unsafe { curvy_bls12_381_sharded_append_many(bls, leaves.as_ptr(), leaves.len()) },
-        OK
-    );
-    let bn254_snapshot = bytes_call(|out| curvy_sharded_snapshot(bn254, out)).unwrap();
-    let bls_snapshot = bytes_call(|out| curvy_bls12_381_sharded_snapshot(bls, out)).unwrap();
-    assert_ne!(bn254_snapshot, bls_snapshot);
-
-    let restore_bls = |snapshot: &[u8]| {
-        handle_call(|out| unsafe {
-            curvy_bls12_381_sharded_restore(snapshot.as_ptr(), snapshot.len(), out)
-        })
-    };
-    let restore_bn254 = |snapshot: &[u8]| {
-        handle_call(|out| unsafe { curvy_sharded_restore(snapshot.as_ptr(), snapshot.len(), out) })
-    };
-    assert_refused(restore_bls(&bn254_snapshot), CurvyStatus::Error);
-    assert_refused(restore_bn254(&bls_snapshot), CurvyStatus::Error);
-    assert_eq!(
-        curvy_bls12_381_sharded_free(restore_bls(&bls_snapshot).unwrap()),
-        OK
-    );
-    assert_eq!(
-        curvy_sharded_free(restore_bn254(&bn254_snapshot).unwrap()),
-        OK
-    );
-
-    let bn254_frontier = handle_call(|out| curvy_frontier_new(8, 2, out)).unwrap();
-    let bls_frontier = handle_call(|out| curvy_bls12_381_frontier_new(8, 2, out)).unwrap();
-    let frontier_snapshots = [
-        bytes_call(|out| curvy_frontier_snapshot(bn254_frontier, out)).unwrap(),
-        bytes_call(|out| curvy_bls12_381_frontier_snapshot(bls_frontier, out)).unwrap(),
-    ];
-    assert_ne!(frontier_snapshots[0], frontier_snapshots[1]);
-    assert_refused(
-        handle_call(|out| unsafe {
-            curvy_bls12_381_frontier_restore(
-                frontier_snapshots[0].as_ptr(),
-                frontier_snapshots[0].len(),
-                out,
-            )
-        }),
-        CurvyStatus::Error,
-    );
-    assert_refused(
-        handle_call(|out| unsafe {
-            curvy_frontier_restore(
-                frontier_snapshots[1].as_ptr(),
-                frontier_snapshots[1].len(),
-                out,
-            )
-        }),
-        CurvyStatus::Error,
-    );
 }
 
 #[test]

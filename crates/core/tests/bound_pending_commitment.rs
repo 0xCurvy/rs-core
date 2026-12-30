@@ -2,6 +2,7 @@
 //! proofs of Curvy's bound circuits: each vector records the words a proof was made for
 //! and the `[commitment, y, x]` it verified with. Word counts and tree states no proof
 //! covers come from an independent implementation that reproduces those proofs.
+#![cfg(feature = "bn254")]
 #![allow(deprecated)]
 
 use ark_ff::AdditiveGroup;

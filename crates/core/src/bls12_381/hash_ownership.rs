@@ -4,8 +4,9 @@
 //! follows from it. Its `pkHash` is public address material and the owner field
 //! of every note the account receives. Its nullifier key `nk`
 //! ([`NullifierKey`]) computes the nullifier of each of the account's notes and
-//! cannot spend. Each note's `sharedSecret` is the note secret that the note's
-//! delivery record gives ([`crate::mlkem_delivery`]).
+//! cannot spend. Each note's `noteSecret` is the one that the note's delivery record
+//! gives, and for a deposit the portal owner blinding ([`crate::mlkem_delivery`]). The v4
+//! specification and its test values call it `sharedSecret`.
 //!
 //! ## Constructions
 //!
@@ -19,9 +20,10 @@
 //! | `spendKey` | `Poseidon(SPEND, sk)` |
 //! | `pkHash` | `Poseidon(OWNER_KEY, spendKey)` |
 //! | `nk` | `Poseidon(NK, spendKey)` |
-//! | `ownerHash` | `Poseidon(OWNER, pkHash, sharedSecret)` |
+//! | `ownerHash` | `Poseidon(OWNER, pkHash, noteSecret)` |
 //! | `noteId` | `Poseidon(NOTE_ID, ownerHash, amount, token)` |
 //! | `nullifier` | `Poseidon(NULLIFIER, nk, noteId)` |
+//! | nullifier of padding slot `i`, 1 to 9 | `Poseidon(PADDING, nk, nullifier of slot 0, i)` |
 //!
 //! | Domain tag | Label |
 //! |---|---|
@@ -31,12 +33,13 @@
 //! | `OWNER` | [`OWNER_DOMAIN_LABEL`] (`curvy.note.owner.v1`) |
 //! | `NOTE_ID` | [`NOTE_ID_DOMAIN_LABEL`] (`curvy.note.id.v1`) |
 //! | `NULLIFIER` | [`NULLIFIER_DOMAIN_LABEL`] (`curvy.note.nullifier.v1`) |
+//! | `PADDING` | [`PADDING_DOMAIN_LABEL`] (`curvy.note.padding.v1`) |
 //!
 //! ## Inputs
 //!
 //! | Input | Range |
 //! |---|---|
-//! | `sharedSecret` | 32 big-endian bytes, the two highest bits 0 |
+//! | `noteSecret` | 32 big-endian bytes, the two highest bits 0 |
 //! | amount | 1 to 2^96 - 1 |
 //! | token | the vault's token id, 32 bits |
 //!
@@ -47,12 +50,16 @@
 //! - No public call returns `sk` or `nk`, and only the circuit input of a spend or a
 //!   recovery holds `spendKey`. Both key types are erased on drop and are not
 //!   `Clone`, and `Debug` prints no key material.
-//! - `sk`, `spendKey`, `nk`, `sharedSecret`, the amount and the token pass only
+//! - A device needs the account secret to tell which notes are spent. A view key alone
+//!   finds the notes and not their nullifiers.
+//! - `sk`, `spendKey`, `nk`, `noteSecret`, the amount and the token pass only
 //!   through fixed-schedule field arithmetic and constant-time conversions; the
 //!   only data-dependent branch is whether an input is in range.
 //! - `pkHash`, `ownerHash`, `noteId` and `nullifier` are public values.
-//! - The curve-point owner hash, note id and nullifier of [`super::note`] are
-//!   separate constructions and give different values.
+//! - A nullifier depends on the note id and not on the note's position in the pool. Two
+//!   notes with one note id have one nullifier, so only one of them can be spent. A
+//!   payer can make such a pair: count each note id once
+//!   ([`super::received::ReceivedNotes`]).
 
 use core::fmt;
 use std::sync::LazyLock;
@@ -63,7 +70,7 @@ use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use super::field::Fr;
 use crate::account_secret::AccountSecret;
-use crate::mlkem_delivery::MAX_AMOUNT;
+use crate::mlkem_delivery::{InvalidAmount, check_amount};
 use crate::protocol::field::{ProtocolField, from_be_32_checked};
 
 /// Label of `SPEND`, the domain tag of `spendKey`.
@@ -89,6 +96,7 @@ pub fn domain_tag(label: &str) -> Fr {
 
 /// The domain tags, in table order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct DomainTags {
     /// `SPEND`.
     pub spend: Fr,
@@ -122,9 +130,10 @@ pub fn domain_tags() -> &'static DomainTags {
 
 /// An input that no note has.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum InvalidNote {
-    /// The shared secret is not below 2^254.
-    SharedSecret,
+    /// The note secret is not below 2^254.
+    NoteSecret,
     /// The amount is 0 or above 2^96 - 1.
     Amount,
 }
@@ -132,13 +141,29 @@ pub enum InvalidNote {
 impl fmt::Display for InvalidNote {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::SharedSecret => "the note secret is not below 2^254",
+            Self::NoteSecret => "the note secret is not below 2^254",
             Self::Amount => "the amount is not from 1 to 2^96 - 1",
         })
     }
 }
 
 impl std::error::Error for InvalidNote {}
+
+impl From<InvalidAmount> for InvalidNote {
+    fn from(_: InvalidAmount) -> Self {
+        Self::Amount
+    }
+}
+
+impl InvalidNote {
+    /// The stable name of the reason, which the JavaScript binding gives as `code`.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::NoteSecret => "invalid-note-secret",
+            Self::Amount => "invalid-amount",
+        }
+    }
+}
 
 /// The spend key `spendKey`: a field element, the only credential that spends
 /// the account's notes.
@@ -257,24 +282,24 @@ impl fmt::Debug for NullifierKey {
     }
 }
 
-/// `ownerHash = Poseidon(OWNER, pkHash, sharedSecret)`. A portal's owner hash
-/// takes the portal owner blinding of its record as `shared_secret`.
-pub fn owner_hash(pk_hash: Fr, shared_secret: &[u8; 32]) -> Result<Fr, InvalidNote> {
-    Ok(delivered_owner(pk_hash, shared_secret)?.1)
+/// `ownerHash = Poseidon(OWNER, pkHash, noteSecret)`. A portal's owner hash
+/// takes the portal owner blinding of its record as `note_secret`.
+pub fn owner_hash(pk_hash: Fr, note_secret: &[u8; 32]) -> Result<Fr, InvalidNote> {
+    Ok(delivered_owner(pk_hash, note_secret)?.1)
 }
 
-/// `sharedSecret` and `ownerHash`, from a note secret.
+/// `noteSecret` and `ownerHash`, from a note secret.
 pub(super) fn delivered_owner(
     pk_hash: Fr,
     note_secret: &[u8; 32],
 ) -> Result<(Zeroizing<Fr>, Fr), InvalidNote> {
-    let shared_secret = Zeroizing::new(shared_secret_field(note_secret)?);
-    let owner_hash = owner_hash_of(pk_hash, *shared_secret);
-    Ok((shared_secret, owner_hash))
+    let note_secret = Zeroizing::new(note_secret_field(note_secret)?);
+    let owner_hash = owner_hash_of(pk_hash, *note_secret);
+    Ok((note_secret, owner_hash))
 }
 
-fn owner_hash_of(pk_hash: Fr, shared_secret: Fr) -> Fr {
-    let inputs = Zeroizing::new([domain_tags().owner, pk_hash, shared_secret]);
+fn owner_hash_of(pk_hash: Fr, note_secret: Fr) -> Fr {
+    let inputs = Zeroizing::new([domain_tags().owner, pk_hash, note_secret]);
     Fr::poseidon(&inputs[..])
 }
 
@@ -290,24 +315,13 @@ pub fn note_id(owner_hash: Fr, amount: u128, token: u32) -> Result<Fr, InvalidNo
     Ok(Fr::poseidon(&inputs[..]))
 }
 
-fn check_amount(amount: u128) -> Result<(), InvalidNote> {
-    let in_range = (amount != 0) & (amount <= MAX_AMOUNT);
-    #[cfg(feature = "leakage")]
-    let in_range = crate::leakage::public_flag(in_range);
-    if in_range {
-        Ok(())
-    } else {
-        Err(InvalidNote::Amount)
-    }
-}
-
-/// A note secret as the field element `sharedSecret`.
-pub(super) fn shared_secret_field(note_secret: &[u8; 32]) -> Result<Fr, InvalidNote> {
+/// A note secret as the field element `noteSecret`.
+pub(super) fn note_secret_field(note_secret: &[u8; 32]) -> Result<Fr, InvalidNote> {
     let in_range = note_secret[0] & 0xc0 == 0;
     #[cfg(feature = "leakage")]
     let in_range = crate::leakage::public_flag(in_range);
     if !in_range {
-        return Err(InvalidNote::SharedSecret);
+        return Err(InvalidNote::NoteSecret);
     }
     Ok(from_be_32_checked(note_secret).expect("a 254-bit value is below r"))
 }
@@ -319,13 +333,14 @@ pub(super) fn field_from_u128(value: u128) -> Fr {
     from_be_32_checked(&bytes[..]).expect("an integer below 2^128 is below r")
 }
 
-/// A delivered note's `sharedSecret`, `ownerHash` and `noteId`. The shared
+/// A delivered note's `noteSecret`, `ownerHash` and `noteId`. The note
 /// secret is erased on drop.
 #[derive(Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct DeliveredNote {
-    /// `sharedSecret`, from the note secret.
-    pub shared_secret: Fr,
-    /// `ownerHash = Poseidon(OWNER, pkHash, sharedSecret)`.
+    /// `noteSecret`, from the note secret.
+    pub note_secret: Fr,
+    /// `ownerHash = Poseidon(OWNER, pkHash, noteSecret)`.
     pub owner_hash: Fr,
     /// `noteId = Poseidon(NOTE_ID, ownerHash, amount, token)`.
     pub note_id: Fr,
@@ -333,7 +348,7 @@ pub struct DeliveredNote {
 
 impl Drop for DeliveredNote {
     fn drop(&mut self) {
-        self.shared_secret.zeroize();
+        self.note_secret.zeroize();
     }
 }
 
@@ -351,8 +366,9 @@ impl fmt::Debug for DeliveredNote {
 ///
 /// The payer calls it with the recipient's `pkHash` and the note secret of the
 /// record it made, to build the output note. The recipient calls it with its own
-/// `pkHash` and an opened record, and treats it as a note only when `note_id`
-/// equals the note id on chain.
+/// `pkHash` and an opened record, and treats it as a note only when `note_id` equals
+/// the note id posted in the record's own slot and was not counted before
+/// ([`super::received::ReceivedNotes::receive`]).
 pub fn delivered_note(
     pk_hash: Fr,
     note_secret: &[u8; 32],
@@ -360,10 +376,10 @@ pub fn delivered_note(
     token: u32,
 ) -> Result<DeliveredNote, InvalidNote> {
     check_amount(amount)?;
-    let (shared_secret, owner_hash) = delivered_owner(pk_hash, note_secret)?;
+    let (note_secret, owner_hash) = delivered_owner(pk_hash, note_secret)?;
     Ok(DeliveredNote {
         note_id: note_id(owner_hash, amount, token)?,
-        shared_secret: *shared_secret,
+        note_secret: *note_secret,
         owner_hash,
     })
 }
@@ -372,6 +388,7 @@ pub fn delivered_note(
 mod tests {
     use super::*;
     use crate::bls12_381::field::{fr_from_dec, fr_to_be_32, fr_to_dec};
+    use crate::mlkem_delivery::MAX_AMOUNT;
 
     #[test]
     fn field_from_u128_matches_arkworks() {
@@ -423,6 +440,6 @@ mod tests {
             "NullifierKey(..)"
         );
         let note = delivered_note(spend_key.pk_hash(), &[5; 32], 9, 1).unwrap();
-        assert!(!format!("{note:?}").contains(&note.shared_secret.to_string()));
+        assert!(!format!("{note:?}").contains(&note.note_secret.to_string()));
     }
 }

@@ -1,3 +1,4 @@
+#![cfg(feature = "bn254")]
 #![allow(deprecated)]
 
 use ark_bn254::Fr;
@@ -93,7 +94,7 @@ fn a_tampered_zkey_is_refused_and_cannot_produce_a_verifying_proof() {
     ));
 
     // Even where an attacker also controls the pin, the corrupted H basis
-    // cannot produce a proof that verifies.
+    // puts `C` off the curve, and no proof is returned.
     let prover =
         ResidentProver::from_artifacts(&tampered, &digest(&tampered), &graph, &graph_digest)
             .expect("a self-consistent pin still loads: the digest is the only gate");
@@ -102,7 +103,7 @@ fn a_tampered_zkey_is_refused_and_cannot_produce_a_verifying_proof() {
         .expect("graph evaluation is unaffected by the zkey");
     assert!(matches!(
         prover.prove_assignment(&assignment),
-        Err(ProverError::SelfVerificationFailed)
+        Err(ProverError::ProofNotInSubgroup)
     ));
 }
 

@@ -43,7 +43,10 @@ __pycache__/
 
 # Raw benchmark runs and the maintainers' measurement notes stay local.
 /tools/benchmarks/results/
-/docs/
+/docs/*
+!/docs/architecture.md
+!/docs/threat-model.md
+!/docs/v4-wallet.md
 
 # macOS / IDE metadata.
 .DS_Store

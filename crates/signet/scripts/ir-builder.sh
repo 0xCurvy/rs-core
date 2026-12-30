@@ -81,7 +81,11 @@ signet_ir_builder() {
   local root="${SIGNET_IR_BUILDER_ROOT:-$SIGNET_SCRIPTS_DIR/../../../target/signet-ir-builder}/$IR_BUILDER_REV"
   SIGNET_BUILDER="$root/bin/curvy-signet-ir-builder"
   if [[ -x "$SIGNET_BUILDER" && -f "$root/PROVENANCE" ]]; then
-    return 0
+    local recorded digest
+    recorded="$(sed -n 's/^binary_sha256=//p' "$root/PROVENANCE")"
+    digest="$(signet_sha256 "$SIGNET_BUILDER")" || return 1
+    [[ -n "$recorded" && "$digest" == "$recorded" ]] && return 0
+    echo "$SIGNET_BUILDER is not the binary that $root/PROVENANCE records; installing it again" >&2
   fi
   signet_require git cargo || return 1
   echo "==> installing curvy-signet-ir-builder at $IR_BUILDER_REV" >&2

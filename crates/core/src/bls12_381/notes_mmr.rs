@@ -11,13 +11,26 @@
 //! | over blocks: four children, or a level's trees, the fold of the levels below, then zeros | `P4[UPPER](…)` |
 //! | a peak chained on | `P2[CHAIN](value so far, peak)` |
 //!
-//! `P2[tag]` and `P4[tag]` are [`poseidon_tagged`]; a tag is `SHA-256(label) mod r`
-//! of `curvy.notes.node.v1`, `curvy.notes.upper.v1` or `curvy.notes.chain.v1`. A leaf
-//! is the note id itself.
+//! `P2[tag]` and `P4[tag]` are Poseidon with the tag, not 0, as the first element of its
+//! initial state ([`poseidon_tagged`]). A tag is `SHA-256(label) mod r` of
+//! `curvy.notes.node.v1`, `curvy.notes.upper.v1` or `curvy.notes.chain.v1`. A leaf is
+//! the note id itself.
 //!
 //! [`NotesMmr`] holds the root of every full block and the note ids of the blocks
 //! its paths need. A path needs the note ids of the block its note is in, and of the
 //! block the root's note count ends in.
+//!
+//! ## Storing a tree
+//!
+//! Store [`NotesMmr::block_roots`], the note ids of the unfinished block
+//! ([`NotesMmr::note_ids`] of block `note_count / 64`), and the note ids of every held
+//! block ([`NotesMmr::held_blocks`]). To restore, call [`NotesMmr::from_blocks`] and
+//! [`NotesMmr::add_block`] for each held block. A tree restored without them gives every
+//! root, and [`NotesMmrError::MissingBlock`] for the path of a note in a full block.
+//!
+//! When a reorganisation removes notes, restore the tree from the block roots before the
+//! removed notes and the note ids that remain in the block after them, and append the new
+//! notes.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -42,6 +55,7 @@ const ARITY: u32 = 4;
 
 /// The tags of the three kinds of node.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct NodeTags {
     /// `curvy.notes.node.v1`.
     pub node: Fr,
@@ -76,6 +90,7 @@ fn chain(value: Fr, peak: Fr) -> Fr {
 
 /// Why a call on [`NotesMmr`] was refused. The tree is unchanged.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum NotesMmrError {
     /// A note id is 0.
     ZeroNoteId,
@@ -108,6 +123,21 @@ impl fmt::Display for NotesMmrError {
 }
 
 impl std::error::Error for NotesMmrError {}
+
+impl NotesMmrError {
+    /// The stable name of the reason, which the JavaScript binding gives as `code`.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::ZeroNoteId => "zero-note-id",
+            Self::Full => "full",
+            Self::UnknownCount(_) => "unknown-count",
+            Self::UnknownLeaf(_) => "unknown-leaf",
+            Self::MissingBlock(_) => "missing-block",
+            Self::WrongBlock(_) => "wrong-block",
+            Self::UnfinishedBlock => "unfinished-block",
+        }
+    }
+}
 
 /// A step with one sibling.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -344,7 +374,9 @@ impl NotesMmr {
     }
 
     /// The tree with these full blocks, by their roots in order, and the note ids
-    /// of the unfinished block after them. It holds the note ids of no full block.
+    /// of the unfinished block after them. It holds the note ids of no full block: add
+    /// those of the account's own notes with [`NotesMmr::add_block`] before asking for
+    /// their paths.
     /// The roots are the caller's to check: compare [`NotesMmr::root_at`] with a
     /// root the pool holds.
     pub fn from_blocks(block_roots: &[Fr], unfinished: &[Fr]) -> Result<Self, NotesMmrError> {

@@ -1,6 +1,7 @@
 //! Spends built from the account's notes, checked against their circuit's rules.
 
 use core::fmt;
+use core::num::NonZeroU16;
 
 use ark_ff::Zero;
 use zeroize::Zeroizing;
@@ -10,18 +11,24 @@ use super::encoding::{
     SpendEffects, SpendSize, SpendTarget, WithdrawalEffects, bind_spend, encode_records,
 };
 use super::witness_input::{WitnessInput, push_value};
-use crate::bls12_381::delivery::delivery_word;
+use crate::bls12_381::delivery::{AddressRecord, delivery_word};
 use crate::bls12_381::field::{Fr, fr_to_be_32};
 use crate::bls12_381::hash_ownership::{
     DeliveredNote, InvalidNote, NullifierKey, SpendKey, delivered_note, field_from_u128,
-    shared_secret_field,
+    note_secret_field,
 };
 use crate::bls12_381::notes_mmr::NotePath;
-use crate::mlkem_delivery::{ANNOUNCEMENT_LEN, MAX_AMOUNT, NOTE_SLOTS, NoteSlot, SHORT_RECORD_LEN};
+use crate::mlkem_delivery::{
+    ANNOUNCEMENT_LEN, MAX_AMOUNT, MlKem1024ViewKey, NOTE_SLOTS, NoteSlot, PaymentOutput,
+    PaymentSecret, SHORT_RECORD_LEN, SendError, ShortRecords, SpendContext, check_amount,
+    send_payment,
+};
 use crate::protocol::field::from_be_bytes_mod;
 
 /// The outputs of an aggregation, the fee note not counted.
 const OUTPUTS: usize = NOTE_SLOTS - 1;
+/// The slot of the protocol fee note.
+const FEE_SLOT: NoteSlot = NoteSlot::ALL[OUTPUTS];
 
 /// Why a spend was not built. No message holds an amount or a secret.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,8 +64,10 @@ pub enum SpendError {
     },
     /// A withdrawal creates no notes.
     WithdrawalHasOutputs,
-    /// A version, fee rate or network fee that no spend has.
+    /// A fee rate, network fee or destination that no spend has.
     Effects(InvalidEffects),
+    /// The system generator could not produce the randomness of an announcement.
+    Randomness,
 }
 
 impl fmt::Display for SpendError {
@@ -82,11 +91,34 @@ impl fmt::Display for SpendError {
             }
             Self::WithdrawalHasOutputs => "a withdrawal creates no notes",
             Self::Effects(error) => return error.fmt(f),
+            Self::Randomness => "secure randomness unavailable",
         })
     }
 }
 
 impl std::error::Error for SpendError {}
+
+impl SpendError {
+    /// The stable name of the reason, which the JavaScript binding gives as `code`.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Note(error) => error.code(),
+            Self::NoInputs => "no-inputs",
+            Self::TooManyInputs => "too-many-inputs",
+            Self::RepeatedInput => "repeated-input",
+            Self::NoteNotUnderRoot => "note-not-under-root",
+            Self::FeeSlot => "fee-slot",
+            Self::RepeatedOwnerHash => "repeated-owner-hash",
+            Self::Unbalanced => "unbalanced",
+            Self::NoOwner => "no-owner",
+            Self::FeeNote => "fee-note-mismatch",
+            Self::Record { .. } => "record-mismatch",
+            Self::WithdrawalHasOutputs => "withdrawal-has-outputs",
+            Self::Effects(_) => "out-of-range",
+            Self::Randomness => "randomness",
+        }
+    }
+}
 
 impl From<InvalidNote> for SpendError {
     fn from(error: InvalidNote) -> Self {
@@ -100,13 +132,22 @@ impl From<InvalidEffects> for SpendError {
     }
 }
 
+impl From<SendError> for SpendError {
+    fn from(error: SendError) -> Self {
+        match error {
+            SendError::Amount(_) => Self::Note(InvalidNote::Amount),
+            SendError::Randomness(_) => Self::Randomness,
+        }
+    }
+}
+
 /// What every spend states.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SpendTerms {
     /// The pool.
     pub target: SpendTarget,
-    /// The circuit version, from 1.
-    pub version: u16,
+    /// The circuit version.
+    pub version: NonZeroU16,
     /// The circuit's input slots.
     pub size: SpendSize,
     /// The token of every note.
@@ -128,6 +169,24 @@ struct Output {
     amount: Zeroizing<u128>,
 }
 
+/// The record of a slot, empty when the slot has none.
+#[derive(Default)]
+struct Record {
+    bytes: Vec<u8>,
+    /// Whether it may be a linked record, which only the announcement in slot 3 opens.
+    linked: bool,
+}
+
+/// A note that [`SpendBuilder::pay`] made.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct PaidNote {
+    /// Its note id.
+    pub note_id: Fr,
+    /// The secret its announcement shares with the payee: the key of a session.
+    pub payment_secret: PaymentSecret,
+}
+
 struct FeeNote {
     secret: Zeroizing<[u8; 32]>,
     amount: Zeroizing<u128>,
@@ -141,7 +200,10 @@ pub fn protocol_fee(leaving: u128, fee_rate: u16) -> Result<u128, InvalidEffects
     if fee_rate > MAX_FEE_RATE {
         return Err(InvalidEffects("fee rate"));
     }
-    if leaving > MAX_AMOUNT * OUTPUTS as u128 {
+    let in_range = leaving <= MAX_AMOUNT * OUTPUTS as u128;
+    #[cfg(feature = "leakage")]
+    let in_range = crate::leakage::public_flag(in_range);
+    if !in_range {
         return Err(InvalidEffects("amount"));
     }
     // Long division by 1000, one bit at a time: 3 * 2^96 * 1000 has 108 bits.
@@ -158,18 +220,33 @@ pub fn protocol_fee(leaving: u128, fee_rate: u16) -> Result<u128, InvalidEffects
 
 /// Builds one spend.
 ///
-/// Add the input notes, then finish with [`SpendBuilder::withdrawal`], or set the
-/// output notes and their records and finish with [`SpendBuilder::aggregation`].
-/// Every rule of the circuit is checked before a proof is attempted. The slots left
-/// over are padding, which looks like any other slot on chain.
+/// Add the input notes, then finish with [`SpendBuilder::withdrawal`], or add the output
+/// notes and finish with [`SpendBuilder::aggregation`]. Every rule of the circuit is
+/// checked before a proof is attempted. Input slots left over are padding, which looks
+/// like any other input on chain. An output slot left over is visibly empty.
 ///
-/// The builder cannot tell whether a note will be found, so the caller makes sure that:
+/// | Output | Call | Slots |
+/// |---|---|---|
+/// | a payment to an address record | [`SpendBuilder::pay`] | 0 to 2 |
+/// | change, or another note of the account's own | [`SpendBuilder::keep`] | 0 to 2 |
+/// | the protocol fee | [`SpendBuilder::pay_fee`], after every other output | 3 |
+///
+/// Each of these makes the note and the record that delivers it.
+/// [`SpendBuilder::set_output`], [`SpendBuilder::set_fee_note`] and
+/// [`SpendBuilder::set_record`] take a note and a record made elsewhere, such as the
+/// linked and session records of [`crate::mlkem_delivery`]. The builder cannot tell
+/// whether such a note will be found, so the caller makes sure that:
 ///
 /// - each record was made for its note: this owner, note secret, amount and token, and
 ///   for a short record this note id;
 /// - self records use the pool, the chain and [`SpendBuilder::first_nullifier`];
-/// - a payee's `pkHash` and view key come from one address record;
+/// - a payee's `pkHash` and view key come from one address record.
+///
+/// For every spend the caller makes sure that:
+///
 /// - the fee rate, fee owner and fee view key are the pool's current ones;
+/// - a withdrawal keeps the pool's limits on the network fee, the payout gas and the
+///   destination;
 /// - the notes root is one the pool holds, and no output's note id is in the pool.
 ///
 /// The first note added goes into slot 0. Its nullifier keys the account's own
@@ -186,7 +263,7 @@ pub struct SpendBuilder {
     inputs: Vec<Input>,
     outputs: Vec<Option<Output>>,
     fee_note: Option<Box<FeeNote>>,
-    records: [Vec<u8>; NOTE_SLOTS],
+    records: [Record; NOTE_SLOTS],
 }
 
 impl SpendBuilder {
@@ -242,6 +319,102 @@ impl SpendBuilder {
         self.inputs.iter().map(|input| *input.amount).sum()
     }
 
+    /// Pays `amount` to the account of `payee` in `slot`, 0 to 2: makes the note and the
+    /// announcement that delivers it. A slot set before is replaced.
+    pub fn pay(
+        &mut self,
+        slot: NoteSlot,
+        payee: &AddressRecord,
+        amount: u128,
+    ) -> Result<PaidNote, SpendError> {
+        if slot.index() >= OUTPUTS {
+            return Err(SpendError::FeeSlot);
+        }
+        let output = PaymentOutput {
+            amount,
+            token_id: self.terms.token,
+        };
+        let sent = send_payment(payee.view_public_key(), &output)?;
+        let note_id = self.set_output(slot, payee.pk_hash(), &sent.note_secret, amount)?;
+        self.set_record(slot, &sent.announcement)?;
+        Ok(PaidNote {
+            note_id,
+            payment_secret: sent.payment_secret,
+        })
+    }
+
+    /// Makes a note of `amount` for the spender itself in `slot`, 0 to 2, with the self
+    /// record that delivers it, and returns its note id. `view_key` is the account's view
+    /// key of the version its address record has. Add the first input before this call. A
+    /// slot set before is replaced.
+    pub fn keep(
+        &mut self,
+        slot: NoteSlot,
+        view_key: &MlKem1024ViewKey,
+        amount: u128,
+    ) -> Result<Fr, SpendError> {
+        let records = view_key.self_records(&self.self_record_context()?);
+        self.keep_with(slot, &records, amount)
+    }
+
+    /// What the self records of this spend are made for: the pool, its chain and the first
+    /// nullifier. Add the first input before this call.
+    pub fn self_record_context(&self) -> Result<SpendContext, SpendError> {
+        let first_nullifier = self.first_nullifier().ok_or(SpendError::NoInputs)?;
+        Ok(SpendContext {
+            chain_id: self.terms.target.chain_id,
+            pool: self.terms.target.pool,
+            first_nullifier: fr_to_be_32(&first_nullifier),
+        })
+    }
+
+    /// [`SpendBuilder::keep`] for a caller whose view key is elsewhere: `records` are the
+    /// view key's self records for [`SpendBuilder::self_record_context`].
+    pub fn keep_with(
+        &mut self,
+        slot: NoteSlot,
+        records: &ShortRecords,
+        amount: u128,
+    ) -> Result<Fr, SpendError> {
+        let note_id = self.set_output(slot, self.pk_hash, &records.note_secret(slot), amount)?;
+        let output = PaymentOutput {
+            amount,
+            token_id: self.terms.token,
+        };
+        let sealed = records.seal(slot, &output, &fr_to_be_32(&note_id));
+        self.records[slot.index()] = Record {
+            bytes: sealed
+                .map_err(|_| SpendError::Note(InvalidNote::Amount))?
+                .to_vec(),
+            linked: false,
+        };
+        Ok(note_id)
+    }
+
+    /// Pays the protocol fee on the outputs set so far to `fee_owner` at the pool's
+    /// current `fee_rate`, and returns the fee: makes the fee note and its announcement,
+    /// or no note when the fee is 0. Call it after every other output is set, and again
+    /// when one changes. A fee note set before is replaced.
+    pub fn pay_fee(
+        &mut self,
+        fee_rate: u16,
+        fee_owner: &AddressRecord,
+    ) -> Result<u128, SpendError> {
+        let fee = self.protocol_fee(fee_rate)?;
+        if fee == 0 {
+            self.clear_fee_note();
+            return Ok(0);
+        }
+        let output = PaymentOutput {
+            amount: fee,
+            token_id: self.terms.token,
+        };
+        let sent = send_payment(fee_owner.view_public_key(), &output)?;
+        self.set_fee_note(&sent.note_secret, fee)?;
+        self.set_record(FEE_SLOT, &sent.announcement)?;
+        Ok(fee)
+    }
+
     /// Sets the note of `slot`, 0 to 2, for the owner `pk_hash`, and returns its note
     /// id. The note secret comes from the slot's record. A slot set before is replaced
     /// and its record dropped, so set the record after the note.
@@ -266,33 +439,72 @@ impl SpendBuilder {
             pk_hash,
             amount: Zeroizing::new(amount),
         });
-        self.records[slot.index()].clear();
+        self.records[slot.index()] = Record::default();
         Ok(note_id)
+    }
+
+    /// Removes the note of `slot`, 0 to 2, and its record.
+    pub fn clear_output(&mut self, slot: NoteSlot) -> Result<(), SpendError> {
+        let output = self
+            .outputs
+            .get_mut(slot.index())
+            .ok_or(SpendError::FeeSlot)?;
+        *output = None;
+        self.records[slot.index()] = Record::default();
+        Ok(())
     }
 
     /// Sets the protocol fee note from the record of slot 3: its note secret and the
     /// amount the record was made for, which must still be [`SpendBuilder::protocol_fee`]
-    /// when the aggregation is finished. No fee note is set when that is 0. It drops the
-    /// record of slot 3, so set the record after the note.
+    /// when the aggregation is finished. It drops the record of slot 3, so set the record
+    /// after the note.
+    ///
+    /// Replacing a fee note also drops every short record that
+    /// [`SpendBuilder::set_record`] set: a linked record opens only with the announcement
+    /// it was made beside. Make those notes and records again.
     pub fn set_fee_note(&mut self, note_secret: &[u8; 32], amount: u128) -> Result<(), SpendError> {
-        let _ = Zeroizing::new(shared_secret_field(note_secret)?);
+        check_amount(amount).map_err(InvalidNote::from)?;
+        let _ = Zeroizing::new(note_secret_field(note_secret)?);
+        self.clear_fee_note();
         self.fee_note = Some(Box::new(FeeNote {
             secret: Zeroizing::new(*note_secret),
             amount: Zeroizing::new(amount),
         }));
-        self.records[NOTE_SLOTS - 1].clear();
         Ok(())
+    }
+
+    /// Removes the fee note, its record and the records that depend on it, as
+    /// [`SpendBuilder::set_fee_note`] does when it replaces one.
+    pub fn clear_fee_note(&mut self) {
+        self.records[FEE_SLOT.index()] = Record::default();
+        if self.fee_note.take().is_some() {
+            self.drop_linked_records();
+        }
+    }
+
+    fn drop_linked_records(&mut self) {
+        for record in self.records.iter_mut().filter(|record| record.linked) {
+            *record = Record::default();
+        }
     }
 
     /// Sets the record that delivers the note of `slot`: an announcement, or in slots 0
     /// to 2 a short record. The builder does not check that it opens to that note.
+    /// Replacing the announcement of slot 3 drops the short records set by this call.
     pub fn set_record(&mut self, slot: NoteSlot, record: &[u8]) -> Result<(), SpendError> {
-        let slot = slot.index();
-        let short = record.len() == SHORT_RECORD_LEN && slot < OUTPUTS;
+        let index = slot.index();
+        let short = record.len() == SHORT_RECORD_LEN && index < OUTPUTS;
         if record.len() != ANNOUNCEMENT_LEN && !short {
-            return Err(SpendError::Record { slot });
+            return Err(SpendError::Record { slot: index });
         }
-        self.records[slot] = record.to_vec();
+        let old = &self.records[index].bytes;
+        if slot == FEE_SLOT && !old.is_empty() && old != record {
+            self.drop_linked_records();
+        }
+        self.records[index] = Record {
+            bytes: record.to_vec(),
+            linked: short,
+        };
         Ok(())
     }
 
@@ -358,16 +570,21 @@ impl SpendBuilder {
         let mut note_ids = [Fr::from(0_u8); NOTE_SLOTS];
         let mut delivery_words = note_ids;
         for (slot, record) in self.records.iter().enumerate() {
-            if notes[slot].is_some() == record.is_empty() {
+            if notes[slot].is_some() == record.bytes.is_empty() {
                 return Err(SpendError::Record { slot });
             }
             if let Some(note) = notes[slot] {
                 note_ids[slot] = note.note_id;
-                delivery_words[slot] = delivery_word(record);
+                delivery_words[slot] = delivery_word(&record.bytes);
             }
         }
-        let records = encode_records(&self.records.each_ref().map(Vec::as_slice))
-            .expect("set_record checks each length");
+        let records = encode_records(
+            &self
+                .records
+                .each_ref()
+                .map(|record| record.bytes.as_slice()),
+        )
+        .expect("set_record checks each length");
 
         let effects = SpendEffects::Aggregation(AggregationEffects {
             version: self.terms.version,
@@ -386,7 +603,7 @@ impl SpendBuilder {
             push_value(out, output.map_or(&zero, |output| &output.pk_hash));
         });
         input.list("outputSharedSecrets", outputs(), |out, output| {
-            push_value(out, output.map_or(&zero, |o| &o.note.shared_secret));
+            push_value(out, output.map_or(&zero, |o| &o.note.note_secret));
         });
         input.list("outputAmounts", outputs(), |out, output| {
             let amount = output.map_or(0, |output| *output.amount);
@@ -394,7 +611,7 @@ impl SpendBuilder {
         });
         input.value(
             "feeSharedSecret",
-            fee_note.as_ref().map_or(&zero, |note| &note.shared_secret),
+            fee_note.as_ref().map_or(&zero, |note| &note.note_secret),
         );
         input.list("deliveryWords", &delivery_words, push_value);
         input.value("feeRate", &Fr::from(fee_rate));
@@ -403,7 +620,9 @@ impl SpendBuilder {
     }
 
     /// Finishes a withdrawal of every input note, whole, to `destination`. The pool
-    /// takes `network_fee` and its own fee out of the amount.
+    /// takes `network_fee` and its own fee out of the amount, and limits the network fee
+    /// and the payout gas further than this call does. The destination is not 0 or the
+    /// pool.
     pub fn withdrawal(
         &self,
         destination: [u8; 20],
@@ -413,9 +632,12 @@ impl SpendBuilder {
         let nullifiers = self.nullifiers()?;
         if self.outputs.iter().any(Option::is_some)
             || self.fee_note.is_some()
-            || self.records.iter().any(|record| !record.is_empty())
+            || self.records.iter().any(|record| !record.bytes.is_empty())
         {
             return Err(SpendError::WithdrawalHasOutputs);
+        }
+        if destination == self.terms.target.pool {
+            return Err(InvalidEffects("destination").into());
         }
         let effects = SpendEffects::Withdrawal(WithdrawalEffects {
             version: self.terms.version,
@@ -450,7 +672,7 @@ impl SpendBuilder {
             push_value(out, &Zeroizing::new(field_from_u128(amount)));
         });
         input.list("inputSharedSecrets", inputs(), |out, note| {
-            push_value(out, note.map_or(&zero, |note| &note.note.shared_secret));
+            push_value(out, note.map_or(&zero, |note| &note.note.note_secret));
         });
         let empty = NotePath::default();
         let paths: Vec<&NotePath> = inputs()
@@ -516,6 +738,12 @@ impl PreparedSpend {
     /// secrets: give it to the prover on this device only, and never store it.
     pub fn circuit_input(&self) -> &str {
         &self.circuit_input
+    }
+
+    /// The records of the four note slots as the pool posts them, for
+    /// [`decode_records`](super::decode_records). Empty for a withdrawal.
+    pub fn records(&self) -> &[u8] {
+        &self.records
     }
 
     /// The pool's `proof` argument: the three points, the commitment, the notes

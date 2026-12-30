@@ -1,0 +1,325 @@
+name: Release
+
+# A `v<version>` tag publishes that version: the crates to crates.io and
+# @0xcurvy/rs-core-wasm and @0xcurvy/rs-core-node (with its platform packages) to
+# npm, with trusted publishing. RELEASING.md describes the release and the
+# registry setup.
+#
+# Every package is built once, tested as built and published from the run's
+# artifacts. "Re-run failed jobs" keeps those artifacts, and publishing skips what
+# the registries already hold.
+on:
+  push:
+    tags: ["v*"]
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_TERM_COLOR: always
+  # The binaryen release scripts/lib/build-wasm.sh pins (as in ci.yml).
+  BINARYEN_VERSION: "133"
+  BINARYEN_SHA256: 2dc9c7813f5375db93d96ead4b78222fcc3e2677bbb832297af4797782a37489
+
+jobs:
+  gate:
+    name: Tag is on main and CI passed
+    runs-on: ubuntu-latest
+    timeout-minutes: 160
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1
+        with:
+          toolchain: 1.99.0
+          cache: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+      - run: scripts/publish.sh check
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  # The browser modules, proved in the browsers as built. The package job packs
+  # these files.
+  wasm:
+    name: Browser modules (${{ matrix.mode }})
+    needs: gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - mode: portable
+            toolchain: 1.99.0
+            components: ""
+            build: npm-web
+            artifact: wasm-web
+            directory: pkg-web
+          - mode: threaded
+            toolchain: nightly-2026-08-15
+            components: rust-src
+            build: npm-web-threads
+            artifact: wasm-web-threads
+            directory: pkg-web-threads
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1
+        with:
+          toolchain: ${{ matrix.toolchain }}
+          components: ${{ matrix.components }}
+          target: wasm32-unknown-unknown
+          cache: false
+      - run: cargo install wasm-bindgen-cli --version 0.2.126 --locked
+      - name: Install binaryen
+        working-directory: ${{ runner.temp }}
+        run: |
+          archive="binaryen-version_${BINARYEN_VERSION}-x86_64-linux.tar.gz"
+          curl -fsSLO "https://github.com/WebAssembly/binaryen/releases/download/version_${BINARYEN_VERSION}/${archive}"
+          echo "${BINARYEN_SHA256}  ${archive}" | sha256sum --check --strict
+          tar -xzf "$archive"
+          echo "$RUNNER_TEMP/binaryen-version_${BINARYEN_VERSION}/bin" >> "$GITHUB_PATH"
+      - run: scripts/build.sh ${{ matrix.build }}
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+      - run: npm ci --prefix tools/browser --ignore-scripts
+      - run: npm ci --prefix tools/artifacts --ignore-scripts
+      - run: npx --prefix tools/browser playwright install --with-deps chromium firefox webkit
+      - run: scripts/check.sh browser ${{ matrix.mode }} --sparrow --compact-zkey --bls12-381
+        env:
+          CURVY_BROWSER_ENGINES: chromium,firefox,webkit
+          CURVY_REQUIRE_SNARKJS: "1"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: |
+            crates/wasm/${{ matrix.directory }}
+            crates/prover/${{ matrix.directory }}
+          if-no-files-found: error
+          retention-days: 30
+          overwrite: true
+
+  # Packs the tarball, installs it in an empty project and proves with it.
+  wasm-package:
+    name: WASM npm package
+    needs: wasm
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      # The package lists the licences of the crates compiled into it.
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1
+        with:
+          toolchain: 1.99.0
+          cache: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: wasm-web
+          path: crates
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: wasm-web-threads
+          path: crates
+      - run: npm ci --prefix tools/artifacts --ignore-scripts
+      - run: scripts/check.sh npm
+        env:
+          CURVY_REQUIRE_SNARKJS: "1"
+          CURVY_NPM_OUT_DIR: ${{ runner.temp }}/npm
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: npm-wasm
+          path: ${{ runner.temp }}/npm/*.tgz
+          if-no-files-found: error
+          retention-days: 30
+          overwrite: true
+
+  node-build:
+    name: Node binary (${{ matrix.target }})
+    needs: gate
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: darwin-arm64
+            runner: macos-latest
+          - target: linux-x64
+            runner: ubuntu-24.04
+          - target: linux-arm64
+            runner: ubuntu-24.04-arm
+          - target: windows-x64
+            runner: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1
+        with:
+          toolchain: 1.99.0
+          cache: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+      - run: node scripts/lib/node-release.mjs build ${{ matrix.target }}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: node-${{ matrix.target }}
+          path: bindings/node/release/artifacts/*.node
+          if-no-files-found: error
+          retention-days: 30
+          overwrite: true
+
+  node-package:
+    name: Node npm packages
+    needs: node-build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1
+        with:
+          toolchain: 1.99.0
+          cache: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: node-*
+          merge-multiple: true
+          path: bindings/node/release/artifacts
+      - run: node scripts/lib/node-release.mjs assemble
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: npm-node
+          path: bindings/node/release/tarballs/*.tgz
+          if-no-files-found: error
+          retention-days: 30
+          overwrite: true
+
+  # Runs the Node suite on the binary and the loader taken out of the tarballs
+  # that get published, on a runner of each platform.
+  node-test:
+    name: Test the Node package (${{ matrix.platform }})
+    needs: node-package
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: darwin-arm64
+            runner: macos-latest
+          - platform: linux-x64-gnu
+            runner: ubuntu-24.04
+          - platform: linux-arm64-gnu
+            runner: ubuntu-24.04-arm
+          - platform: win32-x64-msvc
+            runner: windows-latest
+    defaults:
+      run:
+        # Git Bash: PowerShell's npm.ps1 shim can swallow the `--` separators.
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: npm-node
+          path: npm-node
+      - name: Take the files out of the tarballs
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          version="$(node -p 'require("./bindings/node/package.json").version')"
+          mkdir root platform
+          tar -xzf "npm-node/0xcurvy-rs-core-node-$version.tgz" -C root
+          tar -xzf "npm-node/0xcurvy-rs-core-node-$PLATFORM-$version.tgz" -C platform
+          cp root/package/index.js root/package/index.d.ts bindings/node/
+          cp "platform/package/curvy_rs_core_node.$PLATFORM.node" bindings/node/
+      - name: Lowest glibc the binary loads with
+        if: startsWith(matrix.platform, 'linux')
+        run: objdump -T bindings/node/*.node | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -n 1
+      - run: npm ci --ignore-scripts
+        working-directory: bindings/node
+      - run: npm test
+        working-directory: bindings/node
+
+  publish-npm:
+    name: Publish to npm
+    needs: [gate, wasm-package, node-package, node-test]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: release
+    permissions:
+      contents: read
+      id-token: write # npm trusted publishing and provenance
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: npm-wasm
+          path: npm-wasm
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: npm-node
+          path: npm-node
+      - run: scripts/publish.sh wasm npm-wasm
+      - run: scripts/publish.sh node npm-node
+
+  publish-crates:
+    name: Publish to crates.io
+    needs: [gate, wasm-package, node-test]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment: release
+    permissions:
+      contents: read
+      id-token: write # crates.io trusted publishing
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1
+        with:
+          toolchain: 1.99.0
+          cache: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+      - name: Exchange the job's OIDC token for a crates.io token
+        id: auth
+        run: |
+          jwt="$(curl -fsS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=crates.io" | jq -er .value)"
+          token="$(jq -n --arg jwt "$jwt" '{jwt: $jwt}' |
+            curl -fsS -H 'Content-Type: application/json' -A rs-core-release --data @- \
+              https://crates.io/api/v1/trusted_publishing/tokens | jq -er .token)"
+          echo "::add-mask::$token"
+          echo "token=$token" >> "$GITHUB_OUTPUT"
+      - run: scripts/publish.sh crates
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+      - name: Revoke the crates.io token
+        if: always() && steps.auth.outputs.token != ''
+        env:
+          TOKEN: ${{ steps.auth.outputs.token }}
+        run: |
+          curl -fsS -X DELETE -A rs-core-release -H "Authorization: Bearer $TOKEN" \
+            https://crates.io/api/v1/trusted_publishing/tokens

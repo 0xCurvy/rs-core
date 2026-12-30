@@ -69,8 +69,17 @@ fn path_root(path: &[u8], note_id: &[u8]) -> Result<Vec<u8>, Refusal> {
     })
 }
 
-fn note_ids(tree: u64, block: u32) -> Vec<u8> {
-    bytes_call(|out| unsafe { curvy_bls12_381_notes_mmr_note_ids(tree, block, out) }).unwrap()
+fn note_ids(tree: u64, block: u32) -> Result<Vec<u8>, Refusal> {
+    bytes_call(|out| unsafe { curvy_bls12_381_notes_mmr_note_ids(tree, block, out) })
+}
+
+/// Whether the tree held the block it dropped.
+fn drop_block(tree: u64, block: u32) -> bool {
+    flag_call(|out| unsafe { curvy_bls12_381_notes_mmr_drop_block(tree, block, out) }).unwrap()
+}
+
+fn reason() -> (CurvyErrorCode, u64) {
+    (curvy_last_error_code(), curvy_last_error_value())
 }
 
 fn add_block(tree: u64, block: u32, notes: &[u8]) -> CurvyStatus {
@@ -127,14 +136,18 @@ fn a_restored_tree_needs_the_blocks_of_its_paths() {
     let roots =
         bytes_call(|out| unsafe { curvy_bls12_381_notes_mmr_block_roots(full, out) }).unwrap();
     assert_eq!(roots.len(), 3 * 32);
-    assert_eq!(note_ids(full, 3), leaves(192..200));
+    assert_eq!(note_ids(full, 3).unwrap(), leaves(192..200));
     let restored = from_blocks(&roots, &leaves(192..200)).unwrap();
     assert_eq!(root_at(restored, 200).unwrap(), root_at(full, 200).unwrap());
     assert_refused(path(restored, 70, 200), REJECTED);
-    assert!(note_ids(restored, 1).is_empty());
+    assert_refused(path(restored, 70, 200), REJECTED);
+    assert_eq!(reason(), (CurvyErrorCode::MissingBlock, 1));
+    assert_refused(note_ids(restored, 1), REJECTED);
+    assert_eq!(reason(), (CurvyErrorCode::MissingBlock, 1));
     assert_eq!(add_block(restored, 1, &leaves(65..129)), REJECTED);
+    assert_eq!(reason(), (CurvyErrorCode::WrongBlock, 1));
     assert_eq!(add_block(restored, 1, &leaves(64..128)), OK);
-    assert_eq!(note_ids(restored, 1), leaves(64..128));
+    assert_eq!(note_ids(restored, 1).unwrap(), leaves(64..128));
     assert_eq!(
         path(restored, 70, 200).unwrap(),
         path(full, 70, 200).unwrap()
@@ -144,9 +157,35 @@ fn a_restored_tree_needs_the_blocks_of_its_paths() {
     };
     assert_eq!(held(full), ["0", "1", "2"]);
     assert_eq!(held(restored), ["1"]);
-    assert_eq!(curvy_bls12_381_notes_mmr_drop_block(restored, 1), OK);
-    assert_eq!(curvy_bls12_381_notes_mmr_drop_block(restored, 1), OK);
+    assert!(drop_block(restored, 1));
+    assert!(!drop_block(restored, 1));
     assert!(held(restored).is_empty());
+}
+
+#[test]
+fn an_empty_unfinished_block_differs_from_a_block_that_is_not_held() {
+    let tree = grown(64);
+    assert_eq!(note_ids(tree, 1).unwrap(), Vec::<u8>::new());
+    assert_refused(note_ids(tree, 2), REJECTED);
+    assert_eq!(reason(), (CurvyErrorCode::MissingBlock, 2));
+    assert_eq!(curvy_bls12_381_notes_mmr_free(tree), OK);
+}
+
+#[test]
+fn refusals_have_codes() {
+    let tree = grown(5);
+    let refused = |result: Result<(), Refusal>, code| {
+        assert_refused(result, REJECTED);
+        assert_eq!(reason(), (code, 0));
+    };
+    refused(append(tree, &[0; 32]).map(drop), CurvyErrorCode::ZeroNoteId);
+    refused(root_at(tree, 6).map(drop), CurvyErrorCode::UnknownCount);
+    refused(path(tree, 5, 5).map(drop), CurvyErrorCode::UnknownLeaf);
+    refused(
+        from_blocks(&[], &leaves(0..64)).map(drop),
+        CurvyErrorCode::UnfinishedBlock,
+    );
+    assert_eq!(curvy_bls12_381_notes_mmr_free(tree), OK);
 }
 
 #[test]

@@ -1,29 +1,21 @@
 //! Handle construction, lookup and scalar out-parameters shared by the
 //! stateful objects.
 //!
-//! Out-pointers are written unaligned. A constructor validates its out-pointer
+//! A constructor validates its out-pointer
 //! before it builds anything or registers a handle, so a rejected call leaves no
 //! unreachable object behind.
 
-use crate::abi::{CurvyStatus, Failure, guard, null_output, set_last_error};
+use crate::abi::{CurvyStatus, Failure, Outputs, guard, set_last_error, write_out};
 use crate::registry::Registry;
 
 /// Writes a handle to `out`.
 pub fn handle_out(handle: u64, out: *mut u64) -> CurvyStatus {
-    if out.is_null() {
-        return null_output();
-    }
-    unsafe { std::ptr::write_unaligned(out, handle) };
-    CurvyStatus::Ok
+    write_out(out, handle)
 }
 
 /// Writes a `u32` to `out`.
 pub fn u32_out(value: u32, out: *mut u32) -> CurvyStatus {
-    if out.is_null() {
-        return null_output();
-    }
-    unsafe { std::ptr::write_unaligned(out, value) };
-    CurvyStatus::Ok
+    write_out(out, value)
 }
 
 /// Writes a count to `out`, which is a `u32`.
@@ -37,14 +29,9 @@ pub fn construct<T>(
     build: impl FnOnce() -> Result<T, Failure>,
     out: *mut u64,
 ) -> CurvyStatus {
-    guard(|| {
-        if out.is_null() {
-            return null_output();
-        }
-        match build() {
-            Ok(value) => handle_out(registry.insert(value), out),
-            Err(failure) => failure.report(),
-        }
+    guard(out, || match build() {
+        Ok(value) => handle_out(registry.insert(value), out),
+        Err(failure) => failure.report(),
     })
 }
 
@@ -54,14 +41,16 @@ fn unknown_handle(handle: u64) -> CurvyStatus {
 }
 
 /// Runs `body` on the object of `handle`. An unknown handle is
-/// [`CurvyStatus::InvalidHandle`].
+/// [`CurvyStatus::InvalidHandle`]. `out` is what `finish` writes to; a null one
+/// is refused before `body` runs.
 pub fn with_handle<T, R>(
+    out: impl Outputs,
     registry: &Registry<T>,
     handle: u64,
     body: impl FnOnce(&T) -> Result<R, Failure>,
     finish: impl FnOnce(R) -> CurvyStatus,
 ) -> CurvyStatus {
-    guard(|| match registry.with(handle, body) {
+    guard(out, || match registry.with(handle, body) {
         None => unknown_handle(handle),
         Some(Ok(value)) => finish(value),
         Some(Err(failure)) => failure.report(),
@@ -70,14 +59,33 @@ pub fn with_handle<T, R>(
 
 /// [`with_handle`] with exclusive access.
 pub fn with_handle_mut<T, R>(
+    out: impl Outputs,
     registry: &Registry<T>,
     handle: u64,
     body: impl FnOnce(&mut T) -> Result<R, Failure>,
     finish: impl FnOnce(R) -> CurvyStatus,
 ) -> CurvyStatus {
-    guard(|| match registry.with_mut(handle, body) {
+    guard(out, || match registry.with_mut(handle, body) {
         None => unknown_handle(handle),
         Some(Ok(value)) => finish(value),
         Some(Err(failure)) => failure.report(),
     })
+}
+
+/// Runs `body` on the live object of `handle` in a registry that erases on free.
+/// An unknown or freed handle is [`CurvyStatus::InvalidHandle`]. The caller
+/// provides the guard.
+pub fn with_live<T>(
+    registry: &Registry<Option<T>>,
+    handle: u64,
+    what: &str,
+    body: impl FnOnce(&mut T) -> CurvyStatus,
+) -> CurvyStatus {
+    registry
+        .with_mut(handle, |value| value.as_mut().map(body))
+        .flatten()
+        .unwrap_or_else(|| {
+            set_last_error(format!("unknown or freed {what} handle"));
+            CurvyStatus::InvalidHandle
+        })
 }

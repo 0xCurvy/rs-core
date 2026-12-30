@@ -6,6 +6,7 @@
 
 use std::io::{Cursor, Read, Seek, SeekFrom};
 
+#[cfg(feature = "bn254")]
 use ark_bn254::Fr;
 use ark_ff::{BigInt, PrimeField};
 use byteorder::{LittleEndian, ReadBytesExt};
@@ -37,6 +38,7 @@ pub enum WtnsError {
     NonCanonicalField(usize),
 }
 
+#[cfg(feature = "bn254")]
 /// Decode a complete snarkjs BN254 witness assignment, including the leading
 /// constant signal at index zero.
 #[deprecated(
@@ -46,7 +48,7 @@ pub fn read_wtns(bytes: &[u8]) -> Result<Vec<Fr>, WtnsError> {
     read_wtns_for::<Fr>(bytes)
 }
 
-/// [`read_wtns`] for a witness over the scalar field `F`, whose modulus the
+/// `read_wtns` for a witness over the scalar field `F`, whose modulus the
 /// header must name.
 pub fn read_wtns_for<F: PrimeField<BigInt = BigInt<4>>>(bytes: &[u8]) -> Result<Vec<F>, WtnsError> {
     let mut reader = Cursor::new(bytes);
@@ -121,12 +123,12 @@ pub fn read_wtns_for<F: PrimeField<BigInt = BigInt<4>>>(bytes: &[u8]) -> Result<
     }
 
     reader.seek(SeekFrom::Start(data_start))?;
-    let mut assignment = Vec::with_capacity(count);
+    let mut assignment = zeroize::Zeroizing::new(Vec::with_capacity(count));
     for index in 0..count {
         let value = read_big_integer(&mut reader)?;
         assignment.push(F::from_bigint(value).ok_or(WtnsError::NonCanonicalField(index))?);
     }
-    Ok(assignment)
+    Ok(std::mem::take(&mut *assignment))
 }
 
 fn read_big_integer<R: Read>(reader: &mut R) -> Result<BigInt<4>, std::io::Error> {
@@ -140,21 +142,19 @@ fn read_big_integer<R: Read>(reader: &mut R) -> Result<BigInt<4>, std::io::Error
 
 #[cfg(test)]
 mod tests {
-    use ark_bn254::Fr;
     use ark_ff::{BigInteger, PrimeField};
 
-    use super::{WtnsError, read_wtns};
+    use super::{WtnsError, read_wtns_for};
+    use crate::test_curves::TestCurve;
 
-    #[test]
-    fn rejects_non_witness_data() {
+    fn rejects_non_witness_data<E: TestCurve>() {
         assert!(matches!(
-            read_wtns(b"not a witness"),
+            read_wtns_for::<E::ScalarField>(b"not a witness"),
             Err(WtnsError::InvalidMagic)
         ));
     }
 
-    #[test]
-    fn rejects_non_canonical_field_elements() {
+    fn rejects_non_canonical_field_elements<E: TestCurve>() {
         let mut bytes = Vec::new();
         bytes.extend_from_slice(b"wtns");
         bytes.extend_from_slice(&2_u32.to_le_bytes());
@@ -162,15 +162,20 @@ mod tests {
         bytes.extend_from_slice(&1_u32.to_le_bytes());
         bytes.extend_from_slice(&40_u64.to_le_bytes());
         bytes.extend_from_slice(&32_u32.to_le_bytes());
-        bytes.extend_from_slice(&Fr::MODULUS.to_bytes_le());
+        bytes.extend_from_slice(&E::ScalarField::MODULUS.to_bytes_le());
         bytes.extend_from_slice(&1_u32.to_le_bytes());
         bytes.extend_from_slice(&2_u32.to_le_bytes());
         bytes.extend_from_slice(&32_u64.to_le_bytes());
-        bytes.extend_from_slice(&Fr::MODULUS.to_bytes_le());
+        bytes.extend_from_slice(&E::ScalarField::MODULUS.to_bytes_le());
 
         assert!(matches!(
-            read_wtns(&bytes),
+            read_wtns_for::<E::ScalarField>(&bytes),
             Err(WtnsError::NonCanonicalField(0))
         ));
     }
+
+    for_each_curve!(
+        rejects_non_witness_data,
+        rejects_non_canonical_field_elements,
+    );
 }

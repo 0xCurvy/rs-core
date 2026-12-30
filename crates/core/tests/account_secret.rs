@@ -6,8 +6,8 @@
 
 use aes_kw::{KeyInit, KwAes256};
 use curvy_core::account_secret::{
-    AccountSecret, HKDF_SALT, PRF_INPUT_DERIVE, PRF_INPUT_WRAP, PhraseError, SecretOrigin,
-    UnwrapError, ZeroBytesError, english_wordlist, english_words_by_prefix,
+    AccountSecret, HKDF_SALT, PRF_INPUT_DERIVE, PRF_INPUT_WRAP, PasskeyError, PhraseError,
+    SecretOrigin, UnwrapError, ZeroBytesError, english_wordlist, english_words_by_prefix,
 };
 use serde_json::Value;
 
@@ -100,8 +100,8 @@ fn all_zero_bytes_are_refused_by_every_constructor() {
         ZeroBytesError
     );
     assert_eq!(
-        AccountSecret::from_passkey_prf(&zero).unwrap_err(),
-        ZeroBytesError
+        AccountSecret::from_passkey_prf(&zero, None).unwrap_err(),
+        PasskeyError::ZeroPrfOutput
     );
     assert_eq!(
         AccountSecret::from_phrase(ZERO_PHRASE).unwrap_err(),
@@ -117,7 +117,7 @@ fn all_zero_bytes_are_refused_by_every_constructor() {
     let mut one_bit = zero;
     one_bit[31] = 1;
     assert!(AccountSecret::from_device_copy(&one_bit).is_ok());
-    assert!(AccountSecret::from_passkey_prf(&one_bit).is_ok());
+    assert!(AccountSecret::from_passkey_prf(&one_bit, None).is_ok());
 }
 
 #[test]
@@ -265,7 +265,7 @@ fn passkey_vectors() {
     let v = vectors();
     for vector in v["passkey"].as_array().unwrap() {
         let prf: [u8; 32] = arr(str_field(vector, "prfOutput"));
-        let secret = AccountSecret::from_passkey_prf(&prf).unwrap();
+        let secret = AccountSecret::from_passkey_prf(&prf, None).unwrap();
         assert_eq!(secret_hex(&secret), str_field(vector, "secret"));
 
         // The fixture's wrap key reproduces its blob under plain AES-256-KW ...
@@ -317,10 +317,36 @@ fn passkey_wrap_round_trips_and_rejects_other_passkeys_and_altered_blobs() {
 
 #[test]
 fn a_different_passkey_derives_a_different_secret() {
-    let a = AccountSecret::from_passkey_prf(&[1; 32]).unwrap();
-    let b = AccountSecret::from_passkey_prf(&[2; 32]).unwrap();
+    let a = AccountSecret::from_passkey_prf(&[1; 32], None).unwrap();
+    let b = AccountSecret::from_passkey_prf(&[2; 32], None).unwrap();
     assert_ne!(secret_hex(&a), secret_hex(&b));
     assert_ne!(a.account_check_id(), b.account_check_id());
+    let expected = a.account_check_id();
+    let again = AccountSecret::from_passkey_prf(&[1; 32], Some(&expected)).unwrap();
+    assert_eq!(secret_hex(&again), secret_hex(&a));
+    assert_eq!(
+        AccountSecret::from_passkey_prf(&[2; 32], Some(&expected)).unwrap_err(),
+        PasskeyError::OtherAccount
+    );
+}
+
+/// The version is read first, so an old app can name a newer blob of any length.
+#[test]
+fn a_blob_s_version_is_checked_before_its_length() {
+    let blob = AccountSecret::from_device_copy(&[3; 32])
+        .unwrap()
+        .wrap_for_passkey(&[1; 32])
+        .unwrap();
+    let refusal = |blob: &[u8]| AccountSecret::unwrap_with_passkey(&[1; 32], blob).unwrap_err();
+    for length in [0, 1, 72, 74, 81] {
+        let mut bytes = blob.to_vec();
+        bytes.resize(length, 0);
+        assert_eq!(refusal(&bytes), UnwrapError::Length(length));
+        if let Some(version) = bytes.first_mut() {
+            *version = 2;
+            assert_eq!(refusal(&bytes), UnwrapError::UnknownVersion(2));
+        }
+    }
 }
 
 #[test]
@@ -416,7 +442,8 @@ fn mlkem1024_view_key_seeds_differ_by_version_and_secret_and_survive_the_phrase(
 fn published_accounts_match() {
     let v: Value = serde_json::from_str(include_str!("../testdata/v4_account.json")).unwrap();
     let wrap_prf: [u8; 32] = arr(str_field(&v, "wrapPrfOutput"));
-    let derived = AccountSecret::from_passkey_prf(&arr(str_field(&v, "derivePrfOutput"))).unwrap();
+    let derived =
+        AccountSecret::from_passkey_prf(&arr(str_field(&v, "derivePrfOutput")), None).unwrap();
     let accounts = v["accounts"].as_array().unwrap();
     assert_eq!(accounts.len(), 3);
     assert_eq!(
@@ -458,14 +485,14 @@ fn published_blobs_and_phrases_are_refused() {
         Some(UnwrapError::UnknownVersion(2)),
         Some(UnwrapError::Rejected),
         Some(UnwrapError::Rejected),
-        None, // 81 bytes: not a blob at all
+        Some(UnwrapError::Length(81)),
         Some(UnwrapError::Rejected),
     ];
     assert_eq!(blobs.len(), errors.len());
     for (blob, expected) in blobs.iter().zip(errors) {
-        let bytes = <[u8; 73]>::try_from(unhex(str_field(blob, "blob"))).ok();
+        let bytes = unhex(str_field(blob, "blob"));
         assert_eq!(
-            bytes.map(|blob| AccountSecret::unwrap_with_passkey(&wrap_prf, &blob).unwrap_err()),
+            AccountSecret::unwrap_with_passkey(&wrap_prf, &bytes).err(),
             expected,
             "{}",
             blob["case"]
@@ -501,4 +528,26 @@ fn the_first_unknown_word_is_named_whether_ascii_or_not() {
             PhraseError::UnknownWord { position: 3 }
         );
     }
+}
+
+/// All 32 bytes come from the generator: over 64 secrets each bit takes both values,
+/// except with a chance below 2^-54.
+#[test]
+fn every_bit_of_a_generated_secret_varies() {
+    let secrets: Vec<_> = (0..64)
+        .map(|_| {
+            AccountSecret::generate()
+                .unwrap()
+                .0
+                .export_for_device_copy()
+        })
+        .collect();
+    let (mut ones, mut zeros) = ([0_u8; 32], [0_u8; 32]);
+    for secret in &secrets {
+        for (position, byte) in secret.iter().enumerate() {
+            ones[position] |= byte;
+            zeros[position] |= !byte;
+        }
+    }
+    assert_eq!((ones, zeros), ([0xff; 32], [0xff; 32]));
 }

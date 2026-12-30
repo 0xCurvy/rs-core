@@ -32,6 +32,7 @@
 use std::any::TypeId;
 use std::sync::Arc;
 
+#[cfg(feature = "bn254")]
 use ark_bn254::{Bn254, g1, g2};
 use ark_ec::short_weierstrass::{Affine, Projective, SWCurveConfig};
 use ark_ec::{CurveGroup, PrimeGroup, VariableBaseMSM};
@@ -41,7 +42,7 @@ use ark_ff::{BigInt, PrimeField, UniformRand};
 use ark_bls12_381::Bls12_381;
 use ark_std::rand::{Rng, SeedableRng, rngs::StdRng};
 
-use super::{QueryAccumulator, StreamingConfig, StreamingError, decode_g1, decode_g2, valid_point};
+use super::{QueryAccumulator, StreamingConfig, StreamingError, decode_g1, decode_g2};
 use crate::CircomCurve;
 use crate::msm::WindowBuckets;
 
@@ -60,23 +61,20 @@ trait Query: SWCurveConfig<ScalarField: PrimeField<BigInt = BigInt<4>>> {
     const RECORD_BYTES: usize;
     /// Push size that splits records.
     const PUSH_BYTES: usize;
-    fn decode(bytes: &[u8]) -> Result<Affine<Self>, StreamingError>;
-    fn validate(point: &Affine<Self>) -> bool;
+    fn decode(bytes: &[u8], section: u32) -> Result<Affine<Self>, StreamingError>;
     /// zkey encoding: Montgomery limbs, the identity as zeros.
     fn encode(point: &Affine<Self>, out: &mut Vec<u8>);
 }
 
+#[cfg(feature = "bn254")]
 impl Query for g1::Config {
     type Windows = <Bn254 as CircomCurve>::SparrowG1;
     type Simd = crate::msm_simd::SparrowG1;
     const NAME: &'static str = "BN254 G1";
     const RECORD_BYTES: usize = Bn254::G1_BYTES;
     const PUSH_BYTES: usize = 97;
-    fn decode(bytes: &[u8]) -> Result<Affine<Self>, StreamingError> {
-        decode_g1::<Bn254>(bytes)
-    }
-    fn validate(point: &Affine<Self>) -> bool {
-        valid_point(point)
+    fn decode(bytes: &[u8], section: u32) -> Result<Affine<Self>, StreamingError> {
+        decode_g1::<Bn254>(bytes, section)
     }
     fn encode(point: &Affine<Self>, out: &mut Vec<u8>) {
         for limb in point.x.0.0.into_iter().chain(point.y.0.0) {
@@ -85,17 +83,15 @@ impl Query for g1::Config {
     }
 }
 
+#[cfg(feature = "bn254")]
 impl Query for g2::Config {
     type Windows = <Bn254 as CircomCurve>::SparrowG2;
     type Simd = crate::msm_simd::SparrowG2;
     const NAME: &'static str = "BN254 G2";
     const RECORD_BYTES: usize = Bn254::G2_BYTES;
     const PUSH_BYTES: usize = 201;
-    fn decode(bytes: &[u8]) -> Result<Affine<Self>, StreamingError> {
-        decode_g2::<Bn254>(bytes)
-    }
-    fn validate(point: &Affine<Self>) -> bool {
-        valid_point(point)
+    fn decode(bytes: &[u8], section: u32) -> Result<Affine<Self>, StreamingError> {
+        decode_g2::<Bn254>(bytes, section)
     }
     fn encode(point: &Affine<Self>, out: &mut Vec<u8>) {
         for coordinate in [point.x.c0, point.x.c1, point.y.c0, point.y.c1] {
@@ -113,11 +109,8 @@ impl Query for ark_bls12_381::g1::Config {
     const NAME: &'static str = "BLS12-381 G1";
     const RECORD_BYTES: usize = Bls12_381::G1_BYTES;
     const PUSH_BYTES: usize = 145;
-    fn decode(bytes: &[u8]) -> Result<Affine<Self>, StreamingError> {
-        decode_g1::<Bls12_381>(bytes)
-    }
-    fn validate(point: &Affine<Self>) -> bool {
-        valid_point(point)
+    fn decode(bytes: &[u8], section: u32) -> Result<Affine<Self>, StreamingError> {
+        decode_g1::<Bls12_381>(bytes, section)
     }
     fn encode(point: &Affine<Self>, out: &mut Vec<u8>) {
         for limb in point.x.0.0.into_iter().chain(point.y.0.0) {
@@ -133,11 +126,8 @@ impl Query for ark_bls12_381::g2::Config {
     const NAME: &'static str = "BLS12-381 G2";
     const RECORD_BYTES: usize = Bls12_381::G2_BYTES;
     const PUSH_BYTES: usize = 301;
-    fn decode(bytes: &[u8]) -> Result<Affine<Self>, StreamingError> {
-        decode_g2::<Bls12_381>(bytes)
-    }
-    fn validate(point: &Affine<Self>) -> bool {
-        valid_point(point)
+    fn decode(bytes: &[u8], section: u32) -> Result<Affine<Self>, StreamingError> {
+        decode_g2::<Bls12_381>(bytes, section)
     }
     fn encode(point: &Affine<Self>, out: &mut Vec<u8>) {
         for coordinate in [point.x.c0, point.x.c1, point.y.c0, point.y.c1] {
@@ -193,12 +183,12 @@ fn run<P: Query>(
     .validate()
     .map_err(|error| format!("{}: {error}", label()))?;
     let mut query = QueryAccumulator::<P::Windows>::new(
-        Arc::from(assignment),
+        0,
+        Arc::new(crate::qap::WipeOnDrop(assignment)),
         OFFSET,
         bases.len(),
         P::RECORD_BYTES,
         P::decode,
-        P::validate,
         config,
     )
     .map_err(|error| format!("{}: {error}", label()))?;
@@ -366,7 +356,9 @@ fn hot_buckets<P: Query>(size: usize, rng: &mut StdRng) -> Result<u32, String> {
 }
 
 fn curve<P: Query>(size: usize, rng: &mut StdRng) -> Result<u32, String> {
-    Ok(width_sweep::<P>(16 * size, rng)?
+    // A circuit without private variables streams an empty query.
+    run::<P>(&[], &[], 4, 5, "empty", 0)?;
+    Ok(1 + width_sweep::<P>(16 * size, rng)?
         + adversarial::<P>(size, rng)?
         + hot_buckets::<P>(2_600, rng)?)
 }
@@ -380,11 +372,17 @@ pub(crate) fn self_test(size: usize, seed: u64) -> Result<u32, String> {
         return Err("size must be positive".into());
     }
     let mut rng = StdRng::seed_from_u64(seed);
-    let n = curve::<g1::Config>(size, &mut rng)? + curve::<g2::Config>(size.div_ceil(2), &mut rng)?;
+    let mut n = 0;
+    #[cfg(feature = "bn254")]
+    {
+        n +=
+            curve::<g1::Config>(size, &mut rng)? + curve::<g2::Config>(size.div_ceil(2), &mut rng)?;
+    }
     #[cfg(feature = "bls12-381")]
-    let n = n
-        + curve::<ark_bls12_381::g1::Config>(size, &mut rng)?
-        + curve::<ark_bls12_381::g2::Config>(size.div_ceil(2), &mut rng)?;
+    {
+        n += curve::<ark_bls12_381::g1::Config>(size, &mut rng)?
+            + curve::<ark_bls12_381::g2::Config>(size.div_ceil(2), &mut rng)?;
+    }
     Ok(n)
 }
 
@@ -396,19 +394,19 @@ pub(crate) fn stress_case(seed: u64, max_size: usize) -> Result<u32, String> {
     // Not the kernel case's stream: the same seed drives a different input.
     let mut rng = StdRng::seed_from_u64(seed ^ 0x5350_4152_524f_5753);
     let (size, g2_size) = (max_size.max(1), max_size.div_ceil(2).max(1));
-    #[cfg(feature = "bls12-381")]
-    let choice = rng.gen_range(0..4);
-    #[cfg(not(feature = "bls12-381"))]
-    let choice = u32::from(!rng.gen_bool(0.5));
-    match choice {
+    // Groups 0 and 1 are BN254's, 2 and 3 BLS12-381's.
+    let first = if cfg!(feature = "bn254") { 0 } else { 2 };
+    let end = if cfg!(feature = "bls12-381") { 4 } else { 2 };
+    match rng.gen_range(first..end) {
+        #[cfg(feature = "bn254")]
         0 => stress::<g1::Config>(&mut rng, size, seed),
+        #[cfg(feature = "bn254")]
         1 => stress::<g2::Config>(&mut rng, g2_size, seed),
         #[cfg(feature = "bls12-381")]
         2 => stress::<ark_bls12_381::g1::Config>(&mut rng, size, seed),
         #[cfg(feature = "bls12-381")]
-        _ => stress::<ark_bls12_381::g2::Config>(&mut rng, g2_size, seed),
-        #[cfg(not(feature = "bls12-381"))]
-        _ => unreachable!(),
+        3 => stress::<ark_bls12_381::g2::Config>(&mut rng, g2_size, seed),
+        _ => unreachable!("the range holds the built curves"),
     }
 }
 

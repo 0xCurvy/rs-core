@@ -128,7 +128,7 @@ fn split_trivial_scalars<V: ScalarMsm>(bases: &[V::MulBase], scalars: &[BigInt<4
         return None;
     }
     let mut rest_bases = Vec::with_capacity(scalars.len() - count);
-    let mut rest_scalars = Vec::with_capacity(scalars.len() - count);
+    let mut rest_scalars = zeroize::Zeroizing::new(Vec::with_capacity(scalars.len() - count));
     for (base, scalar) in bases.iter().zip(scalars) {
         if !trivial(scalar) {
             rest_bases.push(*base);
@@ -235,7 +235,7 @@ pub(crate) fn scheduled_window_bits<F: PrimeField>(points: usize, threads: usize
 }
 
 /// Window policy for builds without `parallel`.
-#[cfg(any(not(feature = "parallel"), feature = "bench"))]
+#[cfg(any(not(feature = "parallel"), all(feature = "bench", feature = "bn254")))]
 pub(crate) fn serial_window_bits(points: usize) -> usize {
     // Serial execution benefits from fewer scans of the query. Approximate
     // ln(points) + 2, as in arkworks, while retaining the proven width cap.
@@ -287,11 +287,13 @@ pub(crate) fn msm_bigint_with_accumulation<V: ScalarMsm>(
         if let Some(sum) = crate::msm_simd::try_msm::<V>(bases, scalars, width, batch) {
             return sum;
         }
+        #[cfg(feature = "bn254")]
         if let Some(sum) =
             batch_affine_msm::<V, ark_bn254::g1::Config>(bases, scalars, width, batch)
         {
             return sum;
         }
+        #[cfg(feature = "bn254")]
         if let Some(sum) =
             batch_affine_msm::<V, ark_bn254::g2::Config>(bases, scalars, width, batch)
         {
@@ -838,7 +840,7 @@ impl<P: SWCurveConfig<ScalarField: PrimeField<BigInt = BigInt<4>>>> WindowBucket
 /// Serial, per-phase timing of one MSM for profiling: signed-digit recoding,
 /// bucket accumulation, bucket (running-sum) reduction, and the final
 /// window combination. Production interleaves the first two phases.
-#[cfg(all(feature = "bench", feature = "parallel"))]
+#[cfg(all(feature = "bench", feature = "parallel", feature = "bn254"))]
 pub(crate) fn profile_msm_phases<P>(
     bases: &[Affine<P>],
     scalars: &[BigInt<4>],
@@ -989,7 +991,16 @@ fn scalar_window(scalar: &BigInt<4>, start_bit: usize, width: usize) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use ark_bn254::{Fr, G1Affine, G1Projective, G2Affine, G2Projective};
+    use ark_ec::pairing::Pairing;
+    use ark_ec::short_weierstrass::{Affine, Projective};
+
+    use crate::test_curves::TestCurve;
+
+    type Fr<E> = <E as Pairing>::ScalarField;
+    type G1Affine<E> = Affine<<E as crate::CircomCurve>::G1Config>;
+    type G2Affine<E> = Affine<<E as crate::CircomCurve>::G2Config>;
+    type G1Projective<E> = Projective<<E as crate::CircomCurve>::G1Config>;
+    type G2Projective<E> = Projective<<E as crate::CircomCurve>::G2Config>;
     use ark_ec::{AffineRepr, CurveGroup, PrimeGroup, VariableBaseMSM};
     use ark_ff::{BigInt, BigInteger, PrimeField, UniformRand};
 
@@ -998,9 +1009,9 @@ mod tests {
         msm_bigint_with_accumulation, msm_bigint_with_window,
     };
 
-    fn carry_cases(width: usize) -> Vec<BigInt<4>> {
+    fn carry_cases<E: TestCurve>(width: usize) -> Vec<BigInt<4>> {
         use num_bigint::BigUint;
-        let modulus = BigUint::from_bytes_le(&Fr::MODULUS.to_bytes_le());
+        let modulus = BigUint::from_bytes_le(&Fr::<E>::MODULUS.to_bytes_le());
         let mut values = vec![BigUint::from(0_u8), BigUint::from(1_u8), &modulus - 1_u8];
         for bit in [width - 1, width, 63, 64, 65, 127, 128, 191, 192, 253] {
             let boundary = BigUint::from(1_u8) << bit;
@@ -1018,16 +1029,15 @@ mod tests {
         values
             .into_iter()
             .filter(|v| v < &modulus)
-            .map(|v| Fr::from_le_bytes_mod_order(&v.to_bytes_le()).into_bigint())
+            .map(|v| Fr::<E>::from_le_bytes_mod_order(&v.to_bytes_le()).into_bigint())
             .collect()
     }
 
-    #[test]
-    fn balanced_digits_reconstruct_canonical_integers_without_modular_reduction() {
+    fn balanced_digits_reconstruct_canonical_integers_without_modular_reduction<E: TestCurve>() {
         use num_bigint::{BigInt as Integer, Sign};
         for width in 3..=16 {
-            let windows = (Fr::MODULUS_BIT_SIZE as usize).div_ceil(width);
-            for scalar in carry_cases(width) {
+            let windows = super::signed_windows::<Fr<E>>(width);
+            for scalar in carry_cases::<E>(width) {
                 let expected = Integer::from_bytes_le(Sign::Plus, &scalar.to_bytes_le());
                 let mut actual = Integer::from(0);
                 for window in 0..windows {
@@ -1053,28 +1063,27 @@ mod tests {
     /// boundary scalars (0, 1, 2, 2^64 - 1, 2^64, r - 1), all-trivial
     /// queries, ones on the identity and on P / -P pairs, and mixes on
     /// either side of the 1/8 threshold, for G1 and G2.
-    #[test]
-    fn trivial_scalar_split_matches_arkworks() {
+    fn trivial_scalar_split_matches_arkworks<E: TestCurve>() {
         let mut rng = ark_std::test_rng();
         let size = 4_200;
-        let p1 = G1Projective::rand(&mut rng).into_affine();
-        let p2 = G2Projective::rand(&mut rng).into_affine();
+        let p1 = G1Projective::<E>::rand(&mut rng).into_affine();
+        let p2 = G2Projective::<E>::rand(&mut rng).into_affine();
         let mut g1 = (0..size)
-            .map(|_| G1Projective::rand(&mut rng).into_affine())
+            .map(|_| G1Projective::<E>::rand(&mut rng).into_affine())
             .collect::<Vec<_>>();
         let mut g2 = (0..size)
-            .map(|_| G2Projective::rand(&mut rng).into_affine())
+            .map(|_| G2Projective::<E>::rand(&mut rng).into_affine())
             .collect::<Vec<_>>();
         for i in (0..size).step_by(97) {
-            g1[i] = G1Affine::identity();
-            g2[i] = G2Affine::identity();
+            g1[i] = G1Affine::<E>::identity();
+            g2[i] = G2Affine::<E>::identity();
         }
         for i in (5..size).step_by(89) {
             (g1[i], g1[i + 1]) = (p1, -p1);
             (g2[i], g2[i + 1]) = (p2, -p2);
         }
         let modulus_minus_one = {
-            let mut v = Fr::MODULUS;
+            let mut v = Fr::<E>::MODULUS;
             v.sub_with_borrow(&BigInt::from(1_u64));
             v
         };
@@ -1087,7 +1096,7 @@ mod tests {
             modulus_minus_one,
         ];
         let uniform = (0..size)
-            .map(|_| Fr::rand(&mut rng).into_bigint())
+            .map(|_| Fr::<E>::rand(&mut rng).into_bigint())
             .collect::<Vec<_>>();
         let mix = |f: &dyn Fn(usize) -> BigInt<4>| (0..size).map(f).collect::<Vec<_>>();
         let mixes = [
@@ -1128,39 +1137,38 @@ mod tests {
         for (name, scalars) in &mixes {
             let split = name != &"one in nine";
             assert_eq!(
-                super::split_trivial_scalars::<G1Projective>(&g1, scalars).is_some(),
+                super::split_trivial_scalars::<G1Projective<E>>(&g1, scalars).is_some(),
                 split,
                 "{name}"
             );
             assert_eq!(
-                super::split_trivial_scalars::<G1Projective>(&g1, scalars)
-                    .unwrap_or_else(|| msm_bigint::<G1Projective>(&g1, scalars)),
-                G1Projective::msm_bigint(&g1, scalars),
+                super::split_trivial_scalars::<G1Projective<E>>(&g1, scalars)
+                    .unwrap_or_else(|| msm_bigint::<G1Projective<E>>(&g1, scalars)),
+                G1Projective::<E>::msm_bigint(&g1, scalars),
                 "G1 {name}"
             );
             assert_eq!(
-                super::split_trivial_scalars::<G2Projective>(&g2, scalars)
-                    .unwrap_or_else(|| msm_bigint::<G2Projective>(&g2, scalars)),
-                G2Projective::msm_bigint(&g2, scalars),
+                super::split_trivial_scalars::<G2Projective<E>>(&g2, scalars)
+                    .unwrap_or_else(|| msm_bigint::<G2Projective<E>>(&g2, scalars)),
+                G2Projective::<E>::msm_bigint(&g2, scalars),
                 "G2 {name}"
             );
         }
     }
 
-    #[test]
-    fn every_width_matches_naive_g1_and_g2_including_infinity_and_cancellation() {
+    fn every_width_matches_naive_g1_and_g2_including_infinity_and_cancellation<E: TestCurve>() {
         let mut rng = ark_std::test_rng();
         for width in 3..=16 {
-            let mut scalars = carry_cases(width);
-            scalars.extend((0..8).map(|_| Fr::rand(&mut rng).into_bigint()));
+            let mut scalars = carry_cases::<E>(width);
+            scalars.extend((0..8).map(|_| Fr::<E>::rand(&mut rng).into_bigint()));
             let mut g1 = (0..scalars.len())
-                .map(|_| G1Projective::rand(&mut rng).into_affine())
+                .map(|_| G1Projective::<E>::rand(&mut rng).into_affine())
                 .collect::<Vec<_>>();
             let mut g2 = (0..scalars.len())
-                .map(|_| G2Projective::rand(&mut rng).into_affine())
+                .map(|_| G2Projective::<E>::rand(&mut rng).into_affine())
                 .collect::<Vec<_>>();
-            g1[2] = G1Affine::identity();
-            g2[2] = G2Affine::identity();
+            g1[2] = G1Affine::<E>::identity();
+            g2[2] = G2Affine::<E>::identity();
             // Equal scalars on opposite bases cancel in both groups.
             scalars[4] = scalars[3];
             g1[4] = -g1[3];
@@ -1172,23 +1180,23 @@ mod tests {
             ];
             for &(base_len, scalar_len) in &lengths[..if width == 3 { 3 } else { 1 }] {
                 let values = &scalars[..scalar_len];
-                let expected_g1: G1Projective = g1[..base_len]
+                let expected_g1: G1Projective<E> = g1[..base_len]
                     .iter()
                     .zip(values)
                     .map(|(b, s)| b.mul_bigint(s))
                     .sum();
-                let expected_g2: G2Projective = g2[..base_len]
+                let expected_g2: G2Projective<E> = g2[..base_len]
                     .iter()
                     .zip(values)
                     .map(|(b, s)| b.mul_bigint(s))
                     .sum();
                 assert_eq!(
-                    msm_bigint_with_window::<G1Projective>(&g1[..base_len], values, width),
+                    msm_bigint_with_window::<G1Projective<E>>(&g1[..base_len], values, width),
                     expected_g1,
                     "G1 width={width}"
                 );
                 assert_eq!(
-                    msm_bigint_with_window::<G2Projective>(&g2[..base_len], values, width),
+                    msm_bigint_with_window::<G2Projective<E>>(&g2[..base_len], values, width),
                     expected_g2,
                     "G2 width={width}"
                 );
@@ -1196,31 +1204,29 @@ mod tests {
         }
     }
 
-    #[test]
-    fn global_pool_msm_matches_arkworks_for_g1_and_g2() {
+    fn global_pool_msm_matches_arkworks_for_g1_and_g2<E: TestCurve>() {
         let mut rng = ark_std::test_rng();
         for size in [0, 1, 2, 31, 32, 257] {
             let scalars = (0..size)
-                .map(|_| Fr::rand(&mut rng).into_bigint())
+                .map(|_| Fr::<E>::rand(&mut rng).into_bigint())
                 .collect::<Vec<BigInt<4>>>();
-            let g1 = powers::<G1Affine>(size);
-            let g2 = powers::<G2Affine>(size);
+            let g1 = powers::<G1Affine<E>>(size);
+            let g2 = powers::<G2Affine<E>>(size);
 
             assert_eq!(
-                msm_bigint::<G1Projective>(&g1, &scalars),
-                G1Projective::msm_bigint(&g1, &scalars)
+                msm_bigint::<G1Projective<E>>(&g1, &scalars),
+                G1Projective::<E>::msm_bigint(&g1, &scalars)
             );
             assert_eq!(
-                msm_bigint::<G2Projective>(&g2, &scalars),
-                G2Projective::msm_bigint(&g2, &scalars)
+                msm_bigint::<G2Projective<E>>(&g2, &scalars),
+                G2Projective::<E>::msm_bigint(&g2, &scalars)
             );
         }
     }
 
-    #[test]
-    fn global_pool_msm_handles_carry_and_truncation_edges() {
+    fn global_pool_msm_handles_carry_and_truncation_edges<E: TestCurve>() {
         let modulus_minus_one = {
-            let mut value = Fr::MODULUS;
+            let mut value = Fr::<E>::MODULUS;
             value.sub_with_borrow(&BigInt::from(1_u64));
             value
         };
@@ -1231,25 +1237,24 @@ mod tests {
             BigInt::from(128_u64),
             modulus_minus_one,
         ];
-        let bases = powers::<G1Affine>(scalars.len() + 1);
+        let bases = powers::<G1Affine<E>>(scalars.len() + 1);
         assert_eq!(
-            msm_bigint::<G1Projective>(&bases, &scalars),
-            G1Projective::msm_bigint(&bases, &scalars)
+            msm_bigint::<G1Projective<E>>(&bases, &scalars),
+            G1Projective::<E>::msm_bigint(&bases, &scalars)
         );
     }
 
-    #[test]
-    fn every_supported_window_reconstructs_the_same_msm() {
+    fn every_supported_window_reconstructs_the_same_msm<E: TestCurve>() {
         let mut rng = ark_std::test_rng();
         let scalars = (0..128)
-            .map(|_| Fr::rand(&mut rng).into_bigint())
+            .map(|_| Fr::<E>::rand(&mut rng).into_bigint())
             .collect::<Vec<BigInt<4>>>();
-        let bases = powers::<G1Affine>(scalars.len());
-        let expected = G1Projective::msm_bigint(&bases, &scalars);
+        let bases = powers::<G1Affine<E>>(scalars.len());
+        let expected = G1Projective::<E>::msm_bigint(&bases, &scalars);
 
         for width in 3..=16 {
             assert_eq!(
-                msm_bigint_with_window::<G1Projective>(&bases, &scalars, width),
+                msm_bigint_with_window::<G1Projective<E>>(&bases, &scalars, width),
                 expected,
                 "window {width}"
             );
@@ -1258,19 +1263,20 @@ mod tests {
 
     /// The exact window count is the plain ceiling for BN254, so BN254 MSMs
     /// run the same windows they did before it existed.
+    #[cfg(feature = "bn254")]
     #[test]
     fn signed_windows_keep_the_bn254_ceiling_at_every_width() {
         for width in 3..=16 {
             assert_eq!(
-                super::signed_windows::<Fr>(width),
-                (Fr::MODULUS_BIT_SIZE as usize).div_ceil(width),
+                super::signed_windows::<ark_bn254::Fr>(width),
+                (ark_bn254::Fr::MODULUS_BIT_SIZE as usize).div_ceil(width),
                 "width={width}"
             );
         }
     }
 
     #[test]
-    fn window_policy_stays_inside_the_proven_bn254_widths() {
+    fn window_policy_stays_inside_the_proven_widths() {
         for size in [0, 1, 31, 32, 255, 256, 32_768, 2_097_153, usize::MAX] {
             assert!((3..=14).contains(&adaptive_window_bits(size)));
         }
@@ -1285,7 +1291,8 @@ mod tests {
         widths: &[usize],
         batches: &[usize],
     ) where
-        V: VariableBaseMSM<ScalarField = Fr>,
+        V: VariableBaseMSM,
+        V::ScalarField: PrimeField<BigInt = BigInt<4>>,
     {
         let expected = V::msm_bigint(bases, scalars);
         for &width in widths {
@@ -1313,18 +1320,23 @@ mod tests {
         }
     }
 
-    fn random_scalars(size: usize, rng: &mut impl ark_std::rand::Rng) -> Vec<BigInt<4>> {
-        (0..size).map(|_| Fr::rand(rng).into_bigint()).collect()
+    fn random_scalars<E: TestCurve>(
+        size: usize,
+        rng: &mut impl ark_std::rand::Rng,
+    ) -> Vec<BigInt<4>> {
+        (0..size)
+            .map(|_| Fr::<E>::rand(rng).into_bigint())
+            .collect()
     }
 
     /// Distinct, unstructured bases: `start, start + step, ...` for a random
     /// point and step (one scalar multiplication each, then additions).
     fn random_bases<G>(size: usize, rng: &mut impl ark_std::rand::Rng) -> Vec<G>
     where
-        G: AffineRepr<ScalarField = Fr>,
+        G: AffineRepr,
     {
-        let step = G::generator() * Fr::rand(rng);
-        let mut point = G::generator() * Fr::rand(rng);
+        let step = G::generator() * G::ScalarField::rand(rng);
+        let mut point = G::generator() * G::ScalarField::rand(rng);
         let mut points = Vec::with_capacity(size);
         for _ in 0..size {
             points.push(point);
@@ -1333,8 +1345,7 @@ mod tests {
         G::Group::normalize_batch(&points)
     }
 
-    #[test]
-    fn batch_affine_matches_arkworks_for_random_g1_and_g2_inputs() {
+    fn batch_affine_matches_arkworks_for_random_g1_and_g2_inputs<E: TestCurve>() {
         // Every width is covered by the carry-case test below and the ignored
         // exhaustive sweep; the widest windows dominate debug-build time.
         let mut rng = ark_std::test_rng();
@@ -1343,20 +1354,18 @@ mod tests {
             (31, &[3, 4, 6, 9, 12, 15], &[5, 11]),
             (1_000, &[5, 9], &[9]),
         ] {
-            let scalars = random_scalars(size, &mut rng);
-            let g1 = random_bases::<G1Affine>(size, &mut rng);
-            assert_accumulators_match::<G1Projective>(&g1, &scalars, g1_widths, &[3, 32]);
-            let g2 = random_bases::<G2Affine>(size, &mut rng);
-            assert_accumulators_match::<G2Projective>(&g2, &scalars, g2_widths, &[3]);
+            let scalars = random_scalars::<E>(size, &mut rng);
+            let g1 = random_bases::<G1Affine<E>>(size, &mut rng);
+            assert_accumulators_match::<G1Projective<E>>(&g1, &scalars, g1_widths, &[3, 32]);
+            let g2 = random_bases::<G2Affine<E>>(size, &mut rng);
+            assert_accumulators_match::<G2Projective<E>>(&g2, &scalars, g2_widths, &[3]);
         }
     }
 
     /// Exhaustive release-mode sweep: random and adversarial inputs for every
     /// size class up to 2^14 at every supported width, for G1 and G2.
     /// `cargo test --release -p curvy-prover --features parallel --lib -- --ignored`
-    #[test]
-    #[ignore = "minutes in debug builds; run in release"]
-    fn batch_affine_matches_arkworks_for_every_size_class_and_width() {
+    fn batch_affine_matches_arkworks_for_every_size_class_and_width<E: TestCurve>() {
         let mut rng = ark_std::test_rng();
         let all_widths = (3..=16).collect::<Vec<_>>();
         let mut sizes = vec![1, 2, 3, 4, 5, 7, 8, 9];
@@ -1365,72 +1374,74 @@ mod tests {
         }
         sizes.extend([1_000, 3_000, 10_000]);
         for size in sizes {
-            let scalars = random_scalars(size, &mut rng);
+            let scalars = random_scalars::<E>(size, &mut rng);
             let batches: &[usize] = if size <= 1 << 10 { &[1, 3, 32] } else { &[64] };
-            assert_accumulators_match::<G1Projective>(
-                &random_bases::<G1Affine>(size, &mut rng),
+            assert_accumulators_match::<G1Projective<E>>(
+                &random_bases::<G1Affine<E>>(size, &mut rng),
                 &scalars,
                 &all_widths,
                 batches,
             );
-            assert_accumulators_match::<G2Projective>(
-                &random_bases::<G2Affine>(size, &mut rng),
+            assert_accumulators_match::<G2Projective<E>>(
+                &random_bases::<G2Affine<E>>(size, &mut rng),
                 &scalars,
                 &all_widths,
                 batches,
             );
         }
-        assert_adversarial_cases_match(1_000, &all_widths, &[1, 3, 64]);
+        assert_adversarial_cases_match::<E>(1_000, &all_widths, &[1, 3, 64]);
         for width in 3..=16 {
-            let scalars = carry_cases(width);
-            let g1 = random_bases::<G1Affine>(scalars.len(), &mut rng);
-            let g2 = random_bases::<G2Affine>(scalars.len(), &mut rng);
-            assert_accumulators_match::<G1Projective>(&g1, &scalars, &[width], &[1, 2]);
-            assert_accumulators_match::<G2Projective>(&g2, &scalars, &[width], &[1, 2]);
+            let scalars = carry_cases::<E>(width);
+            let g1 = random_bases::<G1Affine<E>>(scalars.len(), &mut rng);
+            let g2 = random_bases::<G2Affine<E>>(scalars.len(), &mut rng);
+            assert_accumulators_match::<G1Projective<E>>(&g1, &scalars, &[width], &[1, 2]);
+            assert_accumulators_match::<G2Projective<E>>(&g2, &scalars, &[width], &[1, 2]);
         }
     }
 
-    #[test]
-    fn production_dispatch_matches_arkworks_at_the_batch_affine_threshold() {
+    fn production_dispatch_matches_arkworks_at_the_batch_affine_threshold<E: TestCurve>() {
         let mut rng = ark_std::test_rng();
         for size in [
             super::BATCH_AFFINE_MIN_POINTS - 1,
             super::BATCH_AFFINE_MIN_POINTS,
         ] {
-            let scalars = random_scalars(size, &mut rng);
-            let g1 = random_bases::<G1Affine>(size, &mut rng);
-            let g2 = random_bases::<G2Affine>(size, &mut rng);
+            let scalars = random_scalars::<E>(size, &mut rng);
+            let g1 = random_bases::<G1Affine<E>>(size, &mut rng);
+            let g2 = random_bases::<G2Affine<E>>(size, &mut rng);
             assert_eq!(
-                msm_bigint::<G1Projective>(&g1, &scalars),
-                G1Projective::msm_bigint(&g1, &scalars)
+                msm_bigint::<G1Projective<E>>(&g1, &scalars),
+                G1Projective::<E>::msm_bigint(&g1, &scalars)
             );
             assert_eq!(
-                msm_bigint::<G2Projective>(&g2, &scalars),
-                G2Projective::msm_bigint(&g2, &scalars)
+                msm_bigint::<G2Projective<E>>(&g2, &scalars),
+                G2Projective::<E>::msm_bigint(&g2, &scalars)
             );
         }
     }
 
-    #[test]
-    fn batch_affine_handles_adversarial_bases_and_scalars() {
-        assert_adversarial_cases_match(40, &[4, 9], &[1, 3]);
+    fn batch_affine_handles_adversarial_bases_and_scalars<E: TestCurve>() {
+        assert_adversarial_cases_match::<E>(40, &[4, 9], &[1, 3]);
     }
 
     /// Repeated identical bases, P and -P, identity bases, zero scalars, one
     /// scalar everywhere (every point in one bucket per window), digits that
     /// are negatives of each other on one base, and carry/top-window scalars.
-    fn assert_adversarial_cases_match(size: usize, widths: &[usize], batches: &[usize]) {
+    fn assert_adversarial_cases_match<E: TestCurve>(
+        size: usize,
+        widths: &[usize],
+        batches: &[usize],
+    ) {
         let mut rng = ark_std::test_rng();
-        let p1 = G1Projective::rand(&mut rng).into_affine();
-        let p2 = G2Projective::rand(&mut rng).into_affine();
-        let q1 = G1Projective::rand(&mut rng).into_affine();
-        let q2 = G2Projective::rand(&mut rng).into_affine();
-        let random = random_scalars(size, &mut rng);
+        let p1 = G1Projective::<E>::rand(&mut rng).into_affine();
+        let p2 = G2Projective::<E>::rand(&mut rng).into_affine();
+        let q1 = G1Projective::<E>::rand(&mut rng).into_affine();
+        let q2 = G2Projective::<E>::rand(&mut rng).into_affine();
+        let random = random_scalars::<E>(size, &mut rng);
         let same = vec![random[0]; size];
         let ones = vec![BigInt::from(1_u64); size];
         let zeros = vec![BigInt::from(0_u64); size];
         let modulus_minus_one = {
-            let mut value = Fr::MODULUS;
+            let mut value = Fr::<E>::MODULUS;
             value.sub_with_borrow(&BigInt::from(1_u64));
             value
         };
@@ -1440,7 +1451,7 @@ mod tests {
         let mut complements = random.clone();
         for index in (1..size).step_by(2) {
             pairs[index] = pairs[index - 1];
-            complements[index] = (-Fr::from_bigint(random[index - 1]).unwrap()).into_bigint();
+            complements[index] = (-Fr::<E>::from_bigint(random[index - 1]).unwrap()).into_bigint();
         }
         let edges = (0..size)
             .map(|index| match index % 4 {
@@ -1460,10 +1471,10 @@ mod tests {
                 .map(|i| if i % 2 == 0 { p1 } else { -p1 })
                 .collect(),
             (0..size)
-                .map(|i| [p1, p1, -p1, -p1, q1, G1Affine::identity()][i % 6])
+                .map(|i| [p1, p1, -p1, -p1, q1, G1Affine::<E>::identity()][i % 6])
                 .collect(),
-            vec![G1Affine::identity(); size],
-            random_bases::<G1Affine>(size, &mut rng),
+            vec![G1Affine::<E>::identity(); size],
+            random_bases::<G1Affine<E>>(size, &mut rng),
         ];
         let g2_sets = [
             vec![p2; size],
@@ -1471,51 +1482,55 @@ mod tests {
                 .map(|i| if i % 2 == 0 { p2 } else { -p2 })
                 .collect(),
             (0..size)
-                .map(|i| [p2, p2, -p2, -p2, q2, G2Affine::identity()][i % 6])
+                .map(|i| [p2, p2, -p2, -p2, q2, G2Affine::<E>::identity()][i % 6])
                 .collect(),
-            vec![G2Affine::identity(); size],
-            random_bases::<G2Affine>(size, &mut rng),
+            vec![G2Affine::<E>::identity(); size],
+            random_bases::<G2Affine<E>>(size, &mut rng),
         ];
         for scalars in scalar_sets {
             for bases in &g1_sets {
-                assert_accumulators_match::<G1Projective>(bases, scalars, widths, batches);
+                assert_accumulators_match::<G1Projective<E>>(bases, scalars, widths, batches);
             }
             for bases in &g2_sets {
-                assert_accumulators_match::<G2Projective>(bases, scalars, widths, &batches[1..]);
+                assert_accumulators_match::<G2Projective<E>>(bases, scalars, widths, &batches[1..]);
             }
         }
     }
 
-    #[test]
-    fn batch_affine_carry_cases_match_for_every_width() {
+    fn batch_affine_carry_cases_match_for_every_width<E: TestCurve>() {
         let mut rng = ark_std::test_rng();
         for width in 3..=16 {
-            let scalars = carry_cases(width);
-            let g1 = random_bases::<G1Affine>(scalars.len(), &mut rng);
-            assert_accumulators_match::<G1Projective>(&g1, &scalars, &[width], &[2]);
+            let scalars = carry_cases::<E>(width);
+            let g1 = random_bases::<G1Affine<E>>(scalars.len(), &mut rng);
+            assert_accumulators_match::<G1Projective<E>>(&g1, &scalars, &[width], &[2]);
             if width % 4 == 1 {
-                let g2 = random_bases::<G2Affine>(scalars.len(), &mut rng);
-                assert_accumulators_match::<G2Projective>(&g2, &scalars, &[width], &[]);
+                let g2 = random_bases::<G2Affine<E>>(scalars.len(), &mut rng);
+                assert_accumulators_match::<G2Projective<E>>(&g2, &scalars, &[width], &[]);
             }
         }
     }
 
     /// Drive one window's buckets directly with every branch: empty buckets,
     /// doubling, cancellation, identity points, deferral, retry, and spill.
-    #[test]
-    fn affine_buckets_match_naive_bucket_sums() {
-        use ark_ec::short_weierstrass::Projective;
+    fn affine_buckets_match_naive_bucket_sums<E: TestCurve>() {
         let mut rng = ark_std::test_rng();
-        let p = G1Projective::rand(&mut rng).into_affine();
-        let q = G1Projective::rand(&mut rng).into_affine();
-        let points = [p, -p, p, q, -q, (p + q).into_affine(), G1Affine::identity()];
+        let p = G1Projective::<E>::rand(&mut rng).into_affine();
+        let q = G1Projective::<E>::rand(&mut rng).into_affine();
+        let points = [
+            p,
+            -p,
+            p,
+            q,
+            -q,
+            (p + q).into_affine(),
+            G1Affine::<E>::identity(),
+        ];
         for width in [3, 4, 6] {
             let digit_limit = 1_i16 << (width - 1);
             for batch in [1, 2, 3, 5, 8, 64] {
                 for round in 0..6 {
-                    let mut buckets =
-                        AffineBuckets::<ark_bn254::g1::Config>::with_batch_size(width, batch);
-                    let mut expected = G1Projective::default();
+                    let mut buckets = AffineBuckets::<E::G1Config>::with_batch_size(width, batch);
+                    let mut expected = G1Projective::<E>::default();
                     for step in 0..(40 + 50 * round) {
                         let digit = if round % 2 == 0 {
                             // Concentrated: few buckets, many collisions.
@@ -1549,13 +1564,29 @@ mod tests {
 
     fn powers<G>(size: usize) -> Vec<G>
     where
-        G: AffineRepr<ScalarField = Fr>,
+        G: AffineRepr,
     {
         let generator = G::Group::generator();
         (1..=size)
             .map(|scalar| generator.mul_bigint([scalar as u64]).into_affine())
             .collect()
     }
+
+    for_each_curve!(
+        balanced_digits_reconstruct_canonical_integers_without_modular_reduction,
+        trivial_scalar_split_matches_arkworks,
+        every_width_matches_naive_g1_and_g2_including_infinity_and_cancellation,
+        global_pool_msm_matches_arkworks_for_g1_and_g2,
+        global_pool_msm_handles_carry_and_truncation_edges,
+        every_supported_window_reconstructs_the_same_msm,
+        batch_affine_matches_arkworks_for_random_g1_and_g2_inputs,
+        #[ignore = "minutes in debug builds; run in release"]
+        batch_affine_matches_arkworks_for_every_size_class_and_width,
+        production_dispatch_matches_arkworks_at_the_batch_affine_threshold,
+        batch_affine_handles_adversarial_bases_and_scalars,
+        batch_affine_carry_cases_match_for_every_width,
+        affine_buckets_match_naive_bucket_sums,
+    );
 }
 
 #[cfg(all(test, feature = "bls12-381"))]

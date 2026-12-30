@@ -13,14 +13,15 @@ use curvy_prover::{
 use curvy_witness::{FieldGraph, Limits, sage::FieldSageGraph};
 use napi::{
     Env, Error, JsDeferred, Result, Status, Task,
-    bindgen_prelude::{Object, ToNapiValue, TypeName},
+    bindgen_prelude::{Either, Object, ToNapiValue, TypeName},
 };
 use rayon::ThreadPoolBuilder;
 use zeroize::Zeroizing;
 
 use crate::{
-    DEFAULT_PROVER_THREADS, MAX_PROVER_THREADS, ProofResult, ResidentProverOptions, closed_error,
-    elapsed_ms, native_error,
+    ProofResult, ResidentProverOptions, closed_error, elapsed_ms,
+    input::{Packed, option_in_range},
+    native_error,
     queue::{self, Rejection, SerialQueue},
 };
 
@@ -61,20 +62,9 @@ impl<E: CircomCurve> Resident<E> {
     /// pool, the zkey file, the manifest pair, the compiled-program pair, the
     /// graph file; then the key and graph are parsed on the pool.
     pub(crate) fn initialize(options: ResidentProverOptions) -> Result<Self> {
-        let threads = options.threads.unwrap_or(DEFAULT_PROVER_THREADS);
-        if !(1..=MAX_PROVER_THREADS).contains(&threads) {
-            return Err(Error::new(
-                Status::InvalidArg,
-                format!("threads must be between 1 and {MAX_PROVER_THREADS}; received {threads}"),
-            ));
-        }
-        let queue_capacity = options.max_pending_proofs.unwrap_or(8);
-        if !(1..=64).contains(&queue_capacity) {
-            return Err(Error::new(
-                Status::InvalidArg,
-                "maxPendingProofs must be between 1 and 64",
-            ));
-        }
+        let threads = option_in_range(options.threads, "threads", 1, 64, 1)?;
+        let queue_capacity =
+            option_in_range(options.max_pending_proofs, "maxPendingProofs", 1, 64, 8)?;
         let limits = if options.batch_profile.unwrap_or(false) {
             Limits::batch_prover()
         } else {
@@ -251,10 +241,13 @@ impl<E: CircomCurve> Resident<E> {
         self.prover.is_none()
     }
 
-    /// Queue one proof. A closed prover, an input over 16 MiB and a full queue
-    /// each reject the returned promise.
-    pub(crate) fn prove<'env>(&self, env: &'env Env, input_json: String) -> Result<Object<'env>> {
-        let input_json = Zeroizing::new(input_json);
+    /// Queue one proof. A closed prover, an input that is an error or over 16 MiB,
+    /// and a full queue each reject the returned promise.
+    pub(crate) fn prove<'env>(
+        &self,
+        env: &'env Env,
+        input_json: Result<Zeroizing<String>>,
+    ) -> Result<Object<'env>> {
         let (deferred, promise) = env.create_deferred::<ProofResult, ProofResolver>()?;
         let prover = match self.open() {
             Ok(prover) => Arc::clone(prover),
@@ -263,13 +256,13 @@ impl<E: CircomCurve> Resident<E> {
                 return Ok(promise);
             }
         };
-        if input_json.len() > Limits::client().input_json_bytes {
-            deferred.reject(Error::new(
-                Status::InvalidArg,
-                "proof input JSON exceeds 16 MiB",
-            ));
-            return Ok(promise);
-        }
+        let input_json = match input_json.and_then(within_input_limit) {
+            Ok(input_json) => input_json,
+            Err(error) => {
+                deferred.reject(error);
+                return Ok(promise);
+            }
+        };
         let job = ProofJob {
             prover,
             input_json,
@@ -296,6 +289,33 @@ impl<E: CircomCurve> Resident<E> {
             .close(Box::new(move || deferred.resolve(|_| Ok(()))));
         Ok(promise)
     }
+}
+
+/// The circuit input of a call that takes JSON as a string or as UTF-8 bytes.
+/// The copy made here is erased with the job.
+pub(crate) fn circuit_input(input: Either<String, Packed>) -> Result<Zeroizing<String>> {
+    match input {
+        Either::A(text) => Ok(Zeroizing::new(text)),
+        Either::B(bytes) => {
+            if bytes.len() > Limits::client().input_json_bytes {
+                return Err(input_too_large());
+            }
+            std::str::from_utf8(&bytes)
+                .map(|text| Zeroizing::new(text.to_owned()))
+                .map_err(|_| Error::new(Status::InvalidArg, "proof input is not UTF-8"))
+        }
+    }
+}
+
+fn within_input_limit(input_json: Zeroizing<String>) -> Result<Zeroizing<String>> {
+    if input_json.len() > Limits::client().input_json_bytes {
+        return Err(input_too_large());
+    }
+    Ok(input_json)
+}
+
+fn input_too_large() -> Error {
+    Error::new(Status::InvalidArg, "proof input JSON exceeds 16 MiB")
 }
 
 type ProofResolver = Box<dyn FnOnce(Env) -> Result<ProofResult> + Send>;

@@ -14,9 +14,10 @@ use curvy_core::bls12_381::hash_ownership::{self, InvalidNote, NullifierKey, Spe
 use curvy_core::mlkem_delivery::amount_from_dec;
 
 use crate::abi::{
-    CurvyStatus, free_status, guard, null_output, set_last_error, str_in, str_vec_out, string_out,
+    CurvyStatus, free_status, guard, guard_call, set_last_error, str_in, str_vec_out, string_out,
 };
 use crate::account_secret::{fixed_in, with_secret};
+use crate::ops::handles::{handle_out, with_live};
 use crate::registry::Registry;
 
 static SPEND_KEYS: Registry<Option<SpendKey>> = Registry::new();
@@ -27,26 +28,11 @@ pub(super) fn invalid_argument(message: impl Into<String>) -> CurvyStatus {
     CurvyStatus::InvalidArgument
 }
 
-fn unknown_spend_key() -> CurvyStatus {
-    set_last_error("unknown or freed spend key handle");
-    CurvyStatus::InvalidHandle
-}
-
-fn unknown_nullifier_key() -> CurvyStatus {
-    set_last_error("unknown or freed nullifier key handle");
-    CurvyStatus::InvalidHandle
-}
-
 pub(super) fn with_spend_key(
     handle: u64,
     body: impl FnOnce(&SpendKey) -> CurvyStatus,
 ) -> CurvyStatus {
-    SPEND_KEYS
-        .with(handle, |key| match key.as_ref() {
-            Some(key) => body(key),
-            None => unknown_spend_key(),
-        })
-        .unwrap_or_else(unknown_spend_key)
+    with_live(&SPEND_KEYS, handle, "spend key", |key| body(key))
 }
 
 /// Parses a NUL-terminated canonical decimal field element.
@@ -54,6 +40,7 @@ pub(super) fn with_spend_key(
 /// # Safety
 /// `ptr` is null or a NUL-terminated UTF-8 string.
 pub(super) unsafe fn field_in(ptr: *const c_char, argument: &str) -> Result<Fr, CurvyStatus> {
+    // SAFETY: the caller's contract is that of `str_in`.
     let text = unsafe { str_in(ptr) }?;
     Bls12381Fr::try_from_dec(text)
         .map(Bls12381Fr::into_inner)
@@ -69,6 +56,7 @@ pub(super) unsafe fn field_in(ptr: *const c_char, argument: &str) -> Result<Fr, 
 /// # Safety
 /// `ptr` is null or a NUL-terminated UTF-8 string.
 pub(super) unsafe fn amount_in(ptr: *const c_char) -> Result<u128, CurvyStatus> {
+    // SAFETY: the caller's contract is that of `str_in`.
     let text = unsafe { str_in(ptr) }?;
     amount_from_dec(text).ok_or_else(|| invalid_argument(InvalidNote::Amount.to_string()))
 }
@@ -85,26 +73,26 @@ fn field_out(value: Result<Fr, InvalidNote>, out: *mut *mut c_char) -> CurvyStat
 /// # Safety
 /// `out` points to writable handle storage.
 #[unsafe(no_mangle)]
+#[must_use]
 pub unsafe extern "C" fn curvy_bls12_381_spend_key_from_account_secret(
     account_secret: u64,
     out: *mut u64,
 ) -> CurvyStatus {
-    guard(|| {
-        if out.is_null() {
-            return null_output();
-        }
-        with_secret(account_secret, |secret| {
-            let handle = SPEND_KEYS.insert(Some(SpendKey::from_account_secret(secret)));
-            unsafe { std::ptr::write_unaligned(out, handle) };
-            CurvyStatus::Ok
-        })
+    guard_call(out, || {
+        Ok(with_secret(account_secret, |secret| {
+            let key = SpendKey::from_account_secret(secret);
+            handle_out(SPEND_KEYS.insert(Some(key)), out)
+        }))
     })
 }
 
 /// Erases and frees a spend key after its active operation completes.
 #[unsafe(no_mangle)]
+#[must_use]
 pub extern "C" fn curvy_bls12_381_spend_key_free(handle: u64) -> CurvyStatus {
-    guard(|| free_status(SPEND_KEYS.remove_with(handle, |key| drop(key.take()))))
+    guard((), || {
+        free_status(SPEND_KEYS.remove_with(handle, |key| drop(key.take())))
+    })
 }
 
 /// Writes `pkHash = Poseidon(OWNER_KEY, spendKey)` as a decimal string.
@@ -112,37 +100,39 @@ pub extern "C" fn curvy_bls12_381_spend_key_free(handle: u64) -> CurvyStatus {
 /// `out` points to writable string-pointer storage. Free output with
 /// `curvy_string_free`.
 #[unsafe(no_mangle)]
+#[must_use]
 pub unsafe extern "C" fn curvy_bls12_381_spend_key_pk_hash(
     handle: u64,
     out: *mut *mut c_char,
 ) -> CurvyStatus {
-    guard(|| with_spend_key(handle, |key| string_out(fr_to_dec(&key.pk_hash()), out)))
+    guard(out, || {
+        with_spend_key(handle, |key| string_out(fr_to_dec(&key.pk_hash()), out))
+    })
 }
 
 /// Builds the nullifier key `nk = Poseidon(NK, spendKey)` and writes its handle.
 /// # Safety
 /// `out` points to writable handle storage.
 #[unsafe(no_mangle)]
+#[must_use]
 pub unsafe extern "C" fn curvy_bls12_381_spend_key_nullifier_key(
     handle: u64,
     out: *mut u64,
 ) -> CurvyStatus {
-    guard(|| {
-        if out.is_null() {
-            return null_output();
-        }
-        with_spend_key(handle, |key| {
-            let handle = NULLIFIER_KEYS.insert(Some(key.nullifier_key()));
-            unsafe { std::ptr::write_unaligned(out, handle) };
-            CurvyStatus::Ok
-        })
+    guard_call(out, || {
+        Ok(with_spend_key(handle, |key| {
+            handle_out(NULLIFIER_KEYS.insert(Some(key.nullifier_key())), out)
+        }))
     })
 }
 
 /// Erases and frees a nullifier key after its active operation completes.
 #[unsafe(no_mangle)]
+#[must_use]
 pub extern "C" fn curvy_bls12_381_nullifier_key_free(handle: u64) -> CurvyStatus {
-    guard(|| free_status(NULLIFIER_KEYS.remove_with(handle, |key| drop(key.take()))))
+    guard((), || {
+        free_status(NULLIFIER_KEYS.remove_with(handle, |key| drop(key.take())))
+    })
 }
 
 /// Writes `nullifier = Poseidon(NULLIFIER, nk, noteId)` as a decimal string,
@@ -151,22 +141,18 @@ pub extern "C" fn curvy_bls12_381_nullifier_key_free(handle: u64) -> CurvyStatus
 /// `note_id` is a NUL-terminated UTF-8 decimal string; `out` points to writable
 /// string-pointer storage. Free output with `curvy_string_free`.
 #[unsafe(no_mangle)]
+#[must_use]
 pub unsafe extern "C" fn curvy_bls12_381_nullifier_key_nullifier(
     handle: u64,
     note_id: *const c_char,
     out: *mut *mut c_char,
 ) -> CurvyStatus {
-    guard(|| {
-        let note_id = match unsafe { field_in(note_id, "noteId") } {
-            Ok(note_id) => note_id,
-            Err(status) => return status,
-        };
-        NULLIFIER_KEYS
-            .with(handle, |key| match key.as_ref() {
-                Some(key) => string_out(fr_to_dec(&key.nullifier(note_id)), out),
-                None => unknown_nullifier_key(),
-            })
-            .unwrap_or_else(unknown_nullifier_key)
+    guard_call(out, || {
+        // SAFETY: the caller's string.
+        let note_id = unsafe { field_in(note_id, "noteId") }?;
+        Ok(with_live(&NULLIFIER_KEYS, handle, "nullifier key", |key| {
+            string_out(fr_to_dec(&key.nullifier(note_id)), out)
+        }))
     })
 }
 
@@ -176,10 +162,11 @@ pub unsafe extern "C" fn curvy_bls12_381_nullifier_key_nullifier(
 /// `out` points to writable string-pointer storage. Free output with
 /// `curvy_string_free`.
 #[unsafe(no_mangle)]
+#[must_use]
 pub unsafe extern "C" fn curvy_bls12_381_hash_ownership_domain_tags(
     out: *mut *mut c_char,
 ) -> CurvyStatus {
-    guard(|| {
+    guard(out, || {
         let tags = hash_ownership::domain_tags();
         str_vec_out(
             [
@@ -207,21 +194,22 @@ pub unsafe extern "C" fn curvy_bls12_381_hash_ownership_domain_tags(
 /// readable for `len` bytes; `out` points to writable string-pointer storage.
 /// Free output with `curvy_string_free`.
 #[unsafe(no_mangle)]
+#[must_use]
 pub unsafe extern "C" fn curvy_bls12_381_hash_ownership_owner_hash(
     pk_hash: *const c_char,
     shared_secret: *const u8,
     len: usize,
     out: *mut *mut c_char,
 ) -> CurvyStatus {
-    guard(|| {
-        let pk_hash = match unsafe { field_in(pk_hash, "pkHash") } {
-            Ok(pk_hash) => pk_hash,
-            Err(status) => return status,
+    guard_call(out, || {
+        // SAFETY: the caller's inputs, as `# Safety` states.
+        let (pk_hash, secret) = unsafe {
+            (
+                field_in(pk_hash, "pkHash")?,
+                fixed_in::<32>(shared_secret, len, "shared secret")?,
+            )
         };
-        match unsafe { fixed_in::<32>(shared_secret, len, "shared secret") } {
-            Ok(secret) => field_out(hash_ownership::owner_hash(pk_hash, &secret), out),
-            Err(status) => status,
-        }
+        Ok(field_out(hash_ownership::owner_hash(pk_hash, &secret), out))
     })
 }
 
@@ -233,21 +221,21 @@ pub unsafe extern "C" fn curvy_bls12_381_hash_ownership_owner_hash(
 /// points to writable string-pointer storage. Free output with
 /// `curvy_string_free`.
 #[unsafe(no_mangle)]
+#[must_use]
 pub unsafe extern "C" fn curvy_bls12_381_hash_ownership_note_id(
     owner_hash: *const c_char,
     amount: *const c_char,
     token_id: u32,
     out: *mut *mut c_char,
 ) -> CurvyStatus {
-    guard(|| {
-        let owner_hash = match unsafe { field_in(owner_hash, "ownerHash") } {
-            Ok(owner_hash) => owner_hash,
-            Err(status) => return status,
-        };
-        match unsafe { amount_in(amount) } {
-            Ok(amount) => field_out(hash_ownership::note_id(owner_hash, amount, token_id), out),
-            Err(status) => status,
-        }
+    guard_call(out, || {
+        // SAFETY: the caller's strings.
+        let (owner_hash, amount) =
+            unsafe { (field_in(owner_hash, "ownerHash")?, amount_in(amount)?) };
+        Ok(field_out(
+            hash_ownership::note_id(owner_hash, amount, token_id),
+            out,
+        ))
     })
 }
 
@@ -261,6 +249,7 @@ pub unsafe extern "C" fn curvy_bls12_381_hash_ownership_note_id(
 /// `note_secret` is readable for `len` bytes; `out` points to writable
 /// string-pointer storage. Free output with `curvy_string_free`.
 #[unsafe(no_mangle)]
+#[must_use]
 pub unsafe extern "C" fn curvy_bls12_381_hash_ownership_delivered_note(
     pk_hash: *const c_char,
     note_secret: *const u8,
@@ -269,28 +258,26 @@ pub unsafe extern "C" fn curvy_bls12_381_hash_ownership_delivered_note(
     token_id: u32,
     out: *mut *mut c_char,
 ) -> CurvyStatus {
-    guard(|| {
-        let pk_hash = match unsafe { field_in(pk_hash, "pkHash") } {
-            Ok(pk_hash) => pk_hash,
-            Err(status) => return status,
+    guard_call(out, || {
+        // SAFETY: the caller's inputs, as `# Safety` states.
+        let (pk_hash, note_secret, amount) = unsafe {
+            (
+                field_in(pk_hash, "pkHash")?,
+                fixed_in::<32>(note_secret, len, "note secret")?,
+                amount_in(amount)?,
+            )
         };
-        let note_secret = match unsafe { fixed_in::<32>(note_secret, len, "note secret") } {
-            Ok(note_secret) => note_secret,
-            Err(status) => return status,
-        };
-        let amount = match unsafe { amount_in(amount) } {
-            Ok(amount) => amount,
-            Err(status) => return status,
-        };
-        match hash_ownership::delivered_note(pk_hash, &note_secret, amount, token_id) {
-            Ok(note) => str_vec_out(
-                [note.owner_hash, note.note_id]
-                    .iter()
-                    .map(fr_to_dec)
-                    .collect(),
-                out,
-            ),
-            Err(error) => invalid_argument(error.to_string()),
-        }
+        Ok(
+            match hash_ownership::delivered_note(pk_hash, &note_secret, amount, token_id) {
+                Ok(note) => str_vec_out(
+                    [note.owner_hash, note.note_id]
+                        .iter()
+                        .map(fr_to_dec)
+                        .collect(),
+                    out,
+                ),
+                Err(error) => invalid_argument(error.to_string()),
+            },
+        )
     })
 }

@@ -53,10 +53,11 @@ use curvy_witness::wire;
 use thiserror::Error;
 
 #[allow(deprecated)]
+#[cfg(feature = "bn254")]
 pub use encode::encode;
 pub use encode::encode_for;
 pub use postcard::{Graph, OperationSchema};
-pub use reseal::{reseal, to_raw};
+pub use reseal::{peek, reseal, to_raw};
 pub use transcode::transcode;
 
 /// Which magic the artifact carries.
@@ -218,6 +219,7 @@ mod compression_tests {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Field {
     /// BN254's scalar field: what `curvy-witness` loads as `WitnessGraph`.
+    #[cfg(feature = "bn254")]
     #[default]
     #[deprecated(
         note = "BN254 is removed in a future release; use `curvy_signet::Field::Bls12_381`"
@@ -225,6 +227,7 @@ pub enum Field {
     Bn254,
     /// BLS12-381's scalar field: what `curvy-witness` loads as
     /// `bls12_381::WitnessGraph` (feature `bls12-381`).
+    #[cfg_attr(not(feature = "bn254"), default)]
     Bls12_381,
 }
 
@@ -233,6 +236,7 @@ impl Field {
     /// The header's field identifier.
     pub fn tag(self) -> u16 {
         match self {
+            #[cfg(feature = "bn254")]
             Self::Bn254 => wire::FIELD_BN254_FR,
             Self::Bls12_381 => wire::FIELD_BLS12_381_FR,
         }
@@ -241,6 +245,7 @@ impl Field {
     /// The field a header identifier names.
     pub fn from_tag(tag: u16) -> Option<Self> {
         match tag {
+            #[cfg(feature = "bn254")]
             wire::FIELD_BN254_FR => Some(Self::Bn254),
             wire::FIELD_BLS12_381_FR => Some(Self::Bls12_381),
             _ => None,
@@ -249,6 +254,7 @@ impl Field {
 
     pub fn parse(value: &str) -> Result<Self, SignetError> {
         match value {
+            #[cfg(feature = "bn254")]
             "bn254" => Ok(Self::Bn254),
             "bls12-381" => Ok(Self::Bls12_381),
             other => Err(SignetError::UnknownField(other.to_owned())),
@@ -259,6 +265,7 @@ impl Field {
     pub fn modulus_le(self) -> [u8; 32] {
         use ark_ff::{BigInteger, PrimeField};
         let bytes = match self {
+            #[cfg(feature = "bn254")]
             Self::Bn254 => ark_bn254::Fr::MODULUS.to_bytes_le(),
             Self::Bls12_381 => ark_bls12_381::Fr::MODULUS.to_bytes_le(),
         };
@@ -267,6 +274,7 @@ impl Field {
 
     pub fn name(self) -> &'static str {
         match self {
+            #[cfg(feature = "bn254")]
             Self::Bn254 => "bn254",
             Self::Bls12_381 => "bls12-381",
         }
@@ -305,6 +313,8 @@ impl FormatVersion {
 pub enum SignetError {
     #[error("could not decode the upstream postcard graph: {0}")]
     Postcard(::postcard::Error),
+    #[error("{0} bytes follow the upstream postcard graph")]
+    TrailingPostcardBytes(usize),
     #[error("{what} exceeds the range the artifact format can express")]
     TooLarge { what: &'static str },
     #[error("node {index}: {what} does not point at a prior node")]

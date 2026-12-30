@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import {
   ExactStreamReader,
   authenticateResponse,
+  authenticatedCachedArtifact,
   cachedArtifactBytes,
   cachedSageProgramMetadata,
   deleteCachedSagePrograms,
@@ -851,3 +852,75 @@ class MemoryCache {
 function requestUrl(request) {
   return request instanceof Request ? request.url : new Request(request).url;
 }
+
+test("a read or locked body is refused before a proof begins", async () => {
+  const zkey = syntheticZkey();
+  const { manifest, manifestHash } = syntheticManifest(zkey);
+  const prover = new FakeStreamingProver(sha256(zkey));
+  await authenticateResponse(prover, new Response(zkey));
+  const read = new Response(zkey);
+  await read.arrayBuffer();
+  const locked = new Response(zkey);
+  locked.body.getReader();
+  for (const response of [read, locked]) {
+    for (const call of [
+      () => proveResponse(prover, "{}", response, () => {}, true),
+      () => proveManifestResponse(prover, "{}", manifest, manifestHash, response),
+    ]) {
+      await assert.rejects(call(), /already read or locked/);
+      assert.equal(prover.proofActive, false);
+      assert.equal(prover.graphReleased, false);
+    }
+  }
+});
+
+test("a refused begin releases the response body", async () => {
+  const zkey = syntheticZkey();
+  const prover = new FakeStreamingProver(sha256(zkey));
+  await authenticateResponse(prover, new Response(zkey));
+  const response = new Response(zkey);
+  await assert.rejects(proveResponse(prover, "{", response, () => {}, true), SyntaxError);
+  assert.equal(response.body.locked, false);
+});
+
+test("an uppercase pin keeps a cached artifact that another check rejects", async (t) => {
+  const cache = new MemoryCache();
+  await cache.put(GRAPH_URL, new Response(GRAPH));
+  const fetches = mockFetch(t, () => new Response(GRAPH));
+  await assert.rejects(
+    authenticatedCachedArtifact(
+      cache,
+      GRAPH_URL,
+      () => {
+        throw new Error("not for this prover");
+      },
+      { expectedSha256: SOURCE_HASH.toUpperCase() },
+    ),
+    /not for this prover/,
+  );
+  assert.equal(fetches.length, 0);
+  assert.ok(await cache.match(GRAPH_URL));
+});
+
+test("a declared length does not size the buffer before the bytes arrive", async (t) => {
+  const Original = globalThis.Uint8Array;
+  let largest = 0;
+  globalThis.Uint8Array = class extends Original {
+    constructor(...args) {
+      super(...args);
+      largest = Math.max(largest, this.byteLength);
+    }
+  };
+  t.after(() => {
+    globalThis.Uint8Array = Original;
+  });
+  const cache = new MemoryCache();
+  mockFetch(
+    t,
+    () => new Response(new ReadableStream({ start: (controller) => controller.close() }), {
+      headers: { "content-length": String(60 * 1024 * 1024) },
+    }),
+  );
+  assert.equal((await cachedArtifactBytes(cache, GRAPH_URL)).byteLength, 0);
+  assert.ok(largest <= 4 * 1024 * 1024, `allocated ${largest} bytes`);
+});

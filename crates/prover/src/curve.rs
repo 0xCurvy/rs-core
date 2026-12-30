@@ -21,8 +21,8 @@ mod sealed {
 
 /// A pairing whose Groth16 artifacts snarkjs writes and this crate proves.
 ///
-/// Implemented for [`ark_bn254::Bn254`] and, with the `bls12-381` feature,
-/// [`ark_bls12_381::Bls12_381`].
+/// Implemented for `ark_bn254::Bn254` and, with the `bls12-381` feature,
+/// `ark_bls12_381::Bls12_381`.
 pub trait CircomCurve:
     Pairing<
         ScalarField: curvy_witness::GraphField,
@@ -58,9 +58,11 @@ pub trait CircomCurve:
     const G1_BYTES: usize = 2 * Self::FQ_BYTES;
     /// Bytes of one encoded G2 point: `x.c0, x.c1, y.c0, y.c1`.
     const G2_BYTES: usize = 4 * Self::FQ_BYTES;
+    /// The curve's name in errors.
+    const CURVE_NAME: &'static str;
     /// The `curve` value snarkjs writes in proof and verification-key JSON.
     const SNARKJS_NAME: &'static str;
-    /// Domain tag and format version of [`crate::Prover::verifying_key_digest`]
+    /// Domain tag and format version of `crate::Prover::verifying_key_digest`
     /// for this curve.
     const VK_DIGEST_TAG: [u8; 8];
 
@@ -81,8 +83,10 @@ pub trait CircomCurve:
     ) -> [Self::BaseField; 2];
 }
 
+#[cfg(feature = "bn254")]
 impl sealed::Sealed for ark_bn254::Bn254 {}
 
+#[cfg(feature = "bn254")]
 impl CircomCurve for ark_bn254::Bn254 {
     type G1Config = ark_bn254::g1::Config;
     type G2Config = ark_bn254::g2::Config;
@@ -124,6 +128,7 @@ impl CircomCurve for ark_bn254::Bn254 {
     type SparrowG2 = crate::msm::AffineBuckets<ark_bn254::g2::Config>;
 
     const FQ_BYTES: usize = 32;
+    const CURVE_NAME: &'static str = "BN254";
     const SNARKJS_NAME: &'static str = "bn128";
     const VK_DIGEST_TAG: [u8; 8] = *b"CVYVK\0\0\0";
 
@@ -192,6 +197,7 @@ impl CircomCurve for ark_bls12_381::Bls12_381 {
     type SparrowG2 = crate::msm::AffineBuckets<ark_bls12_381::g2::Config>;
 
     const FQ_BYTES: usize = 48;
+    const CURVE_NAME: &'static str = "BLS12-381";
     const SNARKJS_NAME: &'static str = "bls12381";
     const VK_DIGEST_TAG: [u8; 8] = *b"CVYVK381";
 
