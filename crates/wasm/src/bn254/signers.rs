@@ -7,7 +7,7 @@ use curvy_core::{
 use wasm_bindgen::prelude::*;
 use zeroize::Zeroizing;
 
-use crate::common::key_bytes;
+use crate::common::{erasing_stack, key_bytes};
 
 fn signature_values(signature: Signature) -> Vec<String> {
     vec![
@@ -31,9 +31,11 @@ impl SeedSigner {
     /// Copies a 32-byte seed. The caller retains ownership of the input buffer.
     #[wasm_bindgen(constructor)]
     pub fn new(seed: js_sys::Uint8Array) -> Result<SeedSigner, JsError> {
-        let bytes = key_bytes(&seed)?;
-        Ok(Self {
-            key: Box::new(SeedNoteSigner::from_bytes(*bytes)),
+        erasing_stack(|| {
+            let bytes = key_bytes(&seed, "key")?;
+            Ok(Self {
+                key: Box::new(SeedNoteSigner::from_bytes(*bytes)),
+            })
         })
     }
 
@@ -45,9 +47,11 @@ impl SeedSigner {
 
     /// Signs an unsigned decimal message below `2^256`, returning `[R8.x, R8.y, S]`.
     pub fn sign(&self, message: String) -> Result<Vec<String>, JsError> {
-        let message = Zeroizing::new(message);
-        let message = try_dec_to_u256(&message).map_err(JsError::new)?;
-        Ok(signature_values(self.key.sign_raw(&message)))
+        erasing_stack(|| {
+            let message = Zeroizing::new(message);
+            let message = try_dec_to_u256(&message).map_err(JsError::new)?;
+            Ok(signature_values(self.key.sign_raw(&message)))
+        })
     }
 }
 
@@ -66,10 +70,12 @@ impl ScalarSigner {
     /// Copies a 32-byte scalar. The caller retains ownership of the input buffer.
     #[wasm_bindgen(constructor)]
     pub fn new(scalar: js_sys::Uint8Array) -> Result<ScalarSigner, JsError> {
-        let bytes = key_bytes(&scalar)?;
-        let key = ScalarSigningKey::from_le_bytes(*bytes)
-            .map_err(|error| JsError::new(&error.to_string()))?;
-        Ok(Self { key: Box::new(key) })
+        erasing_stack(|| {
+            let bytes = key_bytes(&scalar, "key")?;
+            let key = ScalarSigningKey::from_le_bytes(*bytes)
+                .map_err(|error| JsError::new(&error.to_string()))?;
+            Ok(Self { key: Box::new(key) })
+        })
     }
 
     #[wasm_bindgen(js_name = publicKey)]
@@ -80,14 +86,16 @@ impl ScalarSigner {
 
     /// Signs a canonical decimal BN254 field message, returning `[R8.x, R8.y, S]`.
     pub fn sign(&self, message: String) -> Result<Vec<String>, JsError> {
-        let message = Zeroizing::new(message);
-        let message =
-            Bn254Fr::try_from_dec(&message).map_err(|error| JsError::new(&error.to_string()))?;
-        let signature = self
-            .key
-            .sign_curvy_v1(message)
-            .map_err(|error| JsError::new(&error.to_string()))?;
-        Ok(signature_values(signature.to_signature()))
+        erasing_stack(|| {
+            let message = Zeroizing::new(message);
+            let message = Bn254Fr::try_from_dec(&message)
+                .map_err(|error| JsError::new(&error.to_string()))?;
+            let signature = self
+                .key
+                .sign_curvy_v1(message)
+                .map_err(|error| JsError::new(&error.to_string()))?;
+            Ok(signature_values(signature.to_signature()))
+        })
     }
 }
 
@@ -97,7 +105,9 @@ impl ScalarSigner {
 #[deprecated(note = "BN254 is removed in a future release")]
 #[wasm_bindgen(js_name = ephemeralPubKeyBytes)]
 pub fn ephemeral_pub_key_bytes_wasm(scalar: js_sys::Uint8Array) -> Result<Vec<String>, JsError> {
-    let bytes = key_bytes(&scalar)?;
-    let (x, y) = ephemeral_pub_key_bytes(&bytes);
-    Ok(vec![fr_to_dec(&x), fr_to_dec(&y)])
+    erasing_stack(|| {
+        let bytes = key_bytes(&scalar, "key")?;
+        let (x, y) = ephemeral_pub_key_bytes(&bytes);
+        Ok(vec![fr_to_dec(&x), fr_to_dec(&y)])
+    })
 }

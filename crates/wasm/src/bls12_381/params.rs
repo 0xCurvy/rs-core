@@ -10,15 +10,14 @@
 //! parameter and never repeats its value.
 
 use wasm_bindgen::prelude::*;
-use zeroize::Zeroizing;
 
 pub(super) use crate::common::StringParam;
-use crate::common::{StringArrayError, integer_in_range, string_array};
+use crate::common::{InputError, StringArrayError, integer_in_range};
 
 #[wasm_bindgen]
 extern "C" {
-    /// A JavaScript value that [`StringArrayParam::texts`] checks, declared
-    /// `string[]` in the TypeScript signature.
+    /// A JavaScript value that [`string_array`](crate::common::string_array) checks,
+    /// declared `string[]` in the TypeScript signature.
     #[wasm_bindgen(typescript_type = "string[]")]
     pub type StringArrayParam;
 
@@ -28,53 +27,36 @@ extern "C" {
     pub type NumberParam;
 }
 
-impl StringArrayParam {
-    /// The elements of an array of at most `max_len` primitive strings. Any
-    /// other value is an error that names `name` and not the value.
-    pub(super) fn texts(
-        &self,
-        name: &str,
-        max_len: usize,
-    ) -> Result<Zeroizing<Vec<String>>, JsError> {
-        string_array(self, max_len).map_err(|error| error.into_js(name, max_len))
-    }
-}
-
 impl NumberParam {
     /// An integral JavaScript number in `min..=max`. A string, boolean, bigint,
     /// `null`, `NaN`, a fraction or a number out of range is an error that
     /// names `name` and not the value.
-    pub(super) fn integer(&self, name: &str, min: u32, max: u32) -> Result<u32, JsError> {
+    pub(super) fn integer(&self, name: &str, min: u32, max: u32) -> Result<u32, InputError> {
         integer_in_range(self, min, max).ok_or_else(|| {
-            JsError::new(&format!(
-                "{name} must be an integer between {min} and {max}"
-            ))
+            let problem = format!("must be an integer between {min} and {max}");
+            InputError::new(name, problem)
         })
     }
 
     /// An integral JavaScript number in `0..=u32::MAX`.
-    pub(super) fn u32(&self, name: &str) -> Result<u32, JsError> {
+    pub(super) fn u32(&self, name: &str) -> Result<u32, InputError> {
         self.integer(name, 0, u32::MAX)
     }
 }
 
 impl StringArrayError {
     /// The error for an array parameter `name` of at most `max_len` elements.
-    pub(super) fn into_js(self, name: &str, max_len: usize) -> JsError {
-        JsError::new(&match self {
-            Self::NotArray => format!("{name} must be an array of strings"),
-            Self::TooLong(_) => format!("{name} must hold at most {max_len} strings"),
-            Self::NotString(index) => format!("{name}[{index}] must be a string"),
-            Self::Unreadable => format!("{name} could not be read"),
-        })
+    pub(super) fn input(self, name: &str, max_len: usize) -> InputError {
+        match self {
+            Self::NotArray => InputError::new(name, "must be an array of strings"),
+            Self::TooLong(_) => {
+                InputError::new(name, format_args!("must hold at most {max_len} strings"))
+            }
+            Self::NotString(index) => InputError::new(
+                name,
+                format_args!("must hold strings; element {index} is none"),
+            ),
+            Self::Unreadable => InputError::new(name, "could not be read"),
+        }
     }
 }
-
-/// `let a = a.text("a")?;` for each named `&StringParam` parameter, the name
-/// being the parameter's own: the one the TypeScript signature shows.
-macro_rules! strings {
-    ($($name:ident),+ $(,)?) => {
-        $(let $name = $name.text(stringify!($name))?;)+
-    };
-}
-pub(super) use strings;

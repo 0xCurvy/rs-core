@@ -7,13 +7,15 @@
 //! is JSON of decimal strings, the form a prover takes.
 
 use curvy_core::calldata::CalldataBinding;
-use curvy_core::field::{Fr, fr_to_be_32, fr_to_be_32_packed, fr_to_dec};
-use curvy_core::protocol::tree::AppendableNotesTree;
-use curvy_core::witness::BoundPendingCommitment;
+use curvy_core::field::{fr_to_be_32, fr_to_be_32_packed, fr_to_dec};
+use curvy_core::imt::AppendableNotesTree;
+use curvy_core::witness::{
+    BoundPendingCommitment, MAX_PENDING_BATCH_SIZE, build_bound_pending_commitment_packed,
+};
 use wasm_bindgen::prelude::*;
 
-use crate::common::{bind_calldata_words, build_bound, js_tree_error};
-use crate::{WasmMerkleTree, WasmNotesFrontier};
+use super::{WasmMerkleTree, WasmNotesFrontier, js_tree_error};
+use crate::common::{bind_calldata_words, input_bytes, integer_in_range};
 
 /// Bind calldata words the way the aggregator's bound circuits and contract do.
 /// `words` is an array of decimal field elements below the modulus, at most
@@ -58,8 +60,8 @@ impl WasmCalldataBinding {
 /// `commitPendingNotes` see it. Fields are packed canonical 32-byte values,
 /// like every other notes-tree output.
 ///
-/// @deprecated BN254 is removed in a future release; use `Bls12381BoundPendingCommitment`
-#[deprecated(note = "BN254 is removed in a future release; use `Bls12381BoundPendingCommitment`")]
+/// @deprecated BN254 is removed in a future release
+#[deprecated(note = "BN254 is removed in a future release")]
 #[wasm_bindgen(js_name = BoundPendingCommitment)]
 pub struct WasmBoundPendingCommitment {
     commitment: BoundPendingCommitment,
@@ -108,7 +110,46 @@ impl WasmBoundPendingCommitment {
     }
 }
 
-fn bound_commitment<T: AppendableNotesTree<Field = Fr>>(
+/// A batch size is a JavaScript number, and only an integer from 1 to
+/// `MAX_PENDING_BATCH_SIZE`: not a string or boolean converted to one, and not
+/// a number that would wrap or truncate into range.
+fn batch_size_from_js(value: &JsValue) -> Result<usize, JsError> {
+    u32::try_from(MAX_PENDING_BATCH_SIZE)
+        .ok()
+        .and_then(|max| integer_in_range(value, 1, max))
+        .map(|size| size as usize)
+        .ok_or_else(|| {
+            JsError::new(&format!(
+                "batchSize must be an integer between 1 and {MAX_PENDING_BATCH_SIZE}"
+            ))
+        })
+}
+
+/// Every check runs before the tree changes: the batch size, that the new note
+/// index fits `newNoteIndex`, and then the core builder's own. Refusals and
+/// failures alike throw an `Error`, as every other call here does. Returns the
+/// batch and its new note index.
+fn build_bound<T: AppendableNotesTree>(
+    tree: &mut T,
+    batch_size: &JsValue,
+    packed_note_ids: &js_sys::Uint8Array,
+) -> Result<(BoundPendingCommitment, u32), JsError> {
+    let batch_size = batch_size_from_js(batch_size)?;
+    let packed_note_ids = input_bytes(packed_note_ids, "packedNoteIds")?;
+    // A batch longer than `batch_size` is the core builder's to refuse.
+    let note_count = (packed_note_ids.len() / 32).min(batch_size);
+    let new_note_index = tree
+        .leaf_count()
+        .checked_add(note_count)
+        .and_then(|index| u32::try_from(index).ok())
+        .ok_or_else(|| JsError::new("the new note index would not fit a u32"))?;
+    let commitment = build_bound_pending_commitment_packed(tree, batch_size, &packed_note_ids)
+        .map_err(|error| JsError::new(&error.to_string()))?;
+    debug_assert_eq!(commitment.new_note_index, u64::from(new_note_index));
+    Ok((commitment, new_note_index))
+}
+
+fn bound_commitment<T: AppendableNotesTree>(
     tree: &mut T,
     batch_size: &JsValue,
     packed_note_ids: &js_sys::Uint8Array,
