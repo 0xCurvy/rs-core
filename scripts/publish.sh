@@ -3,7 +3,8 @@
 # release.
 #
 #   scripts/publish.sh check             the tag, the versions, CHANGELOG.md, and
-#                                        that the commit is on main and passed CI
+#                                        that the commit is on main, or for a
+#                                        prerelease on v4-develop, and passed CI
 #   scripts/publish.sh crates            curvy-core and curvy-witness, then
 #                                        curvy-prover and curvy-wasm, to crates.io
 #   scripts/publish.sh wasm <directory>  the @0xcurvy/rs-core-wasm tarball there
@@ -13,8 +14,8 @@
 # Publishing runs only in a GitHub Actions job with `id-token: write`. Packages
 # already published at this version are skipped, so a failed job can be rerun.
 #
-# --dry-run publishes nothing and runs anywhere: `check` skips the tag, main and
-# CI, and reports the other failures as warnings; `crates` packages the crates;
+# --dry-run publishes nothing and runs anywhere: `check` skips the tag, the branch
+# and CI, and reports the other failures as warnings; `crates` packages the crates;
 # `wasm` and `node` ask npm for a dry run.
 set -euo pipefail
 
@@ -66,7 +67,15 @@ version="$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version *= *"\(.*\)"/\1/p' 
 [[ -n "$version" ]] || fail "no [workspace.package] version in Cargo.toml"
 tag="v$version"
 # npm refuses a prerelease without a dist-tag, and a prerelease must not become `latest`.
-if [[ "${version%%+*}" == *-* ]]; then dist_tag=next; else dist_tag=latest; fi
+if [[ "${version%%+*}" == *-* ]]; then
+  dist_tag=rc
+  release_branches=(main v4-develop)
+else
+  dist_tag=latest
+  release_branches=(main)
+fi
+branch_names="${release_branches[*]}"
+branch_names="${branch_names// / or }"
 
 # A failed release check stops a real run and warns in a dry run.
 release_check() {
@@ -95,38 +104,49 @@ check_versions() {
   done
 }
 
-# The tag v<version> is annotated, names this commit, and the commit is on main.
+# The tag v<version> is annotated, names this commit, and the commit is on a release branch.
 check_tag() {
   step "Checking the tag $tag"
   [[ "${GITHUB_REF_NAME:-}" == "$tag" ]] || fail "the workflow ran for ${GITHUB_REF_NAME:-no tag}, not $tag"
   # A tag checkout stores a lightweight ref, so the tag object is fetched again.
-  git fetch --quiet --force origin "+refs/tags/$tag:refs/tags/$tag" "+refs/heads/main:refs/remotes/origin/main"
+  git fetch --quiet --force origin "+refs/tags/$tag:refs/tags/$tag"
   [[ "$(git cat-file -t "refs/tags/$tag")" == tag ]] || fail "$tag is not an annotated tag"
   [[ "$(git rev-parse "refs/tags/$tag^{commit}")" == "$(git rev-parse HEAD)" ]] || fail "$tag does not name HEAD"
-  git merge-base --is-ancestor HEAD origin/main || fail "$(git rev-parse HEAD) is not on main"
+  local branch
+  for branch in "${release_branches[@]}"; do
+    git fetch --quiet --force origin "+refs/heads/$branch:refs/remotes/origin/$branch"
+    if git merge-base --is-ancestor HEAD "origin/$branch"; then
+      echo "$tag is on $branch"
+      return
+    fi
+  done
+  fail "$(git rev-parse HEAD) is not on $branch_names"
 }
 
-# The ci.yml run of the push that put this commit on main succeeded, and ran in
-# full. A run that is still going is waited for.
+# The ci.yml run of the push that put this commit on a release branch succeeded, and
+# ran in full. A run that is still going is waited for. A commit can be on main while
+# its run was on v4-develop, so the runs of every release branch count.
 check_ci() {
   step "Checking CI"
-  local head runs id attempt
+  local head branches runs id attempt
   head="$(git rev-parse HEAD)"
+  branches="$(printf '%s\n' "${release_branches[@]}" | jq -Rn '[inputs]')"
   for attempt in $(seq 1 150); do
-    runs="$(gh run list --workflow ci.yml --commit "$head" --branch main --event push \
-      --limit 20 --json databaseId,headSha,status,conclusion)"
-    id="$(jq -r --arg sha "$head" \
-      'first(.[] | select(.headSha == $sha and .status == "completed" and .conclusion == "success")) | .databaseId' \
+    runs="$(gh run list --workflow ci.yml --commit "$head" --event push \
+      --limit 20 --json databaseId,headBranch,headSha,status,conclusion |
+      jq --arg sha "$head" --argjson branches "$branches" \
+        '[.[] | select(.headSha == $sha and (.headBranch | IN($branches[])))]')"
+    id="$(jq -r 'first(.[] | select(.status == "completed" and .conclusion == "success")) | .databaseId' \
       <<<"$runs")"
     if [[ -n "$id" ]]; then
       gh run view "$id" --json jobs |
         jq -e --arg name "$full_run_job" 'any(.jobs[]; .name == $name and .conclusion == "success")' >/dev/null ||
-        fail "CI run $id skipped the build and test jobs; tag a commit whose main run ran them"
+        fail "CI run $id skipped the build and test jobs; tag a commit whose push run ran them"
       echo "CI passed: run $id"
       return
     fi
     jq -e 'any(.[]; .status != "completed")' <<<"$runs" >/dev/null ||
-      fail "no successful ci.yml push run on main for $head"
+      fail "no successful ci.yml push run on $branch_names for $head"
     echo "CI is still running (check $attempt); waiting"
     sleep 60
   done
@@ -136,7 +156,7 @@ check_ci() {
 publish_check() {
   check_versions
   if ((dry_run)); then
-    echo "dry run: not checking the tag, main or CI"
+    echo "dry run: not checking the tag, the branch or CI"
     return
   fi
   check_tag
