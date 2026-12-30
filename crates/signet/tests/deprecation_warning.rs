@@ -64,6 +64,7 @@ fn export(directory: &Path, field: Option<&str>) -> (PathBuf, String, Output) {
     (artifact, sha256, output)
 }
 
+#[cfg(feature = "bn254")]
 #[test]
 fn bn254_commands_warn_once() {
     for (name, field) in [("default", None), ("flag", Some("bn254"))] {

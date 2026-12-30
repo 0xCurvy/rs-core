@@ -57,6 +57,7 @@
 
 use std::io::{BufReader, Cursor, Read};
 
+#[cfg(feature = "bn254")]
 use ark_bn254::Fr;
 use ark_ff::BigInteger;
 
@@ -78,6 +79,8 @@ const PROGRAM_VERSION: u32 = 1;
 /// programs even if `PROGRAM_VERSION` can still decode their wire layout.
 pub const CACHE_VERSION: u32 = 1;
 const PROGRAM_HEADER_BYTES: usize = 108;
+/// Most records a program header can have reserved before they are read.
+const INITIAL_RECORDS: usize = 1 << 16;
 const PROGRAM_INSTRUCTION_BYTES: usize = 16;
 const PROGRAM_CONSTANT_BYTES: usize = 32;
 const PROGRAM_OUTPUT_BYTES: usize = 8;
@@ -132,6 +135,7 @@ pub struct FieldSageGraph<F: GraphField> {
 }
 
 /// SAGE over a BN254 graph.
+#[cfg(feature = "bn254")]
 #[deprecated(
     note = "BN254 is removed in a future release; use `curvy_witness::bls12_381::SageGraph`"
 )]
@@ -168,8 +172,8 @@ impl<F: GraphField> FieldSageGraph<F> {
     /// Load the liveness-allocated instruction program produced by
     /// [`Self::to_compiled_bytes`].
     ///
-    /// The expected program digest must be trusted independently of these
-    /// bytes and their cache metadata. The embedded source digest binds an
+    /// The expected program digest must come from the release, or another
+    /// source trusted independently of these bytes and their cache metadata. The embedded source digest binds an
     /// identifier, not a proof of correct compilation. Without a trusted program
     /// pin, compile the authenticated source graph instead.
     pub fn from_compiled_bytes(
@@ -628,10 +632,11 @@ fn decode_program<F: GraphField, R: Read>(
         return Err(WitnessError::InvalidSageProgram("size mismatch"));
     }
 
-    let mut instructions = reserved_vec("instructions", instruction_count)?;
+    // A header's counts size these buffers only up to `INITIAL_RECORDS`; past
+    // that they grow with the instructions actually read.
+    let mut instructions = reserved_vec("instructions", instruction_count.min(INITIAL_RECORDS))?;
     let mut cost = CostMeter::new(&limits);
-    let mut defined_slots = reserved_vec("slot definition validation", slots)?;
-    defined_slots.resize(slots, false);
+    let mut defined_slots = Vec::new();
     for index in 0..instruction_count {
         let left = reader.u32()?;
         let right = reader.u32()?;
@@ -665,9 +670,10 @@ fn decode_program<F: GraphField, R: Read>(
             Kind::Inverse => INVERSE_COST,
             Kind::Operation(operation) => operation.cost(),
         })?;
+        let defined = |slot: u32| defined_slots.get(slot as usize) == Some(&true);
         let reads_undefined_slot = match kind {
-            Kind::Inverse => !defined_slots[left as usize],
-            Kind::Operation(_) => !defined_slots[left as usize] || !defined_slots[right as usize],
+            Kind::Inverse => !defined(left),
+            Kind::Operation(_) => !defined(left) || !defined(right),
             Kind::Input | Kind::Constant => false,
         };
         if reads_undefined_slot {
@@ -677,7 +683,22 @@ fn decode_program<F: GraphField, R: Read>(
         }
         // Evaluation reads both operands before writing the destination, so an
         // instruction may legitimately reuse one of its source slots.
-        defined_slots[destination as usize] = true;
+        let destination_index = destination as usize;
+        if destination_index >= defined_slots.len() {
+            let missing = destination_index + 1 - defined_slots.len();
+            defined_slots
+                .try_reserve(missing)
+                .map_err(|_| WitnessError::AllocationFailed {
+                    section: "slot definition validation",
+                })?;
+            defined_slots.resize(destination_index + 1, false);
+        }
+        defined_slots[destination_index] = true;
+        instructions
+            .try_reserve(1)
+            .map_err(|_| WitnessError::AllocationFailed {
+                section: "instructions",
+            })?;
         instructions.push(Instruction {
             left,
             right,
@@ -980,18 +1001,17 @@ mod differential;
 #[cfg(test)]
 #[allow(deprecated)]
 mod tests {
-    use super::{CACHE_VERSION, SageGraph};
-    use crate::WitnessGraph;
-    use ark_ff::PrimeField;
+    use super::{CACHE_VERSION, FieldSageGraph};
+    use crate::{FieldGraph, GraphField};
     use ruzstd::encoding::{CompressionLevel, compress_to_vec};
     use sha2::{Digest, Sha256};
 
     /// `a * a + 1`, written so nodes die at different points and slots get recycled.
-    fn graph_bytes() -> Vec<u8> {
+    fn graph_bytes<F: GraphField>() -> Vec<u8> {
         let mut bytes = Vec::new();
         bytes.extend_from_slice(crate::LEGACY_MAGIC);
         bytes.extend_from_slice(&1_u16.to_le_bytes());
-        bytes.extend_from_slice(&crate::FIELD_BN254_FR.to_le_bytes());
+        bytes.extend_from_slice(&F::FIELD_ID.to_le_bytes());
         bytes.extend_from_slice(&64_u32.to_le_bytes());
         bytes.extend_from_slice(&[7_u8; 32]);
         bytes.extend_from_slice(&5_u32.to_le_bytes()); // nodes
@@ -1037,17 +1057,16 @@ mod tests {
     }
 
     /// The contract that matters: same artifact, same input, same assignment.
-    #[test]
-    fn reproduces_the_default_evaluator() {
-        let bytes = graph_bytes();
+    fn reproduces_the_default_evaluator<F: GraphField>() {
+        let bytes = graph_bytes::<F>();
         let sha = digest(&bytes);
         let input = r#"{"a":"5"}"#;
 
-        let reference = WitnessGraph::from_bytes(&bytes, &sha)
+        let reference = FieldGraph::<F>::from_bytes(&bytes, &sha)
             .expect("default graph")
             .calculate_json(input)
             .expect("default assignment");
-        let candidate = SageGraph::from_bytes(&bytes, &sha)
+        let candidate = FieldSageGraph::<F>::from_bytes(&bytes, &sha)
             .expect("SAGE graph")
             .calculate_json(input)
             .expect("SAGE assignment");
@@ -1057,10 +1076,9 @@ mod tests {
     }
 
     /// Five nodes, but never five live at once.
-    #[test]
-    fn recycles_slots_below_the_node_count() {
-        let bytes = graph_bytes();
-        let graph = SageGraph::from_bytes(&bytes, &digest(&bytes)).expect("SAGE graph");
+    fn recycles_slots_below_the_node_count<F: GraphField>() {
+        let bytes = graph_bytes::<F>();
+        let graph = FieldSageGraph::<F>::from_bytes(&bytes, &digest(&bytes)).expect("SAGE graph");
         assert!(
             graph.slot_count() < graph.instructions.len(),
             "expected slot reuse, got {} slots for {} nodes",
@@ -1069,24 +1087,22 @@ mod tests {
         );
     }
 
-    #[test]
-    fn rejects_an_unauthenticated_artifact_before_compiling() {
-        let error = SageGraph::from_bytes(b"not a graph", &"00".repeat(32))
+    fn rejects_an_unauthenticated_artifact_before_compiling<F: GraphField>() {
+        let error = FieldSageGraph::<F>::from_bytes(b"not a graph", &"00".repeat(32))
             .err()
             .expect("hash must mismatch");
         assert!(matches!(error, crate::WitnessError::HashMismatch { .. }));
     }
 
-    #[test]
-    fn authenticated_precompiled_program_skips_graph_compilation() {
-        let bytes = graph_bytes();
+    fn authenticated_precompiled_program_skips_graph_compilation<F: GraphField>() {
+        let bytes = graph_bytes::<F>();
         let graph_sha = digest(&bytes);
-        let graph = SageGraph::from_bytes(&bytes, &graph_sha).expect("compile graph");
+        let graph = FieldSageGraph::<F>::from_bytes(&bytes, &graph_sha).expect("compile graph");
         let program = graph.to_compiled_bytes().expect("serialize program");
-        assert_eq!(&program[..8], b"SAGEPC01");
+        assert_eq!(&program[..8], &F::SAGE_PROGRAM_MAGIC);
         assert_eq!(CACHE_VERSION, 1);
         let program_sha = digest(&program);
-        let loaded = SageGraph::from_compiled_bytes(&program, &program_sha, &graph_sha)
+        let loaded = FieldSageGraph::<F>::from_compiled_bytes(&program, &program_sha, &graph_sha)
             .expect("load precompiled program");
 
         assert_eq!(loaded.source_graph_sha256(), graph.source_graph_sha256());
@@ -1097,9 +1113,10 @@ mod tests {
             graph.calculate_json(r#"{"a":"5"}"#).expect("evaluate")
         );
 
-        let error = SageGraph::from_compiled_bytes(&program, &program_sha, &"00".repeat(32))
-            .err()
-            .expect("source pin must be checked");
+        let error =
+            FieldSageGraph::<F>::from_compiled_bytes(&program, &program_sha, &"00".repeat(32))
+                .err()
+                .expect("source pin must be checked");
         assert!(matches!(
             error,
             crate::WitnessError::SageSourceHashMismatch { .. }
@@ -1108,7 +1125,7 @@ mod tests {
         let compressed = compress_to_vec(program.as_slice(), CompressionLevel::Fastest);
         let compressed_sha = digest(&compressed);
         let compressed_loaded =
-            SageGraph::from_compiled_bytes(&compressed, &compressed_sha, &graph_sha)
+            FieldSageGraph::<F>::from_compiled_bytes(&compressed, &compressed_sha, &graph_sha)
                 .expect("load compressed precompiled program");
         assert_eq!(
             compressed_loaded
@@ -1121,24 +1138,24 @@ mod tests {
         *corrupted
             .last_mut()
             .expect("compressed program is non-empty") ^= 1;
-        let error = SageGraph::from_compiled_bytes(&corrupted, &compressed_sha, &graph_sha)
-            .err()
-            .expect("compressed program must authenticate before decoding");
+        let error =
+            FieldSageGraph::<F>::from_compiled_bytes(&corrupted, &compressed_sha, &graph_sha)
+                .err()
+                .expect("compressed program must authenticate before decoding");
         assert!(matches!(error, crate::WitnessError::HashMismatch { .. }));
     }
 
-    #[test]
-    fn compiled_program_rejects_an_empty_input_buffer() {
-        let bytes = graph_bytes();
+    fn compiled_program_rejects_an_empty_input_buffer<F: GraphField>() {
+        let bytes = graph_bytes::<F>();
         let graph_sha = digest(&bytes);
-        let graph = SageGraph::from_bytes(&bytes, &graph_sha).expect("compile graph");
+        let graph = FieldSageGraph::<F>::from_bytes(&bytes, &graph_sha).expect("compile graph");
         let mut program = graph.to_compiled_bytes().expect("serialize program");
         // Header layout: magic (8), version (4), header size (4), source hash
         // (32), R1CS hash (32), four preceding counts (16), then input buffer.
         program[96..100].copy_from_slice(&0_u32.to_le_bytes());
         let program_sha = digest(&program);
 
-        let error = SageGraph::from_compiled_bytes(&program, &program_sha, &graph_sha)
+        let error = FieldSageGraph::<F>::from_compiled_bytes(&program, &program_sha, &graph_sha)
             .err()
             .expect("an empty input buffer must fail during decode");
         assert!(matches!(
@@ -1147,11 +1164,10 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn compiled_program_rejects_a_slot_read_before_its_first_write() {
-        let bytes = graph_bytes();
+    fn compiled_program_rejects_a_slot_read_before_its_first_write<F: GraphField>() {
+        let bytes = graph_bytes::<F>();
         let graph_sha = digest(&bytes);
-        let graph = SageGraph::from_bytes(&bytes, &graph_sha).expect("compile graph");
+        let graph = FieldSageGraph::<F>::from_bytes(&bytes, &graph_sha).expect("compile graph");
         let mut program = graph.to_compiled_bytes().expect("serialize program");
         // Turn the first instruction into `inverse(slot 0)`. The operand is in
         // bounds but slot 0 has not been initialized by any earlier instruction.
@@ -1162,7 +1178,7 @@ mod tests {
         program[first_instruction + 13] = 0;
         let program_sha = digest(&program);
 
-        let error = SageGraph::from_compiled_bytes(&program, &program_sha, &graph_sha)
+        let error = FieldSageGraph::<F>::from_compiled_bytes(&program, &program_sha, &graph_sha)
             .err()
             .expect("read-before-write must fail during decode");
         assert!(matches!(
@@ -1172,4 +1188,13 @@ mod tests {
             )
         ));
     }
+
+    for_each_field!(
+        reproduces_the_default_evaluator,
+        recycles_slots_below_the_node_count,
+        rejects_an_unauthenticated_artifact_before_compiling,
+        authenticated_precompiled_program_skips_graph_compilation,
+        compiled_program_rejects_an_empty_input_buffer,
+        compiled_program_rejects_a_slot_read_before_its_first_write,
+    );
 }

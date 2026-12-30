@@ -6,8 +6,11 @@
 use curvy_signet::postcard::{Graph, InputMapping, Node, Operation};
 use curvy_signet::reseal::describe;
 use curvy_signet::{Envelope, Field, FormatVersion, SignetError, encode_for, hex};
+#[cfg(feature = "bn254")]
 use curvy_witness::sage::SageGraph;
-use curvy_witness::{WitnessError, WitnessGraph, bls12_381, wire};
+#[cfg(feature = "bn254")]
+use curvy_witness::{WitnessError, WitnessGraph};
+use curvy_witness::{bls12_381, wire};
 use num_bigint::BigUint;
 use ruint::aliases::U256;
 use sha2::{Digest, Sha256};
@@ -44,10 +47,17 @@ fn pin(bytes: &[u8]) -> String {
     hex(&Sha256::digest(bytes))
 }
 
+/// Every field the build has.
+const FIELDS: &[Field] = &[
+    #[cfg(feature = "bn254")]
+    Field::Bn254,
+    Field::Bls12_381,
+];
+
 #[test]
 fn the_header_names_the_field_and_describe_reads_it() {
     for version in [FormatVersion::V1, FormatVersion::V2] {
-        for field in [Field::Bn254, Field::Bls12_381] {
+        for &field in FIELDS {
             let bytes = encode_for(
                 &graph(U256::from(5_u64)),
                 [1; 32],
@@ -70,6 +80,7 @@ fn the_header_names_the_field_and_describe_reads_it() {
 
 /// A constant between the two moduli is a BLS12-381 scalar but not a BN254
 /// one; each field's modulus itself is refused.
+#[cfg(feature = "bn254")]
 #[test]
 fn constants_are_bounded_by_the_graphs_field() {
     let between = modulus(Field::Bn254) + U256::from(7_u64);
@@ -103,7 +114,8 @@ fn constants_are_bounded_by_the_graphs_field() {
 
 #[test]
 fn a_bls12_381_graph_evaluates_over_its_field() {
-    let between = modulus(Field::Bn254) + U256::from(7_u64);
+    // Above BN254's modulus.
+    let between = modulus(Field::Bls12_381) - U256::from(7_u64);
     let bytes = encode_for(
         &graph(between),
         [1; 32],
@@ -133,6 +145,7 @@ fn a_bls12_381_graph_evaluates_over_its_field() {
     );
 }
 
+#[cfg(feature = "bn254")]
 #[test]
 fn each_fields_evaluators_refuse_the_other_fields_graphs() {
     let bn254 = encode_for(
@@ -171,6 +184,7 @@ fn each_fields_evaluators_refuse_the_other_fields_graphs() {
 
 /// A compiled SAGE program names its field in its magic, `SAGEPC01` for
 /// BN254 and `SAGEPB01` for BLS12-381.
+#[cfg(feature = "bn254")]
 #[test]
 fn compiled_sage_programs_load_only_as_their_field() {
     for (field, magic) in [(Field::Bn254, b"SAGEPC01"), (Field::Bls12_381, b"SAGEPB01")] {

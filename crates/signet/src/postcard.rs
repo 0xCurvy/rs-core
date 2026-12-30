@@ -305,8 +305,12 @@ impl Graph {
         Op: Into<Operation>,
         for<'a> Op: Deserialize<'a>,
     {
-        let (nodes, signals, input_mapping): (Vec<WireNode<Op>>, Vec<usize>, Vec<InputMapping>) =
-            postcard::from_bytes(bytes).map_err(SignetError::Postcard)?;
+        type Wire<Op> = (Vec<WireNode<Op>>, Vec<usize>, Vec<InputMapping>);
+        let ((nodes, signals, input_mapping), rest) =
+            postcard::take_from_bytes::<Wire<Op>>(bytes).map_err(SignetError::Postcard)?;
+        if !rest.is_empty() {
+            return Err(SignetError::TrailingPostcardBytes(rest.len()));
+        }
         Ok(Self {
             nodes: nodes.into_iter().map(Node::from).collect(),
             signals,

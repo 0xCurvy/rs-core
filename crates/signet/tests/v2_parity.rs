@@ -6,14 +6,16 @@
 //! length the decoder distinguishes. Each graph is encoded in both versions, loaded
 //! by both evaluators, evaluated on the same inputs and transcoded both ways; any
 //! difference in acceptance, assignment, error or bytes fails the test.
-#![allow(deprecated)]
 
-use ark_bn254::Fr;
+#[macro_use]
+mod common;
+
 use ark_ff::{BigInteger, PrimeField};
+use common::TestField;
 use curvy_signet::postcard::{ALL_OPERATIONS, Graph, InputMapping, Node, Operation};
-use curvy_signet::{Envelope, Field, FormatVersion, encode, encode_for, hex};
-use curvy_witness::sage::{FieldSageGraph, SageGraph};
-use curvy_witness::{FieldGraph, FieldWorkspace, GraphField, Limits, WitnessGraph};
+use curvy_signet::{Envelope, Field, FormatVersion, encode_for, hex};
+use curvy_witness::sage::FieldSageGraph;
+use curvy_witness::{FieldGraph, FieldWorkspace, GraphField, Limits};
 use num_bigint::{BigInt, BigUint};
 use ruint::aliases::U256;
 use sha2::{Digest, Sha256};
@@ -45,8 +47,8 @@ impl Rng {
     }
 
     /// A canonical scalar, biased towards the values operations treat specially.
-    fn field(&mut self) -> U256 {
-        let modulus = U256::from_limbs(Fr::MODULUS.0);
+    fn field<F: TestField>(&mut self) -> U256 {
+        let modulus = U256::from_le_slice(&F::MODULUS.to_bytes_le());
         match self.below(8) {
             0 => U256::ZERO,
             1 => U256::from(1_u64),
@@ -72,7 +74,7 @@ struct Case {
     inputs: Vec<(String, usize)>,
 }
 
-fn random_case(rng: &mut Rng, extra_nodes: usize) -> Case {
+fn random_case<F: TestField>(rng: &mut Rng, extra_nodes: usize) -> Case {
     let mut inputs = Vec::new();
     let mut input_mapping = Vec::new();
     let mut next_signal = 1;
@@ -103,7 +105,7 @@ fn random_case(rng: &mut Rng, extra_nodes: usize) -> Case {
         };
         nodes.push(match rng.below(20) {
             0..=2 => Node::Input(rng.below(buffer)),
-            3 => Node::Constant(rng.field()),
+            3 => Node::Constant(rng.field::<F>()),
             4 => Node::Bbf(format!("bbf_inv_{index}"), vec![prior(rng)]),
             _ => {
                 let operation = ALL_OPERATIONS[rng.below(ALL_OPERATIONS.len())];
@@ -137,12 +139,12 @@ fn random_case(rng: &mut Rng, extra_nodes: usize) -> Case {
     }
 }
 
-fn random_input(rng: &mut Rng, inputs: &[(String, usize)]) -> String {
+fn random_input<F: TestField>(rng: &mut Rng, inputs: &[(String, usize)]) -> String {
     let value = |rng: &mut Rng| {
         if rng.chance(10) {
             format!("\"-{}\"", rng.below(1000))
         } else {
-            format!("\"{}\"", rng.field())
+            format!("\"{}\"", rng.field::<F>())
         }
     };
     let fields = inputs
@@ -163,14 +165,14 @@ fn pin(bytes: &[u8]) -> String {
     hex(&Sha256::digest(bytes))
 }
 
-type Outcome = Result<Vec<Fr>, String>;
+type Outcome<F> = Result<Vec<F>, String>;
 
 /// Load `bytes` in both evaluators and evaluate `input` in each; they must agree.
-fn evaluate(bytes: &[u8], input: &str, label: &str) -> Outcome {
+fn evaluate<F: TestField>(bytes: &[u8], input: &str, label: &str) -> Outcome<F> {
     let limits = Limits::batch_prover();
-    let graph = WitnessGraph::from_bytes_with_limits(bytes, &pin(bytes), limits)
+    let graph = FieldGraph::<F>::from_bytes_with_limits(bytes, &pin(bytes), limits)
         .unwrap_or_else(|error| panic!("{label}: the evaluator refused the export: {error}"));
-    let sage = SageGraph::from_bytes_with_limits(bytes, &pin(bytes), limits)
+    let sage = FieldSageGraph::<F>::from_bytes_with_limits(bytes, &pin(bytes), limits)
         .unwrap_or_else(|error| panic!("{label}: SAGE refused the export: {error}"));
     let outcome = graph.calculate_json(input).map_err(|e| e.to_string());
     assert_eq!(
@@ -182,15 +184,17 @@ fn evaluate(bytes: &[u8], input: &str, label: &str) -> Outcome {
 }
 
 /// Everything a v2 artifact must share with its v1 twin.
-fn check_parity(case: &Case, rng: &mut Rng, label: &str) -> usize {
+fn check_parity<F: TestField>(case: &Case, rng: &mut Rng, label: &str) -> usize {
     let envelope = if rng.chance(20) {
         Envelope::Cvywit
     } else {
         Envelope::Signet
     };
     let digest = [rng.next() as u8; 32];
-    let v1 = encode(&case.graph, digest, envelope, FormatVersion::V1).expect("encode v1");
-    let v2 = encode(&case.graph, digest, envelope, FormatVersion::V2).expect("encode v2");
+    let v1 =
+        encode_for(&case.graph, digest, envelope, FormatVersion::V1, F::FIELD).expect("encode v1");
+    let v2 =
+        encode_for(&case.graph, digest, envelope, FormatVersion::V2, F::FIELD).expect("encode v2");
     assert_eq!(v1[..8], v2[..8], "{label}: envelope");
     assert_eq!(v1[10..64], v2[10..64], "{label}: header past the version");
 
@@ -214,16 +218,16 @@ fn check_parity(case: &Case, rng: &mut Rng, label: &str) -> usize {
 
     let mut evaluated = 0;
     for _ in 0..3 {
-        let input = random_input(rng, &case.inputs);
-        let expected = evaluate(&v1, &input, label);
+        let input = random_input::<F>(rng, &case.inputs);
+        let expected = evaluate::<F>(&v1, &input, label);
         assert_eq!(
-            evaluate(&v2, &input, label),
+            evaluate::<F>(&v2, &input, label),
             expected,
             "{label}: v2 evaluates differently from v1 on {input}"
         );
         if let Some(compressed) = &compressed {
             assert_eq!(
-                evaluate(compressed, &input, label),
+                evaluate::<F>(compressed, &input, label),
                 expected,
                 "{label}: compressed v2 evaluates differently on {input}"
             );
@@ -233,21 +237,20 @@ fn check_parity(case: &Case, rng: &mut Rng, label: &str) -> usize {
     evaluated
 }
 
-#[test]
-fn random_graphs_evaluate_alike_in_both_versions() {
+fn random_graphs_evaluate_alike_in_both_versions<F: TestField>() {
     let mut evaluated = 0;
     let mut operations_seen = [false; ALL_OPERATIONS.len()];
     for seed in 0..600_u64 {
         let mut rng = Rng(seed);
         let extra_nodes = 1 + rng.below(200);
-        let case = random_case(&mut rng, extra_nodes);
+        let case = random_case::<F>(&mut rng, extra_nodes);
         for node in &case.graph.nodes {
             if let Node::Op(operation, ..) = node {
                 let index = ALL_OPERATIONS.iter().position(|o| o == operation).unwrap();
                 operations_seen[index] = true;
             }
         }
-        evaluated += check_parity(&case, &mut rng, &format!("seed {seed}"));
+        evaluated += check_parity::<F>(&case, &mut rng, &format!("seed {seed}"));
     }
     assert!(
         operations_seen.iter().all(|&seen| seen),
@@ -261,12 +264,11 @@ fn random_graphs_evaluate_alike_in_both_versions() {
     );
 }
 
-#[test]
-fn large_random_graphs_evaluate_alike_in_both_versions() {
+fn large_random_graphs_evaluate_alike_in_both_versions<F: TestField>() {
     for seed in 1_000..1_004_u64 {
         let mut rng = Rng(seed);
-        let case = random_case(&mut rng, 40_000);
-        check_parity(&case, &mut rng, &format!("seed {seed}"));
+        let case = random_case::<F>(&mut rng, 40_000);
+        check_parity::<F>(&case, &mut rng, &format!("seed {seed}"));
     }
 }
 
@@ -275,8 +277,7 @@ fn large_random_graphs_evaluate_alike_in_both_versions() {
 /// Node `i` of the chain holds the value `i + 1`, so a reference that lands one
 /// node off is visible in the assignment, not only as a difference between
 /// versions.
-#[test]
-fn references_and_output_deltas_at_every_varint_boundary() {
+fn references_and_output_deltas_at_every_varint_boundary<F: TestField>() {
     // Backward distances: one byte up to 127, two to 16,383, three to 2,097,151.
     const DISTANCES: [usize; 8] = [1, 127, 128, 16_383, 16_384, 2_097_151, 2_097_152, 2_200_000];
     const CHAIN: usize = 2_200_002;
@@ -328,15 +329,29 @@ fn references_and_output_deltas_at_every_varint_boundary() {
             signal_size: 1,
         }],
     };
-    let v1 = encode(&graph, [7; 32], Envelope::Signet, FormatVersion::V1).expect("encode v1");
-    let v2 = encode(&graph, [7; 32], Envelope::Signet, FormatVersion::V2).expect("encode v2");
+    let v1 = encode_for(
+        &graph,
+        [7; 32],
+        Envelope::Signet,
+        FormatVersion::V1,
+        F::FIELD,
+    )
+    .expect("encode v1");
+    let v2 = encode_for(
+        &graph,
+        [7; 32],
+        Envelope::Signet,
+        FormatVersion::V2,
+        F::FIELD,
+    )
+    .expect("encode v2");
     assert_eq!(curvy_signet::transcode(&v1, FormatVersion::V2).unwrap(), v2);
     assert_eq!(curvy_signet::transcode(&v2, FormatVersion::V1).unwrap(), v1);
 
     let limits = Limits::batch_prover();
     let input = r#"{"unused":"5"}"#;
     let assignment = |bytes: &[u8]| {
-        WitnessGraph::from_bytes_with_limits(bytes, &pin(bytes), limits)
+        FieldGraph::<F>::from_bytes_with_limits(bytes, &pin(bytes), limits)
             .expect("load")
             .calculate_json(input)
             .expect("evaluate")
@@ -347,7 +362,7 @@ fn references_and_output_deltas_at_every_varint_boundary() {
     let value = |index: usize| -> u64 {
         let bigint = from_v1[signals.iter().position(|&s| s == index).unwrap()].into_bigint();
         assert!(bigint.to_bytes_le()[8..].iter().all(|&b| b == 0));
-        bigint.0[0]
+        bigint.as_ref()[0]
     };
     for (index, target) in expected {
         assert_eq!(value(index), target, "probe at node {index}");
@@ -440,7 +455,6 @@ fn inverse(value: &BigUint, f: &OracleField) -> BigUint {
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Failure {
     DivisionByZero,
-    InvalidShift,
 }
 
 fn oracle(
@@ -466,14 +480,17 @@ fn oracle(
         Lor => flag(*a != zero || *b != zero),
         Land => flag(*a != zero && *b != zero),
         Shl | Shr => {
-            if *b >= BigUint::from(256_u32) {
-                return Err(Failure::InvalidShift);
-            }
-            let shift = b.to_u32_digits().first().copied().unwrap_or(0);
-            if operation == Shl {
+            // A count above half the modulus shifts the other way.
+            let negative = *b > (p >> 1_u32);
+            let magnitude = if negative { p - b } else { b.clone() };
+            if magnitude >= BigUint::from(f.bits) {
+                zero
+            } else if (operation == Shl) != negative {
+                let shift = magnitude.to_u32_digits().first().copied().unwrap_or(0);
                 // Circom masks a left shift to the modulus's bit length.
                 ((a << shift) % BigUint::from(2_u32).pow(f.bits)) % p
             } else {
+                let shift = magnitude.to_u32_digits().first().copied().unwrap_or(0);
                 (a >> shift) % p
             }
         }
@@ -481,9 +498,9 @@ fn oracle(
         Bor => (a | b) % p,
         Bxor => (a ^ b) % p,
         Neg => (p - a) % p,
-        Inv if *a == zero => return Err(Failure::DivisionByZero),
+        // `inverse` maps zero to zero, as circom's field division does.
         Inv => inverse(a, f),
-        Div | Mod | IDiv if *b == zero => return Err(Failure::DivisionByZero),
+        Mod | IDiv if *b == zero => return Err(Failure::DivisionByZero),
         Div => a * inverse(b, f) % p,
         Mod => a % b,
         IDiv => a / b,
@@ -692,7 +709,6 @@ fn check_oracle<F: GraphField>(
         (Err((failure, node)), Err(error)) => {
             let expected = match failure {
                 Failure::DivisionByZero => format!("DivisionByZero({node})"),
-                Failure::InvalidShift => format!("InvalidShift({node})"),
             };
             assert_eq!(error, &expected, "{label}: failure");
             false
@@ -728,9 +744,11 @@ fn run_oracle<F: GraphField>(field: Field, salt: u64) {
     );
 }
 
+#[cfg(feature = "bn254")]
 #[test]
+#[allow(deprecated)]
 fn every_encoding_and_evaluator_matches_an_independent_oracle() {
-    run_oracle::<Fr>(Field::Bn254, 0x5EED_0000);
+    run_oracle::<ark_bn254::Fr>(Field::Bn254, 0x5EED_0000);
 }
 
 /// The same over BLS12-381's scalar field: its modulus, its balanced
@@ -739,3 +757,9 @@ fn every_encoding_and_evaluator_matches_an_independent_oracle() {
 fn bls12_381_graphs_match_the_independent_oracle() {
     run_oracle::<ark_bls12_381::Fr>(Field::Bls12_381, 0xB15_0000);
 }
+
+for_each_field!(
+    random_graphs_evaluate_alike_in_both_versions,
+    large_random_graphs_evaluate_alike_in_both_versions,
+    references_and_output_deltas_at_every_varint_boundary,
+);

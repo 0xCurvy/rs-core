@@ -18,7 +18,14 @@ targets = []
 all-features = true
 rustdoc-args = ["-D", "warnings"]
 
+[lints]
+workspace = true
+
 [features]
+default = ["bn254"]
+# Deprecated: graphs over the BN254 scalar field (`WitnessGraph`, `SageGraph`,
+# `WitnessWorkspace`).
+bn254 = ["dep:ark-bn254"]
 # Adds the production-tested version-2 body encoding: varint distances and
 # ZigZag output deltas. It remains opt-in so a deployment must explicitly roll
 # out v2 artifacts. The default build accepts the `CVYWIT01` and `SIGNET01`
@@ -36,13 +43,15 @@ sage = []
 bls12-381 = ["dep:ark-bls12-381"]
 
 [dependencies]
-ark-bn254 = { workspace = true, default-features = false, features = ["curve"] }
+ark-bn254 = { workspace = true, optional = true, default-features = false, features = ["curve"] }
 ark-bls12-381 = { workspace = true, optional = true, default-features = false, features = ["scalar_field"] }
 ark-ff = { workspace = true, default-features = false }
-num-bigint.workspace = true
 ruzstd.workspace = true
 serde_json.workspace = true
 serde.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
 zeroize.workspace = true
+
+[dev-dependencies]
+num-bigint.workspace = true

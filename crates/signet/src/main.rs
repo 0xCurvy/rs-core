@@ -8,36 +8,36 @@ use curvy_signet::{
     Compression, Compressor, DEFAULT_COMPRESSION_LEVEL, Envelope, Field, FormatVersion, Graph,
     OperationSchema, compress, decode_sha256, encode_for, hex, transcode, wtns,
 };
-use curvy_witness::{Limits, WitnessError, WitnessGraph, wire};
+#[cfg(feature = "bn254")]
+use curvy_witness::WitnessGraph;
+use curvy_witness::{Limits, WitnessError};
 use num_bigint::BigUint;
 use sha2::{Digest, Sha256};
 
 /// An artifact loaded through the evaluator for the field its header names.
 enum Loaded {
+    #[cfg(feature = "bn254")]
     Bn254(WitnessGraph),
     Bls12_381(curvy_witness::bls12_381::WitnessGraph),
 }
 
 impl Loaded {
+    /// The header is peeked first, so that a compressed artifact is inflated
+    /// by one evaluator only.
     fn from_bytes(bytes: &[u8], expected_sha: &str, limits: Limits) -> Result<Self, WitnessError> {
-        match WitnessGraph::from_bytes_with_limits(bytes, expected_sha, limits) {
-            Err(WitnessError::UnsupportedField(wire::FIELD_BLS12_381_FR)) => {
-                curvy_witness::bls12_381::WitnessGraph::from_bytes_with_limits(
-                    bytes,
-                    expected_sha,
-                    limits,
-                )
-                .map(Self::Bls12_381)
-            }
-            loaded => loaded.map(|graph| {
-                warn_bn254();
-                Self::Bn254(graph)
-            }),
+        #[cfg(feature = "bn254")]
+        if curvy_signet::peek(bytes).is_none_or(|header| header.field != Field::Bls12_381) {
+            let graph = WitnessGraph::from_bytes_with_limits(bytes, expected_sha, limits)?;
+            warn_bn254();
+            return Ok(Self::Bn254(graph));
         }
+        curvy_witness::bls12_381::WitnessGraph::from_bytes_with_limits(bytes, expected_sha, limits)
+            .map(Self::Bls12_381)
     }
 
     fn field(&self) -> Field {
         match self {
+            #[cfg(feature = "bn254")]
             Self::Bn254(_) => Field::Bn254,
             Self::Bls12_381(_) => Field::Bls12_381,
         }
@@ -45,6 +45,7 @@ impl Loaded {
 
     fn assignment_size(&self) -> usize {
         match self {
+            #[cfg(feature = "bn254")]
             Self::Bn254(graph) => graph.assignment_size(),
             Self::Bls12_381(graph) => graph.assignment_size(),
         }
@@ -52,6 +53,7 @@ impl Loaded {
 
     fn r1cs_sha256(&self) -> [u8; 32] {
         match self {
+            #[cfg(feature = "bn254")]
             Self::Bn254(graph) => graph.r1cs_sha256(),
             Self::Bls12_381(graph) => graph.r1cs_sha256(),
         }
@@ -59,20 +61,33 @@ impl Loaded {
 
     /// The assignment as canonical integers.
     fn calculate_json(&self, input: &str) -> Result<Vec<BigUint>, WitnessError> {
-        fn canonical<F: ark_ff::PrimeField>(values: Vec<F>) -> Vec<BigUint> {
-            use ark_ff::BigInteger;
-            values
-                .iter()
-                .map(|value| BigUint::from_bytes_le(&value.into_bigint().to_bytes_le()))
-                .collect()
-        }
         match self {
+            #[cfg(feature = "bn254")]
             Self::Bn254(graph) => graph.calculate_json(input).map(canonical),
             Self::Bls12_381(graph) => graph.calculate_json(input).map(canonical),
         }
     }
+
+    /// The assignment of the all-zero input, or why there is none.
+    fn calculate_zero_inputs(&self) -> Result<Vec<BigUint>, String> {
+        match self {
+            #[cfg(feature = "bn254")]
+            Self::Bn254(graph) => graph.calculate_zero_inputs().map(canonical),
+            Self::Bls12_381(graph) => graph.calculate_zero_inputs().map(canonical),
+        }
+        .map_err(|error| error.to_string())
+    }
 }
 
+fn canonical<F: ark_ff::PrimeField>(values: Vec<F>) -> Vec<BigUint> {
+    use ark_ff::BigInteger;
+    values
+        .iter()
+        .map(|value| BigUint::from_bytes_le(&value.into_bigint().to_bytes_le()))
+        .collect()
+}
+
+#[cfg(feature = "bn254")]
 /// Prints the BN254 deprecation warning, once per process.
 fn warn_bn254() {
     static WARNED: std::sync::Once = std::sync::Once::new();
@@ -122,7 +137,8 @@ signet - build and check SIGNET witness-graph artifacts
       the source body byte for byte and load through the evaluator before it is
       written. The source and the result are both evaluated, on --input or else on
       an all-zero input, and must agree on every signal; --reference also compares
-      them with circom's witness.
+      them with circom's witness. A graph with no witness for the all-zero input
+      is written with `parity=skipped`: nothing was compared.
 
   signet validate <artifact> <sha256> <input.json> <reference.wtns>
       Evaluate the artifact and compare every signal against a reference witness.
@@ -210,6 +226,7 @@ fn export(arguments: &[String]) -> Result<(), String> {
         }
     }
 
+    #[cfg(feature = "bn254")]
     if field == Field::Bn254 {
         warn_bn254();
     }
@@ -327,6 +344,13 @@ fn reseal_command(arguments: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+fn outcome(result: &Result<Vec<BigUint>, String>) -> String {
+    match result {
+        Ok(_) => "evaluates".to_owned(),
+        Err(error) => format!("fails: {error}"),
+    }
+}
+
 /// Re-encode an artifact's body in the other version, with no postcard source.
 ///
 /// Three checks stand between the decoder and the output file. The header must
@@ -417,23 +441,29 @@ fn transcode_command(arguments: &[String]) -> Result<(), String> {
     // both directions would pass them. Evaluating through the evaluator's decoder
     // would not: with no input given, compare the two on an all-zero input.
     let parity = match input_path {
-        None => {
-            let zero = |graph: &Loaded| graph.calculate_json("{}").map_err(|e| e.to_string());
-            let (expected, candidate) = (zero(&source), zero(&transcoded));
-            let differs = match (&expected, &candidate) {
-                (Ok(expected), Ok(candidate)) => {
-                    wtns::first_difference(candidate, expected).is_some()
+        None => match (
+            source.calculate_zero_inputs(),
+            transcoded.calculate_zero_inputs(),
+        ) {
+            (Ok(expected), Ok(candidate)) => {
+                if wtns::first_difference(&candidate, &expected).is_some() {
+                    return Err(
+                        "the source and the result evaluate differently on an all-zero input"
+                            .to_owned(),
+                    );
                 }
-                _ => expected != candidate,
-            };
-            if differs {
-                return Err(
-                    "the source and the result evaluate differently on an all-zero input"
-                        .to_owned(),
-                );
+                "zero-input"
             }
-            "zero-input"
-        }
+            // The graph has no assignment for this input, so nothing is compared.
+            (Err(expected), Err(candidate)) if expected == candidate => "skipped",
+            (expected, candidate) => {
+                return Err(format!(
+                    "on an all-zero input the source {} and the result {}",
+                    outcome(&expected),
+                    outcome(&candidate)
+                ));
+            }
+        },
         Some(input_path) => {
             let input =
                 std::fs::read_to_string(input_path).map_err(|e| format!("{input_path}: {e}"))?;
@@ -473,7 +503,13 @@ fn transcode_command(arguments: &[String]) -> Result<(), String> {
     println!("round_trip=ok");
     println!("parity={parity}");
     print_client_limits(&client);
-    if parity == "zero-input" {
+    if parity == "skipped" {
+        eprintln!(
+            "note: an all-zero input has no witness, so no signal was compared; \
+             pass --input"
+        );
+    }
+    if parity == "zero-input" || parity == "skipped" {
         eprintln!("note: confirm this artifact with `signet validate` before pinning it");
     }
     if target == FormatVersion::V2 {
@@ -605,11 +641,11 @@ fn inspect(arguments: &[String]) -> Result<(), String> {
     let [artifact, expected_sha] = arguments else {
         return Err(format!("inspect needs two arguments\n\n{USAGE}"));
     };
-    let graph = load(artifact, expected_sha)?;
+    let bytes = std::fs::read(artifact).map_err(|e| format!("{artifact}: {e}"))?;
+    let graph = load_bytes(&bytes, expected_sha, artifact)?;
     println!("field={}", graph.field().name());
     println!("signals={}", graph.assignment_size());
     println!("r1cs_sha256={}", hex(&graph.r1cs_sha256()));
-    let bytes = std::fs::read(artifact).map_err(|e| format!("{artifact}: {e}"))?;
     print_client_limits(&client_limits(&bytes, expected_sha));
     Ok(())
 }
@@ -729,7 +765,7 @@ mod tests {
         let mut graph = Vec::new();
         graph.extend_from_slice(b"CVYWIT01");
         graph.extend_from_slice(&1_u16.to_le_bytes());
-        graph.extend_from_slice(&1_u16.to_le_bytes());
+        graph.extend_from_slice(&curvy_signet::Field::Bls12_381.tag().to_le_bytes());
         graph.extend_from_slice(&64_u32.to_le_bytes());
         graph.extend_from_slice(&[0_u8; 32]);
         graph.extend_from_slice(&2_u32.to_le_bytes());

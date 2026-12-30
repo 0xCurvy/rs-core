@@ -81,7 +81,8 @@ pub fn is_zstd(bytes: &[u8]) -> bool {
     bytes.len() >= 4 && bytes[..4] == ZSTD_MAGIC
 }
 
-/// Unwrap a zstd frame, bounded the way the evaluator bounds one.
+/// Unwrap a zstd frame, bounded and checked the way the evaluator does: the
+/// declared size and checksum must match, and nothing may follow the frame.
 pub fn decompress(bytes: &[u8]) -> Result<Vec<u8>, SignetError> {
     use ruzstd::decoding::StreamingDecoder;
 
@@ -89,6 +90,7 @@ pub fn decompress(bytes: &[u8]) -> Result<Vec<u8>, SignetError> {
         StreamingDecoder::new_with_max_window_size(Cursor::new(bytes), MAXIMUM_WINDOW_BYTES)
             .map_err(|error| SignetError::Decompress(error.to_string()))?;
 
+    let declared = decoder.decoder.content_size();
     let mut decoded = Vec::new();
     let mut chunk = [0_u8; 64 * 1024];
     loop {
@@ -105,6 +107,22 @@ pub fn decompress(bytes: &[u8]) -> Result<Vec<u8>, SignetError> {
         }
         decoded.extend_from_slice(&chunk[..count]);
     }
+    if declared != 0 && decoded.len() as u64 != declared {
+        return Err(SignetError::Decompress(
+            "size disagrees with the frame header".to_owned(),
+        ));
+    }
+    if let Some(expected) = decoder.decoder.get_checksum_from_data()
+        && decoder.decoder.get_calculated_checksum() != Some(expected)
+    {
+        return Err(SignetError::Decompress("checksum mismatch".to_owned()));
+    }
+    let (source, _) = decoder.into_parts();
+    if source.position() != bytes.len() as u64 {
+        return Err(SignetError::Decompress(
+            "trailing bytes after the frame".to_owned(),
+        ));
+    }
     Ok(decoded)
 }
 
@@ -115,4 +133,22 @@ pub fn to_raw(bytes: &[u8]) -> Result<Vec<u8>, SignetError> {
     } else {
         Ok(bytes.to_vec())
     }
+}
+
+/// The header of an artifact, raw or compressed, from its first bytes. It
+/// authenticates nothing: it only picks the evaluator that then does.
+pub fn peek(bytes: &[u8]) -> Option<ArtifactHeader> {
+    let mut header = [0_u8; wire::HEADER_SIZE as usize];
+    if is_zstd(bytes) {
+        ruzstd::decoding::StreamingDecoder::new_with_max_window_size(
+            Cursor::new(bytes),
+            MAXIMUM_WINDOW_BYTES,
+        )
+        .ok()?
+        .read_exact(&mut header)
+        .ok()?;
+    } else {
+        header = *bytes.first_chunk()?;
+    }
+    describe(&header).ok()
 }

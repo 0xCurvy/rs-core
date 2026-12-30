@@ -1,4 +1,5 @@
 //! Bounded evaluation buffers, exclusively borrowed during one calculation.
+#[cfg(feature = "bn254")]
 use ark_bn254::Fr;
 use zeroize::Zeroize;
 
@@ -15,6 +16,7 @@ pub struct FieldWorkspace<F: GraphField> {
 }
 
 /// Retained buffers for BN254 witness graphs.
+#[cfg(feature = "bn254")]
 #[deprecated(
     note = "BN254 is removed in a future release; use `curvy_witness::bls12_381::WitnessWorkspace`"
 )]
@@ -59,12 +61,11 @@ mod tests {
     // This only shows the lease empties the buffers, which `Vec::clear` would
     // satisfy too. That the retained bytes are zeroed is checked by
     // `tests/workspace_zeroize.rs`, which can read spare capacity.
-    #[test]
-    fn lease_clears_on_unwind_and_enforces_retention_limit() {
-        let mut workspace = WitnessWorkspace::new(1024);
+    fn lease_clears_on_unwind_and_enforces_retention_limit<F: GraphField>() {
+        let mut workspace = FieldWorkspace::<F>::new(1024);
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let lease = Lease(&mut workspace);
-            lease.0.values.push(Fr::from(99));
+            lease.0.values.push(F::from(99_u64));
             panic!("consumer failed");
         }));
         assert!(workspace.values.is_empty());
@@ -73,4 +74,6 @@ mod tests {
         workspace.clear();
         assert_eq!(workspace.retained_bytes(), 0);
     }
+
+    for_each_field!(lease_clears_on_unwind_and_enforces_retention_limit,);
 }

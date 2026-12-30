@@ -11,6 +11,12 @@ The BN254 API is deprecated and is removed in a future release: `Field::Bn254`,
 it exports with `--field bn254` (the default) or loads a BN254 artifact. Use
 `--field bls12-381`, `Field::Bls12_381`, `encode_for` and `wtns::read_reference`.
 
+## Features
+
+| Feature | Meaning |
+|---|---|
+| `bn254` | Deprecated: the BN254 API and the `bn254` field of the command line; enabled by default. With `default-features = false`, `bls12-381` is the only field and the default of `--field` |
+
 ## The pipeline
 
 ```text
@@ -90,8 +96,8 @@ The header records it, every constant must be below that field's modulus, and
 the round trip loads through `curvy_witness::bls12_381::WitnessGraph`. `reseal`,
 `transcode`, `validate` and `inspect` take the field from the artifact, and
 `validate` and `transcode --reference` require a reference witness over it. The
-pinned `curvy-signet-ir-builder` compiles for bn128 only and does not produce
-BLS12-381 graphs.
+pinned `curvy-signet-ir-builder` compiles for bn128, or for bls12381 with
+`--prime bls12381` (`CIRCOM_PRIME=bls12381` for `build-graph.sh`).
 
 `--ops` (default `patched`) must match the operation schema of the builder that
 wrote the postcard graph; the builder writes `patched`. A wrong value is not
@@ -154,7 +160,7 @@ level 19 reaches the 8 MiB cap exactly.
 ### Version-2 parity gate
 
 `examples/v2_parity_matrix.rs` is the release gate for version-2 artifacts. For
-each manifest row it encodes v1 and v2, loads both under
+each manifest row it encodes v1 and v2 over the row's field, loads both under
 `Limits::batch_prover()`, evaluates them, and requires identical assignments. It
 prints an assignment SHA-256 that identifies the result without publishing the
 circuit inputs.
@@ -164,12 +170,14 @@ cargo run --release -p curvy-signet --example v2_parity_matrix -- \
   path/to/signet-v2-parity.json
 ```
 
-Manifest paths are relative to the manifest file unless absolute:
+Manifest paths are relative to the manifest file unless absolute. Every row names
+its `field`, `bls12-381` or `bn254`:
 
 ```json
 {
   "profiles": [{
     "id": "representative-small",
+    "field": "bls12-381",
     "postcard": "artifacts/representative-small.postcard.bin",
     "input": "inputs/representative-small.json",
     "r1csSha256": "0000000000000000000000000000000000000000000000000000000000000000",

@@ -9,15 +9,16 @@
 //! the workspace's retained buffers, and every byte of them must be zero.
 //!
 //! Keep this binary to one `#[test]`: it briefly replaces the global panic hook.
+#![allow(unsafe_code)]
 #![allow(deprecated)]
+#![cfg(any(feature = "bn254", feature = "bls12-381"))]
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use ark_bn254::Fr;
-use curvy_witness::{WitnessError, WitnessGraph, WitnessWorkspace, wire};
+use curvy_witness::{FieldGraph, FieldWorkspace, GraphField, WitnessError, wire};
 use sha2::{Digest, Sha256};
 
 const SLOTS: usize = 256;
@@ -140,7 +141,11 @@ fn live_allocations() -> Vec<(usize, usize)> {
 
 /// Every live recorded allocation is a retained workspace buffer, and all of its
 /// bytes - length and spare capacity alike - are zero.
-fn assert_retained_buffers_are_zero(workspace: &WitnessWorkspace, name: &str, outcome: &str) {
+fn assert_retained_buffers_are_zero<F: GraphField>(
+    workspace: &FieldWorkspace<F>,
+    name: &str,
+    outcome: &str,
+) {
     set_recording(false);
     let live = live_allocations();
     let bytes = live.iter().map(|(_, size)| size).sum::<usize>();
@@ -176,11 +181,11 @@ fn fnv1a(value: &str) -> u64 {
 
 /// SIGNET v1: inputs `a` and `b`, outputs `[1, a / b, a * b, a, b]`. The division
 /// fails after the inputs and product are already in the value buffer.
-fn graph_bytes() -> Vec<u8> {
+fn graph_bytes<F: GraphField>() -> Vec<u8> {
     let mut bytes = Vec::new();
     bytes.extend_from_slice(wire::MAGIC);
     bytes.extend_from_slice(&wire::FORMAT_VERSION_V1.to_le_bytes());
-    bytes.extend_from_slice(&wire::FIELD_BN254_FR.to_le_bytes());
+    bytes.extend_from_slice(&F::FIELD_ID.to_le_bytes());
     bytes.extend_from_slice(&wire::HEADER_SIZE.to_le_bytes());
     bytes.extend_from_slice(&[0; 32]);
     for count in [5_u32, 5, 2, 3] {
@@ -190,7 +195,7 @@ fn graph_bytes() -> Vec<u8> {
         bytes.push(0);
         bytes.extend_from_slice(&input.to_le_bytes());
     }
-    for operation in [wire::MUL, wire::DIV] {
+    for operation in [wire::MUL, wire::INTEGER_DIV] {
         bytes.extend_from_slice(&[2, operation]);
         bytes.extend_from_slice(&1_u32.to_le_bytes());
         bytes.extend_from_slice(&2_u32.to_le_bytes());
@@ -209,31 +214,31 @@ fn graph_bytes() -> Vec<u8> {
 const SECRET: &str = r#"{"a":"123456789012345678901234567890","b":"987654321098765"}"#;
 const DIVIDES_BY_ZERO: &str = r#"{"a":"123456789012345678901234567890","b":"0"}"#;
 
-trait Evaluator {
+trait Evaluator<F: GraphField> {
     fn run(
         &self,
         input: &str,
-        workspace: &mut WitnessWorkspace,
-        consume: &mut dyn FnMut(&[Fr]),
+        workspace: &mut FieldWorkspace<F>,
+        consume: &mut dyn FnMut(&[F]),
     ) -> Result<(), WitnessError>;
 }
-impl Evaluator for WitnessGraph {
+impl<F: GraphField> Evaluator<F> for FieldGraph<F> {
     fn run(
         &self,
         input: &str,
-        workspace: &mut WitnessWorkspace,
-        consume: &mut dyn FnMut(&[Fr]),
+        workspace: &mut FieldWorkspace<F>,
+        consume: &mut dyn FnMut(&[F]),
     ) -> Result<(), WitnessError> {
         self.with_witness_json(input, workspace, consume)
     }
 }
 #[cfg(feature = "sage")]
-impl Evaluator for curvy_witness::sage::SageGraph {
+impl<F: GraphField> Evaluator<F> for curvy_witness::sage::FieldSageGraph<F> {
     fn run(
         &self,
         input: &str,
-        workspace: &mut WitnessWorkspace,
-        consume: &mut dyn FnMut(&[Fr]),
+        workspace: &mut FieldWorkspace<F>,
+        consume: &mut dyn FnMut(&[F]),
     ) -> Result<(), WitnessError> {
         self.with_witness_json(input, workspace, consume)
     }
@@ -241,15 +246,15 @@ impl Evaluator for curvy_witness::sage::SageGraph {
 
 /// Each outcome starts from an empty workspace kept well under its retention
 /// limit, so everything it allocated stays retained and is inspected.
-fn check(name: &str, evaluator: &dyn Evaluator) {
+fn check<F: GraphField>(name: &str, evaluator: &dyn Evaluator<F>) {
     const LIMIT: usize = 1024 * 1024;
 
     set_recording(true);
-    let mut workspace = WitnessWorkspace::new(LIMIT);
+    let mut workspace = FieldWorkspace::<F>::new(LIMIT);
     let mut width = 0;
     evaluator
         .run(SECRET, &mut workspace, &mut |assignment| {
-            assert!(assignment[1..].iter().all(|value| *value != Fr::from(0)));
+            assert!(assignment[1..].iter().all(|value| *value != F::from(0_u64)));
             width = assignment.len();
         })
         .expect("secret input evaluates");
@@ -267,7 +272,7 @@ fn check(name: &str, evaluator: &dyn Evaluator) {
         "{name}: buffers outlived the workspace"
     );
 
-    let mut workspace = WitnessWorkspace::new(LIMIT);
+    let mut workspace = FieldWorkspace::<F>::new(LIMIT);
     // The default hook would print, and the test harness keeps captured output
     // in a growing buffer allocated on this thread. Swap hooks while not
     // recording so neither box is mistaken for a workspace buffer.
@@ -286,7 +291,7 @@ fn check(name: &str, evaluator: &dyn Evaluator) {
     assert_retained_buffers_are_zero(&workspace, name, "panic");
     drop(workspace);
 
-    let mut workspace = WitnessWorkspace::new(LIMIT);
+    let mut workspace = FieldWorkspace::<F>::new(LIMIT);
     let error = evaluator
         .run(DIVIDES_BY_ZERO, &mut workspace, &mut |_| {
             unreachable!("evaluation must fail")
@@ -302,17 +307,25 @@ fn check(name: &str, evaluator: &dyn Evaluator) {
     set_recording(false);
 }
 
-#[test]
-fn retained_buffers_are_zeroized_after_success_error_and_panic() {
-    let bytes = graph_bytes();
+fn check_field<F: GraphField>() {
+    let bytes = graph_bytes::<F>();
     let pin = Sha256::digest(&bytes)
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect::<String>();
-    let graph = WitnessGraph::from_bytes(&bytes, &pin).expect("synthetic graph parses");
+    let graph = FieldGraph::<F>::from_bytes(&bytes, &pin).expect("synthetic graph parses");
     #[cfg(feature = "sage")]
-    let sage = curvy_witness::sage::SageGraph::from_bytes(&bytes, &pin).expect("SAGE compiles");
-    check("WitnessGraph", &graph);
+    let sage =
+        curvy_witness::sage::FieldSageGraph::<F>::from_bytes(&bytes, &pin).expect("SAGE compiles");
+    check("FieldGraph", &graph);
     #[cfg(feature = "sage")]
-    check("SageGraph", &sage);
+    check("FieldSageGraph", &sage);
+}
+
+#[test]
+fn retained_buffers_are_zeroized_after_success_error_and_panic() {
+    #[cfg(feature = "bn254")]
+    check_field::<ark_bn254::Fr>();
+    #[cfg(feature = "bls12-381")]
+    check_field::<ark_bls12_381::Fr>();
 }

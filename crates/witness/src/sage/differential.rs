@@ -11,11 +11,10 @@
 //! logical graph. That also makes the v2 encoder/decoder a differential target for
 //! free.
 
-use ark_bn254::Fr;
 use sha2::{Digest, Sha256};
 
-use super::SageGraph;
-use crate::{FIELD_BN254_FR, LEGACY_MAGIC, WitnessGraph, fnv1a};
+use super::FieldSageGraph;
+use crate::{FieldGraph, GraphField, LEGACY_MAGIC, fnv1a};
 
 /// Operations with no input-dependent error path, so a random graph always
 /// evaluates. Division, modulus, shifts and `pow` are excluded deliberately: they
@@ -102,12 +101,17 @@ fn random_graph(rng: &mut Rng) -> (Vec<Record>, Vec<usize>, usize) {
 }
 
 #[allow(unused_variables)]
-fn encode(version: u16, records: &[Record], signals: &[usize], input_buffer_len: usize) -> Vec<u8> {
+fn encode<F: GraphField>(
+    version: u16,
+    records: &[Record],
+    signals: &[usize],
+    input_buffer_len: usize,
+) -> Vec<u8> {
     let mut bytes = Vec::new();
     // `CVYWIT01` is accepted in every feature combination.
     bytes.extend_from_slice(LEGACY_MAGIC);
     bytes.extend_from_slice(&version.to_le_bytes());
-    bytes.extend_from_slice(&FIELD_BN254_FR.to_le_bytes());
+    bytes.extend_from_slice(&F::FIELD_ID.to_le_bytes());
     bytes.extend_from_slice(&64_u32.to_le_bytes());
     bytes.extend_from_slice(&[0_u8; 32]);
     bytes.extend_from_slice(&(records.len() as u32).to_le_bytes());
@@ -202,13 +206,13 @@ fn digest(bytes: &[u8]) -> String {
         .collect()
 }
 
-fn assignments(bytes: &[u8], input: &str) -> (Vec<Fr>, Vec<Fr>) {
+fn assignments<F: GraphField>(bytes: &[u8], input: &str) -> (Vec<F>, Vec<F>) {
     let sha = digest(bytes);
-    let reference = WitnessGraph::from_bytes(bytes, &sha)
+    let reference = FieldGraph::<F>::from_bytes(bytes, &sha)
         .expect("default parser accepts the graph")
         .calculate_json(input)
         .expect("default evaluator");
-    let candidate = SageGraph::from_bytes(bytes, &sha)
+    let candidate = FieldSageGraph::<F>::from_bytes(bytes, &sha)
         .expect("SAGE compiles the graph")
         .calculate_json(input)
         .expect("SAGE evaluator");
@@ -263,22 +267,21 @@ where
     })
 }
 
-#[test]
-fn sage_matches_the_default_evaluator_on_random_graphs() {
+fn sage_matches_the_default_evaluator_on_random_graphs<F: GraphField>() {
     let total = iterations(400);
     let outcomes = sharded(total, 0x5EED_1234_ABCD_0001, |rng, shard| {
         let (records, signals, input_buffer_len) = random_graph(rng);
         let input = input_json(rng, input_buffer_len);
-        let v1 = encode(1, &records, &signals, input_buffer_len);
-        let (reference_v1, sage_v1) = assignments(&v1, &input);
+        let v1 = encode::<F>(1, &records, &signals, input_buffer_len);
+        let (reference_v1, sage_v1) = assignments::<F>(&v1, &input);
         assert_eq!(sage_v1, reference_v1, "shard {shard}: SAGE differs on v1");
 
         // Version 2 only exists behind `signet`, so it is only a differential
         // target when that feature is on.
         #[cfg(feature = "signet-v2")]
         {
-            let v2 = encode(2, &records, &signals, input_buffer_len);
-            let (reference_v2, sage_v2) = assignments(&v2, &input);
+            let v2 = encode::<F>(2, &records, &signals, input_buffer_len);
+            let (reference_v2, sage_v2) = assignments::<F>(&v2, &input);
             assert_eq!(sage_v2, reference_v2, "shard {shard}: SAGE differs on v2");
             assert_eq!(
                 reference_v1, reference_v2,
@@ -286,7 +289,7 @@ fn sage_matches_the_default_evaluator_on_random_graphs() {
             );
         }
 
-        let slots = SageGraph::from_bytes(&v1, &digest(&v1))
+        let slots = FieldSageGraph::<F>::from_bytes(&v1, &digest(&v1))
             .expect("SAGE compiles the graph")
             .slot_count();
         (records.len(), slots)
@@ -312,15 +315,14 @@ fn sage_matches_the_default_evaluator_on_random_graphs() {
     );
 }
 
-#[test]
-fn sage_rejects_every_graph_the_default_parser_rejects() {
+fn sage_rejects_every_graph_the_default_parser_rejects<F: GraphField>() {
     let total = iterations(600);
     let accepted = sharded(total, 0xC0FF_EE00_1234_5678, |rng, shard| {
         let (records, signals, input_buffer_len) = random_graph(rng);
         #[cfg(feature = "signet-v2")]
-        let mut bytes = encode(2, &records, &signals, input_buffer_len);
+        let mut bytes = encode::<F>(2, &records, &signals, input_buffer_len);
         #[cfg(not(feature = "signet-v2"))]
-        let mut bytes = encode(1, &records, &signals, input_buffer_len);
+        let mut bytes = encode::<F>(1, &records, &signals, input_buffer_len);
         // Corrupt one byte anywhere past the header.
         let position = 64 + rng.below(bytes.len() - 64);
         bytes[position] ^= 1 << rng.below(8);
@@ -329,8 +331,8 @@ fn sage_rejects_every_graph_the_default_parser_rejects() {
         // Whatever the default parser does with this, SAGE must agree - accepting a
         // graph the shipped evaluator rejects would be a strictly larger attack
         // surface behind the same authentication.
-        let reference = WitnessGraph::from_bytes(&bytes, &sha);
-        let candidate = SageGraph::from_bytes(&bytes, &sha);
+        let reference = FieldGraph::<F>::from_bytes(&bytes, &sha);
+        let candidate = FieldSageGraph::<F>::from_bytes(&bytes, &sha);
         assert_eq!(
             reference.is_ok(),
             candidate.is_ok(),
@@ -377,3 +379,8 @@ fn sage_rejects_every_graph_the_default_parser_rejects() {
         "only {survived}/{total} mutated graphs survived parsing"
     );
 }
+
+for_each_field!(
+    sage_matches_the_default_evaluator_on_random_graphs,
+    sage_rejects_every_graph_the_default_parser_rejects,
+);

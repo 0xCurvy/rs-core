@@ -12,8 +12,8 @@ mod sealed {
 
 /// A prime field Circom witness graphs are compiled for.
 ///
-/// Implemented for BN254's scalar field and, with the `bls12-381` feature,
-/// BLS12-381's. Both are canonical integers of at most 255 bits in four
+/// Implemented, with the `bn254` feature, for BN254's scalar field and, with
+/// `bls12-381`, BLS12-381's. Both are canonical integers of at most 255 bits in four
 /// 64-bit limbs, encoded in graphs as 32 little-endian bytes.
 pub trait GraphField: PrimeField<BigInt = BigInt<4>> + sealed::Sealed {
     /// The graph header's field identifier.
@@ -24,8 +24,10 @@ pub trait GraphField: PrimeField<BigInt = BigInt<4>> + sealed::Sealed {
     const NAME: &'static str;
 }
 
+#[cfg(feature = "bn254")]
 impl sealed::Sealed for ark_bn254::Fr {}
 
+#[cfg(feature = "bn254")]
 #[allow(deprecated)]
 impl GraphField for ark_bn254::Fr {
     const FIELD_ID: u16 = crate::wire::FIELD_BN254_FR;

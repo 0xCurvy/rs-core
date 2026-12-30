@@ -3,7 +3,7 @@
 //! A graph whose header names field identifier
 //! [`wire::FIELD_BLS12_381_FR`](crate::wire::FIELD_BLS12_381_FR) evaluates over
 //! BLS12-381's scalar field. It loads only through these types, and a BN254
-//! graph only through [`crate::WitnessGraph`]. Authentication, limits, input
+//! graph only through `crate::WitnessGraph`. Authentication, limits, input
 //! JSON and the operations are the BN254 graph's; comparisons, shifts and
 //! integer division follow circom's semantics for the BLS12-381 modulus.
 

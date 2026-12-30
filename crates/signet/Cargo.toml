@@ -16,13 +16,21 @@ name = "curvy_signet"
 name = "signet"
 path = "src/main.rs"
 
+[lints]
+workspace = true
+
+[features]
+default = ["bn254"]
+# Deprecated: artifacts and reference witnesses over BN254.
+bn254 = ["dep:ark-bn254", "curvy-witness/bn254"]
+
 [dependencies]
 # The wire contract, and the evaluator `validate`/`inspect` check against. Both
 # optional consumer features are on: this tool has to be able to produce and read
 # every encoding, including the ones a stock client refuses.
-curvy-witness = { path = "../witness", features = ["signet-v2", "bls12-381"] }
+curvy-witness = { path = "../witness", default-features = false, features = ["signet-v2", "bls12-381"] }
 ark-bls12-381 = { workspace = true, default-features = false, features = ["scalar_field"] }
-ark-bn254 = { workspace = true, default-features = false, features = ["curve"] }
+ark-bn254 = { workspace = true, optional = true, default-features = false, features = ["curve"] }
 ark-ff = { workspace = true, default-features = false }
 num-bigint.workspace = true
 postcard = { version = "=1.1.3", default-features = false, features = ["use-std"] }
@@ -36,5 +44,5 @@ thiserror.workspace = true
 
 [dev-dependencies]
 # SAGE too, so the version-2 parity tests compare both evaluators.
-curvy-witness = { path = "../witness", features = ["signet-v2", "sage", "bls12-381"] }
+curvy-witness = { path = "../witness", default-features = false, features = ["signet-v2", "sage", "bls12-381"] }
 serde_json.workspace = true
